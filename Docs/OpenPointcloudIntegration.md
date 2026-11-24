@@ -91,7 +91,7 @@ The nominal XT32M2X channel angles can be replaced with the sensor's own angle-c
 STONEXSLAM "D:\Surveys\SLAM_PRJ_002" "D:\Surveys\SLAM_PRJ_002_gyro" 100 10 Gyro
 ```
 
-The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed`, `TwoPass`, `Vehicle` or `Surface`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
+The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed`, `TwoPass`, `Vehicle`, `ReverseVehicle` or `Surface`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
 
 Gyro mode also writes `gyro_deltas.csv`. Each row contains the scan's start and end Unix times and its integrated relative rotation in the IMU's own axes, in quaternion order x, y, z, w. Multiplying consecutive deltas in time order gives the relative orientation for a continuous interval. Empty quaternion fields mark an uncovered interval.
 
@@ -288,9 +288,9 @@ STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\X200GO_vehicle_example" 0 0 Veh
 
 Use this experimental mode for a scanner fixed to a platform with a repeatable direction of travel in the scanner frame. It starts with TwoPass and measures that axis from the local scan displacements. Forward and reverse travel contribute to the same axis. The solver requires at least 25 steps of 0.18 m or more and at least 95% of the mean squared direction along one axis. For the full SN_00057 recording the measured fraction was 99.44%.
 
-For each moving scan with a continuous bias-corrected gyro interval, the solver removes the twist about that axis from the difference between the gyro rotation and the scan-matching rotation. It retains the measured gyro roll, the transverse scan-matching correction and the body-frame displacement. Rotating those displacements into the common frame with the updated attitudes yields the new trajectory. Loop optimization and map construction use those poses. Missing gyro intervals retain their relative odometry. A recording without accepted stationary calibration or an interval without a dominant travel axis uses the TwoPass trajectory. The completion message reports the number of refined scans.
+For each moving scan with a continuous bias-corrected gyro interval, the solver measures the difference between the LiDAR and gyro rotations in the midpoint body frame. It removes the component of the residual rotation vector along the travel axis and applies the transverse correction between two half gyro steps. The travel-axis estimate and the translation update also use the midpoint orientation. For identical LiDAR and gyro increments, processing the inverse increments in reverse order gives the inverse relative motion. Loop optimization and map construction use the resulting poses. Missing gyro intervals retain their relative odometry. A recording without accepted stationary calibration or an interval without a dominant travel axis uses the TwoPass trajectory.
 
-On SN_00057/SLAM_PRJ_002 the full Vehicle replay refined 9,832 scans and published 11,439 poses and 21,745,048 map points. The comparison uses 11,011 common poses over 4,609 m with alignment at the first common pose.
+The following Vehicle and Surface benchmark tables used the original scan-end roll estimator (revision `02bc7c8`). On SN_00057/SLAM_PRJ_002 the full Vehicle replay refined 9,832 scans and published 11,439 poses and 21,745,048 map points. The comparison uses 11,011 common poses over 4,609 m with alignment at the first common pose.
 
 | Difference from manufacturer trajectory | TwoPass | Vehicle |
 | --- | ---: | ---: |
@@ -330,7 +330,40 @@ Use `--stationary-imu <reconstruction>/stationary_imu.csv` with `scripts/check_s
 
 A separate mounting and clock check used 147 turning intervals on SN_00057/002 and 59 on SN_00056/002. The intervals were consecutive manufacturer poses spanning more than 3° of rotation. Bias-corrected 1 kHz gyro increments were composed into eight-sample intervals and interpolated at the manufacturer times. Fitting a constant rotation and clock adjustment on the long survey gave a time shift of −0.7 ms, and fitting on the short survey gave −2.4 ms. Applying the short-survey fit to the long survey retained 0.178° interval RMS to three decimals. The long-survey fit changed short-survey RMS from 0.164° to 0.161°. These are comparisons against the manufacturer pose clock and frame. The existing instrument calibration is used in the reconstructions.
 
+#### Comparing both directions of a vehicle replay
+
+`ReverseVehicle` estimates a second trajectory from the raw firings. It uses the same chronological stationary classification, mounting calibration and gyro bias as `Vehicle`, then builds a fresh local map starting at the last scan. It applies the inverse of each bias-corrected gyro increment, compensates each firing to the physical scan start and evaluates gravity there. It buffers the selected scans in memory. The exported map and trajectory share the first chronological pose frame. CSV rows are in increasing UTC order, with reverse poses at scan starts and forward poses at scan ends. The raw gyro export retains its original interval and sign.
+
+```text
+STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\vehicle_forward" 0 0 Vehicle
+STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\vehicle_reverse" 0 0 ReverseVehicle
+```
+
+```powershell
+python scripts/compare_stonex_directions.py D:\CloudScopeCache\vehicle_forward D:\CloudScopeCache\vehicle_reverse --tilt-threshold-deg 0.5
+```
+
+The comparison aligns the first shared position and attitude once and reports the separation of later poses. It decomposes the endpoint difference along the first stationary up direction into accumulated attitude and body-displacement contributions. At each stop the tilt gap is the angle between the same stationary acceleration vectors transformed by the two trajectories. The last column realigns the attitudes at the preceding stop to isolate the intervening part of the route. Processing direction changes the local map against which the scans register, so pose disagreement also reflects registration history.
+
+With a manufacturer `.bin` file, `scripts/check_stonex_trajectory.py --alignment-sensitivity` additionally reports the discrepancy after alignment at the last common pose and after a least-squares rigid fit to all common positions. The latter estimates a rotation and translation from the reference for diagnostic purposes. The first-pose comparison remains the accuracy metric for these replays.
+
+| Full survey | Previous Vehicle RMS / peak / endpoint (m) | Midpoint Vehicle RMS / peak / endpoint (m) | ReverseVehicle RMS / peak / endpoint (m) |
+| --- | ---: | ---: | ---: |
+| SN_00057/002 | 7.828 / 12.403 / 9.057 | 7.721 / 11.948 / 8.362 | 70.095 / 110.049 / 110.036 |
+| SN_00056/002 | 4.673 / 9.736 / 9.700 | 4.689 / 9.766 / 9.731 | 3.696 / 7.239 / 7.222 |
+| SN_00056/004 | 1.322 / 2.487 / 1.712 | 1.340 / 2.502 / 1.738 | 0.826 / 1.849 / 1.344 |
+
+On SN_00057/002, reversing just the order of the saved forward TwoPass increments and gyro steps with the previous axial estimator changed the recovered endpoint by 2.179 m. A synthetic turn-and-reverse regression checks reciprocity of the midpoint estimator, including a missing gyro step. The full raw forward replay published 11,439 poses and 21,744,938 map points. The reverse replay published the same number of poses and 21,913,285 points. Both had identical raw gyro increments and stationary observations. The reverse endpoint displacement magnitude was 2,794.185 m against the manufacturer's 2,794.739 m, while the endpoint positions differed by 110.036 m. A whole-track rigid fit needed a 2.355° rotation relative to first-pose alignment and yielded 4.724 m position RMS. This fit uses the manufacturer positions only for evaluation.
+
+Comparing the two raw estimates at 11,438 shared scan boundaries, the tilt gap first stayed at or above 0.5° for five seconds at 152.8 s, after 50.6 m of forward travel. At the third stop, 403.2 m from the start, the position gap was 7.158 m and the tilt gap was 1.236°. At the endpoint the signed gap along the first stationary up direction was +91.454 m, with +92.025 m from accumulated attitude differences and −0.572 m from the differences in body-frame steps. The decomposition identifies attitude as the dominant contribution to the disagreement between directions. It cannot identify which trajectory is physically correct.
+
+On a separate replay of just the first 320 seconds of SN_00057/002, the second stop was at 14 m and the third at 403 m of forward travel. The forward/reverse position and tilt gaps were 0.045 m / 0.165° and 5.838 m / 0.982° respectively. At the end of this excerpt, the attitude and body-displacement contributions along first-stop up were +5.474 m and −0.280 m. Both directions used the same whole-survey calibration, and neither ICP map contained scans from beyond this excerpt.
+
+On the 500–800 s excerpt, the two midpoint runs shared 1,499 scan boundaries. The forward position RMS / endpoint was 1.320 / 3.105 m, and reverse gave 2.562 / 4.597 m. In map checks using each replay's own anchor and time bounds, the median sampled CloudScope-to-manufacturer nearest-point distances were 0.758 m forward and 0.997 m reverse. The median eligible plane distances were 0.220 m (1,086 of 25,000 probes) and 0.248 m (399 of 25,000). The mostly stationary SN_00056/001 reverse run reported 0 m of endpoint displacement and a 0.043 m difference from the manufacturer.
+
 #### Independent GNSS observations
+
+For a coarse vertical check on SN_00057/002, the median standalone GGA antenna altitude fell by 188.1 m between the first and last of the 20 common stops. The manufacturer's map Z fell by 161.5 m between the corresponding stop times. The calculation used checksum-valid single-point records with numeric metre altitudes during each stationary interval. Map Z depends on the orientation of the manufacturer's local frame, and the GNSS receiver reports antenna altitude. Surveyed height control is still needed to establish absolute accuracy. [GGA altitude and fix fields](https://docs.novatel.com/OEM7/Content/Logs/GPGGA.htm)
 
 The SN_00057 rover recorded 11,474 epochs of compressed range and carrier-phase observations at 5 Hz in its raw `.fmcompb`. RTKLIB 2.4.3 b34 reads the stream following the Stonex file header. The example exports the decoded GPS, Galileo and BeiDou observations. GLONASS carrier recovery requires the satellite frequency channels, which the standard converter did not recover from this stream. [NovAtel RANGECMP format](https://docs.novatel.com/OEM7/Content/Logs/RANGECMP.htm) · [RTKLIB tools](https://www.rtklib.com/)
 

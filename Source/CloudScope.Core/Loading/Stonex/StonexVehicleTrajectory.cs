@@ -14,7 +14,8 @@ internal static class StonexVehicleTrajectory
         {
             cancellation.ThrowIfCancellationRequested();
             var previous = poses[i - 1];
-            Vector3 step = Vector3.Transform(poses[i].Position - previous.Position, previous.Orientation.Inverted());
+            var midpoint = Quaternion.Slerp(previous.Orientation, poses[i].Orientation, .5f);
+            Vector3 step = Vector3.Transform(poses[i].Position - previous.Position, midpoint.Inverted());
             if (step.LengthSquared < StonexSlam.VoxelSize * StonexSlam.VoxelSize) continue;
             Vector3d d = ((Vector3d)step).Normalized();
             rowX += d * d.X;
@@ -46,21 +47,25 @@ internal static class StonexVehicleTrajectory
             cancellation.ThrowIfCancellationRequested();
             StonexPose current = poses[i];
             Quaterniond inverse = ToDouble(previous.Orientation).Inverted();
-            Quaterniond step = inverse * ToDouble(current.Orientation);
-            position += Vector3d.Transform((Vector3d)current.Position - (Vector3d)previous.Position, q * inverse);
+            Quaterniond step = (inverse * ToDouble(current.Orientation)).Normalized();
+            var originalHalf = HalfStep(step);
             if (gyroSteps[i] is { } measured)
             {
-                // residual = swing * twist in the scan-end body frame. Keep the LiDAR
-                // swing, which determines the travel direction, and the gyro's axial roll.
-                Quaterniond gyro = ToDouble(measured);
-                Quaterniond residual = (gyro.Inverted() * step).Normalized();
-                var twist = new Quaterniond(direction * Vector3d.Dot(residual.Xyz, direction), residual.W);
-                if (twist.LengthSquared > 1e-12)
-                {
-                    step = step * twist.Normalized().Inverted();
-                    refined++;
-                }
+                // Express the innovation at the gyro midpoint. Reversing both measured
+                // rotations negates the residual rotation vector in the same body axes.
+                Quaterniond halfGyro = HalfStep(ToDouble(measured));
+                Quaterniond back = halfGyro.Inverted();
+                Quaterniond residual = ShortArc((back * step * back).Normalized());
+                Vector3d transverse = residual.Xyz - direction * Vector3d.Dot(residual.Xyz, direction);
+                double sine = residual.Xyz.Length, length = transverse.Length;
+                Quaterniond correction = length > 1e-12
+                    ? Quaterniond.FromAxisAngle(transverse / length, 2 * Math.Atan2(sine, residual.W) * length / sine)
+                    : Quaterniond.Identity;
+                step = (halfGyro * correction * halfGyro).Normalized();
+                refined++;
             }
+            Quaterniond transform = q * HalfStep(step) * originalHalf.Inverted() * inverse;
+            position += Vector3d.Transform((Vector3d)current.Position - (Vector3d)previous.Position, transform);
             q = (q * step).Normalized();
             poses[i] = new((Vector3)position, new Quaternion((Vector3)q.Xyz, (float)q.W));
             previous = current;
@@ -68,5 +73,13 @@ internal static class StonexVehicleTrajectory
         return refined;
 
         static Quaterniond ToDouble(Quaternion value) => new Quaterniond((Vector3d)value.Xyz, value.W).Normalized();
+    }
+
+    private static Quaterniond ShortArc(Quaterniond q) => q.W < 0 ? new(-q.Xyz, -q.W) : q;
+
+    private static Quaterniond HalfStep(Quaterniond q)
+    {
+        q = ShortArc(q);
+        return new Quaterniond(q.Xyz, 1 + q.W).Normalized();
     }
 }

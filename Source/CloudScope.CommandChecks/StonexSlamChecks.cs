@@ -18,10 +18,11 @@ internal static class StonexSlamChecks
         {
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
+            "REVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true },
             "SURFACE" => new StonexSlamOptions { UseSurfaceFusion = true },
             "TWOPASS" => new StonexSlamOptions { UseTwoPass = true },
             "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
-            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed, TwoPass, Vehicle or Surface mode.")
+            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed, TwoPass, Vehicle, ReverseVehicle or Surface mode.")
         };
         options = options with
         {
@@ -60,10 +61,10 @@ internal static class StonexSlamChecks
         }
         var result = StonexSlam.Reconstruct(survey, output, options);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
-        if (options.UseVehicle) Console.WriteLine($"Vehicle applied axial gyro refinement on {result.VehicleRefinedScans} scans.");
+        if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied axial gyro refinement on {result.VehicleRefinedScans} scans.");
         if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
-            $"{result.Scans} poses, {result.Points} points, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
+            $"{result.Scans} poses, {result.Points} points, {result.Loops} loop constraints, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
     }
 
     private static List<(double, Quaternion)> ReadOrientations(string path)
@@ -98,6 +99,7 @@ internal static class StonexSlamChecks
         CheckGyroBias(check);
         CheckGravityProfile(check);
         CheckVehicleTrajectory(check);
+        CheckReverseDeskew(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
         CheckSurfaceRegistration(check);
@@ -149,7 +151,7 @@ internal static class StonexSlamChecks
             var messages = new List<string>();
             viewer.BackgroundMessage += messages.Add;
             string output = Path.Combine(directory, "results");
-            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle", "Surface" })
+            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle", "ReverseVehicle", "Surface" })
             {
                 messages.Clear();
                 string rejectedOutput = output + "-" + mode;
@@ -197,7 +199,8 @@ internal static class StonexSlamChecks
         Vector3 axis = new Vector3(1, 0, 1).Normalized();
         Quaternion roll = Quaternion.FromAxisAngle(axis, .02f);
         Quaternion turning = Quaternion.FromAxisAngle(Vector3.UnitY, .035f);
-        Quaternion axialError = Quaternion.FromAxisAngle(axis, .012f);
+        Quaternion halfRoll = Quaternion.FromAxisAngle(axis, .01f);
+        Vector3 innovation = Vector3.UnitY * .035f + axis * .012f;
         var poses = new StonexPose[61];
         var gyro = new Quaternion?[poses.Length];
         var expected = new StonexPose[poses.Length];
@@ -206,11 +209,14 @@ internal static class StonexSlamChecks
         {
             // Reverse halfway, and omit one gyro measurement during the turn.
             Vector3 translation = i < 30 ? axis : -axis;
-            Quaternion observed = roll * turning * axialError;
+            Quaternion observed = halfRoll * Quaternion.FromAxisAngle(innovation.Normalized(), innovation.Length) * halfRoll;
             if (i != 17) gyro[i] = i % 2 == 0 ? roll : new Quaternion(-roll.Xyz, -roll.W);
-            poses[i] = poses[i - 1].Then(new(translation, observed));
-            expected[i] = expected[i - 1].Then(new(translation, gyro[i].HasValue ? roll * turning : observed));
+            Quaternion corrected = gyro[i].HasValue ? halfRoll * turning * halfRoll : observed;
+            poses[i] = poses[i - 1].Then(MidpointStep(translation, observed));
+            expected[i] = expected[i - 1].Then(MidpointStep(translation, corrected));
         }
+        var reverse = poses.Reverse().ToArray();
+        Quaternion?[] reverseGyro = [null, .. gyro.Skip(1).Reverse().Select(q => q?.Inverted())];
         var shortRun = poses[..12];
         var mixed = Enumerable.Range(0, 61).Select(i => new StonexPose(
             new Vector3((i + 1) / 2, i / 2, 0), Quaternion.Identity)).ToArray();
@@ -220,9 +226,40 @@ internal static class StonexSlamChecks
             refined == poses.Length - 2 && poses.Zip(expected).All(pair =>
                 (pair.First.Position - pair.Second.Position).Length < .0002f &&
                 (pair.First.Orientation.Inverted() * pair.Second.Orientation).Xyz.Length < .00002f), $"refined {refined}");
+        StonexVehicleTrajectory.Refine(reverse, reverseGyro, default);
+        var end = reverse[^1];
+        check("Vehicle refinement gives reciprocal poses for the same odometry and inverted gyro steps",
+            poses.Select((pose, i) => (Forward: pose.RelativeTo(poses[0]), Reverse: reverse[^(i + 1)].RelativeTo(end)))
+                .All(p => (p.Forward.Position - p.Reverse.Position).Length < .0002f &&
+                    (p.Forward.Orientation.Inverted() * p.Reverse.Orientation).Xyz.Length < .00002f), "");
         check("Sparse and multidirectional travel keep the original odometry",
             StonexVehicleTrajectory.Refine(shortRun, gyro[..12], default) == 0 &&
             StonexVehicleTrajectory.Refine(mixed, gyro, default) == 0 && mixed.SequenceEqual(originalMixed), "");
+
+        static StonexPose MidpointStep(Vector3 displacement, Quaternion step) =>
+            new(Vector3.Transform(displacement, Quaternion.Slerp(Quaternion.Identity, step, .5f)), step);
+    }
+
+    private static void CheckReverseDeskew(Action<string, bool, string> check)
+    {
+        // Track two fixed targets across a 90-degree turn. Each replay must collapse
+        // their returns into the same two voxels in its own physical anchor frame.
+        var turn = Quaternion.FromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+        var forward = new StonexPose(Vector3.Zero, turn);
+        var samples = new List<StonexSample>();
+        Vector3[] targets = [new(3.15f, 2.12f, .4f), new(-1.83f, 4.22f, .4f)];
+        for (int i = 0; i <= 2; i++)
+        {
+            Quaternion toBody = Quaternion.Slerp(Quaternion.Identity, turn, i / 2f).Inverted();
+            foreach (Vector3 t in targets) samples.Add(new(Vector3.Transform(t, toBody), 5, i / 2.0));
+        }
+        var scan = new StonexScan(0, 1, samples.ToArray(), null);
+        var atStart = StonexSlam.Downsample(scan, StonexPose.Identity.RelativeTo(forward), null, true);
+        var atEnd = StonexSlam.Downsample(scan, forward, null, false);
+        check("Forward and reverse Stonex deskew anchor the same firings at opposite physical scan boundaries",
+            atStart.Length == 2 && atEnd.Length == 2 && targets.Select((target, i) =>
+                (atStart[i].Position - target).Length < 1e-5f &&
+                (forward.Transform(atEnd[i].Position) - target).Length < 1e-5f).All(ok => ok), "");
     }
 
     private static void CheckSurfaceRegistration(Action<string, bool, string> check)

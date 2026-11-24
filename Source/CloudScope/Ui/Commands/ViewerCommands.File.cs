@@ -137,7 +137,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
-        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/Surface]")]
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/ReverseVehicle/Surface]")]
     public IEnumerable<PromptStep> StonexSlam(CommandContext context)
     {
         Editor editor = context.Editor;
@@ -165,8 +165,9 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/Surface] <Lidar>:",
-                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"), new("TWOPASS", "TwoPass"), new("VEHICLE", "Vehicle"), new("SURFACE", "Surface")])
+            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/ReverseVehicle/Surface] <Lidar>:",
+                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"),
+                 new("TWOPASS", "TwoPass"), new("VEHICLE", "Vehicle"), new("REVERSEVEHICLE", "ReverseVehicle"), new("SURFACE", "Surface")])
                 .WithDefaultKeyword("LIDAR");
             yield return sensors;
             if (sensors.Status != PromptStatus.Keyword) yield break;
@@ -177,6 +178,7 @@ public sealed partial class ViewerCommands
                 UseTimedDeskew = sensors.Is("TIMED"),
                 UseTwoPass = sensors.Is("TWOPASS"),
                 UseVehicle = sensors.Is("VEHICLE"),
+                ReverseVehicleReplay = sensors.Is("REVERSEVEHICLE"),
                 UseSurfaceFusion = sensors.Is("SURFACE")
             };
         }

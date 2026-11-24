@@ -19,9 +19,12 @@ public sealed record StonexSlamOptions
     public bool UseTimedDeskew { get; init; }
     public bool UseTwoPass { get; init; }
     public bool UseVehicle { get; init; }
+    // Replay the selected Vehicle interval from the last scan to the first.
+    public bool ReverseVehicleReplay { get; init; }
     public bool UseSurfaceFusion { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
-    public bool UsesSurveyCalibration => UseTwoPass || UseVehicle || UseSurfaceFusion;
+    public bool UsesVehicleEstimator => UseVehicle || ReverseVehicleReplay;
+    public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion;
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
     internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
     internal StonexBiasObservations PriorBias { get; init; }
@@ -92,7 +95,7 @@ public static class StonexSlam
             !double.IsFinite(options.EncoderOffsetSeconds) || !float.IsFinite(options.PhaseDegrees))
             throw new ArgumentException("Stonex SLAM requires finite calibration and nonnegative times.", nameof(options));
         cancellation.ThrowIfCancellationRequested();
-        if (options.UseVehicle && options.UseSurfaceFusion)
+        if (options.UsesVehicleEstimator && options.UseSurfaceFusion)
             throw new ArgumentException("Select one Stonex rotation estimator: Vehicle or Surface.", nameof(options));
         string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
@@ -104,6 +107,9 @@ public static class StonexSlam
         int stationaryScans = 0;
         int gyroCoveredScans = 0;
         var source = new StonexScanSource(rawDirectory, options);
+        bool reverse = options.ReverseVehicleReplay;
+        Stack<(StonexScan Scan, bool Stationary)>? reverseScans = reverse ? new() : null;
+        bool bufferWholeSurvey = reverse && options.StartSeconds == 0 && options.DurationSeconds == 0;
         StonexGravityProfile? gravity = null;
         if (options.UsesSurveyCalibration)
         {
@@ -114,6 +120,7 @@ public static class StonexSlam
             {
                 Quaternion? delta = scan.GyroDelta is { } raw ? source.Mount!.BodyDelta(raw) : null;
                 samples.Add(new(scan.Start, scan.End, delta, scan.BodyAcceleration, stationary));
+                if (bufferWholeSurvey) reverseScans!.Push((scan, stationary));
             }, p => progress?.Report(p * 30 / 80), cancellation, readAcceleration: true);
             gravity = StonexGravityProfile.Build(samples, StationaryAngularResolution, cancellation);
         }
@@ -122,9 +129,24 @@ public static class StonexSlam
         float initialUpUncertainty = 0;
         int gravitySegment = -1;
         int gravityConstrained = 0, surfaceRefined = 0, surfaceWithoutPlanes = 0;
-        List<Quaternion?>? vehicleGyroSteps = options.UseVehicle && gravity is { Blocks.Count: > 0 } ? [] : null;
+        List<Quaternion?>? vehicleGyroSteps = options.UsesVehicleEstimator && gravity is { Blocks.Count: > 0 } ? [] : null;
         var localMap = source.Mount == null ? null : new LocalMap();
-        ReadClassified(source, options, AddScan, p => progress?.Report(options.UsesSurveyCalibration ? 30 + p * 50 / 80 : p), cancellation);
+        if (reverseScans != null)
+        {
+            int startProgress = bufferWholeSurvey ? 30 : 40;
+            if (!bufferWholeSurvey)
+                ReadClassified(source, options, (scan, stationary) => reverseScans.Push((scan, stationary)),
+                    p => progress?.Report(30 + p / 8), cancellation);
+            int total = reverseScans.Count;
+            while (reverseScans.TryPop(out var item))
+            {
+                AddScan(item.Scan, item.Stationary);
+                if (reverseScans.Count % 16 == 0)
+                    progress?.Report(80 - (80 - startProgress) * reverseScans.Count / total);
+            }
+        }
+        else
+            ReadClassified(source, options, AddScan, p => progress?.Report(options.UsesSurveyCalibration ? 30 + p * 50 / 80 : p), cancellation);
         if (scans.Count < 2) throw new InvalidDataException("The recording interval did not produce enough scans for odometry.");
         if (options.ReadGyro && gyroCoveredScans == 0)
             throw new InvalidDataException("No complete scan has synchronized I2000 gyro coverage. Check the survey and interval or select Lidar mode.");
@@ -134,6 +156,13 @@ public static class StonexSlam
         StonexPose[] trajectory = scans.Select(scan => scan.Pose).ToArray();
         int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(trajectory, vehicleGyroSteps, cancellation);
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
+        if (reverse)
+        {
+            scans.Reverse();
+            Array.Reverse(trajectory);
+            var first = trajectory[0];
+            for (int i = 0; i < trajectory.Length; i++) trajectory[i] = trajectory[i].RelativeTo(first);
+        }
         progress?.Report(85);
         var map = new Dictionary<Voxel, (Vector3 Position, byte Reflectivity)>();
         for (int i = 0; i < scans.Count; i++)
@@ -153,7 +182,7 @@ public static class StonexSlam
             builder.Add(point.Position.X, point.Position.Y, point.Position.Z, 0, 0, 0, (ushort)(point.Reflectivity * 257));
         }
         LoadedPointCloud cloud = builder.Build(cancellation);
-        WriteOutput(output, cloud.ToDataset(), scans, trajectory, options.ReadGyro, gravity?.Blocks, cancellation);
+        WriteOutput(output, cloud.ToDataset(), scans, trajectory, options.ReadGyro, reverse, gravity?.Blocks, cancellation);
         progress?.Report(100);
         return new(builder.Count, scans.Count, stationaryScans, constraints.Count, worstRms)
         {
@@ -180,14 +209,15 @@ public static class StonexSlam
             // The angle of a relative rotation is invariant under a change of mounting axes.
             // Allow 15% scale uncertainty and 0.2 degrees of timing and registration slack.
             StonexRotationBound? bound = scan.GyroAngle is { } angle && scans.Count > 0 &&
-                Math.Abs(scan.Start - scans[^1].Time) < .0001
+                Math.Abs(reverse ? scan.End - scans[^1].Start : scan.Start - scans[^1].End) < .0001
                 ? new(pose.Orientation, angle * 1.15f + .0035f) : null;
             StonexPose deskew = delta;
             var rotations = stationary ? null : scan.Rotations;
             Quaternion? bodyDelta = scan.GyroDelta is { } gyro ? source.Mount?.BodyDelta(gyro) : null;
             Quaternion? synchronizedBodyStep = null;
             if (gravity == null || gravity.Blocks.Count == 0)
-                gyroBias.Observe(scan.Start, scan.End, stationary ? bodyDelta : null);
+                gyroBias.Observe(reverse ? -scan.End : scan.Start, reverse ? -scan.Start : scan.End,
+                    stationary ? bodyDelta : null);
             if (!stationary && bodyDelta is { } measured)
             {
                 if (gyroBias.Rate != Vector3.Zero)
@@ -196,6 +226,8 @@ public static class StonexSlam
                     if (rotations != null) rotations = rotations.RemoveBias(gyroBias, seconds, out measured);
                     else measured = (measured * gyroBias.Correction(seconds)).Normalized();
                 }
+                // Invert the bias-corrected physical rotation, including its order of composition.
+                if (reverse) measured = measured.Inverted();
                 deskew = delta with { Orientation = measured };
                 if (bound.HasValue)
                 {
@@ -210,7 +242,7 @@ public static class StonexSlam
                 delta = delta with { Orientation = new StonexRotationBound(Quaternion.Identity, deskewBound.Radians).Apply(delta.Orientation) };
                 deskew = delta;
             }
-            if (gravity != null && gravity.TryGet(scan.End, out Vector3 up, out int segment, out float uncertainty))
+            if (gravity != null && gravity.TryGet(reverse ? scan.Start : scan.End, out Vector3 up, out int segment, out float uncertainty))
             {
                 if (segment != gravitySegment)
                 {
@@ -237,7 +269,7 @@ public static class StonexSlam
                 bound = new(fixedOrientation, 0);
                 if (stationary || scans.Count == 0) pose = pose with { Orientation = fixedOrientation };
             }
-            StonexSample[] points = Downsample(scan, deskew, rotations);
+            StonexSample[] points = Downsample(scan, deskew, rotations, reverse);
             if (points.Length < 30)
                 throw new InvalidDataException("A Stonex scan has too few distinct points for odometry.");
             float travelled = scans.Count > 0 ? scans[^1].Distance : 0;
@@ -407,13 +439,14 @@ public static class StonexSlam
         return voxels.Values.ToArray();
     }
 
-    private static StonexSample[] Downsample(StonexScan scan, StonexPose delta, StonexScanRotations? rotations)
+    internal static StonexSample[] Downsample(StonexScan scan, StonexPose delta, StonexScanRotations? rotations, bool reverse)
     {
         var voxels = new Dictionary<Voxel, StonexSample>();
         StonexPose backwards = StonexPose.Identity.RelativeTo(delta);
         foreach (StonexSample point in scan.Points)
         {
-            float fraction = (float)Math.Clamp((scan.End - point.Time) / (scan.End - scan.Start), 0, 1);
+            double fromAnchor = reverse ? point.Time - scan.Start : scan.End - point.Time;
+            float fraction = (float)Math.Clamp(fromAnchor / (scan.End - scan.Start), 0, 1);
             Vector3 position = rotations == null
                 ? StonexPose.Interpolate(StonexPose.Identity, backwards, fraction).Transform(point.Position)
                 : Vector3.Transform(point.Position, rotations.AtFraction(1 - fraction)) + fraction * backwards.Position;
@@ -423,7 +456,7 @@ public static class StonexSlam
     }
 
     private static void WriteOutput(string output, PointCloudDataset data, List<LocatedScan> scans, StonexPose[] trajectory,
-        bool writeGyro, IReadOnlyList<StonexStationaryBlock>? blocks, CancellationToken cancellation)
+        bool writeGyro, bool reverse, IReadOnlyList<StonexStationaryBlock>? blocks, CancellationToken cancellation)
     {
         string parent = Path.GetDirectoryName(output) ?? throw new IOException("Choose a directory below a volume root.");
         Directory.CreateDirectory(parent);
@@ -442,7 +475,7 @@ public static class StonexSlam
                     Vector3 p = trajectory[i].Position;
                     Quaternion q = trajectory[i].Orientation;
                     poses.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                        $"{scans[i].Time:F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+                        $"{(reverse ? scans[i].Start : scans[i].End):F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
                 }
             }
             if (blocks != null)
@@ -463,7 +496,7 @@ public static class StonexSlam
                 foreach (LocatedScan scan in scans)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    gyro.Write(string.Create(CultureInfo.InvariantCulture, $"{scan.Start:F6},{scan.Time:F6}"));
+                    gyro.Write(string.Create(CultureInfo.InvariantCulture, $"{scan.Start:F6},{scan.End:F6}"));
                     gyro.WriteLine(scan.GyroDelta is { } q
                         ? string.Create(CultureInfo.InvariantCulture, $",{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}") : ",,,,");
                 }
@@ -478,7 +511,7 @@ public static class StonexSlam
         }
     }
 
-    private sealed record LocatedScan(double Start, double Time, StonexPose Pose, StonexSample[] Points, float Distance, Quaterniond? GyroDelta);
+    private sealed record LocatedScan(double Start, double End, StonexPose Pose, StonexSample[] Points, float Distance, Quaterniond? GyroDelta);
 
     internal sealed class LocalMap
     {

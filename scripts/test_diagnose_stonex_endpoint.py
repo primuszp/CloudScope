@@ -10,9 +10,35 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from diagnose_stonex_endpoint import attitude_controls, endpoint_terms
 from check_stonex_trajectory import compare_stationary_up, segment_errors
+from compare_stonex_directions import compare_directions, first_sustained
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_sustained_tilt_skips_transient_crossings_and_missing_scans(self):
+        times = np.r_[np.arange(20) / 5, 10 + np.arange(40) / 5]
+        above = np.ones(len(times), dtype=bool)
+        above[22] = False
+        self.assertEqual(first_sustained(times, above), 23)
+
+    def test_direction_check_uses_shared_timestamps_and_separates_tilt_from_yaw(self):
+        times = np.arange(6.) * .2
+        xyz = np.column_stack((times, np.zeros((6, 2))))
+        forward = np.column_stack((times, xyz, Rotation.identity(6).as_quat()))
+        frame = Rotation.from_euler("x", 70, degrees=True)
+        twist = Rotation.from_euler("z", (times * 10)[:, None], degrees=True)
+        reverse = np.column_stack((times, frame.apply(xyz) + 7, (frame * twist).as_quat()))
+        with tempfile.TemporaryDirectory() as folder:
+            csv = Path(folder) / "stationary_imu.csv"
+            csv.write_text("start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2\n"
+                           ".25,.35,0,0,1\n.65,.75,0,0,1\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                compare_directions(forward[1:], reverse[:-1], csv)
+        lines = out.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith("4 shared poses"))
+        self.assertIn("6.000 / 6.000 deg", lines[1])
+        assert_allclose([float(v) for v in lines[-1].split("|")[-2:]], [0, 0], atol=.001)
+
     def test_apparent_up_groups_consecutive_blocks_and_uses_common_times(self):
         times = np.array([0., 5., 10.])
         estimated = Slerp(times, Rotation.from_euler("x", [[0.], [0.], [20.]], degrees=True))

@@ -11,23 +11,30 @@ REFERENCE = np.dtype([("index", "<u4"), ("time", "<f8"), ("xyz", "<f8", 3), ("xy
 WEEK_SECONDS = 7 * 86400
 
 
+def read_estimate(trajectory_file):
+    with trajectory_file.open(encoding="utf-8-sig") as csv:
+        if csv.readline().strip() != "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw":
+            raise ValueError("Expected a CloudScope trajectory.csv header")
+        estimated = np.loadtxt(csv, delimiter=",", ndmin=2)
+    if len(estimated) < 2 or estimated.shape[1] != 8 or not np.isfinite(estimated).all():
+        raise ValueError("Expected at least two finite CloudScope poses")
+    if np.any(np.diff(estimated[:, 0]) <= 0) or not np.allclose(np.linalg.norm(estimated[:, 4:], axis=1), 1, atol=.01):
+        raise ValueError("Invalid CloudScope pose timestamp or quaternion")
+    return estimated
+
+
 def read_trajectories(reference_file, trajectory_file, reference_minus_utc):
     if not np.isfinite(reference_minus_utc):
         raise ValueError("The reference clock offset must be finite")
     if reference_file.stat().st_size % REFERENCE.itemsize:
         raise ValueError("Expected complete 52-byte vendor pose records")
     ref = np.fromfile(reference_file, dtype=REFERENCE)
-    with trajectory_file.open(encoding="utf-8-sig") as csv:
-        if csv.readline().strip() != "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw":
-            raise ValueError("Expected a CloudScope trajectory.csv header")
-        estimated = np.loadtxt(csv, delimiter=",", ndmin=2)
-    if len(ref) < 2 or len(estimated) < 2 or estimated.shape[1] != 8:
-        raise ValueError("Both trajectories must contain at least two poses")
-    if not all(np.isfinite(array).all() for array in (estimated, ref["time"], ref["xyz"], ref["xyzw"])):
-        raise ValueError("Invalid non-finite pose")
+    estimated = read_estimate(trajectory_file)
+    if len(ref) < 2 or not all(np.isfinite(ref[key]).all() for key in ("time", "xyz", "xyzw")):
+        raise ValueError("Expected at least two finite manufacturer poses")
     if not np.all((ref["time"] >= 0) & (ref["time"] < WEEK_SECONDS)):
         raise ValueError("Expected vendor timestamps in seconds of week")
-    if not all(np.allclose(np.linalg.norm(q, axis=1), 1, atol=.01) for q in (ref["xyzw"], estimated[:, 4:])):
+    if not np.allclose(np.linalg.norm(ref["xyzw"], axis=1), 1, atol=.01):
         raise ValueError("Invalid orientation quaternion")
 
     # The vendor pose lacks a calendar date. Use the UTC Sunday nearest the recording.
@@ -35,7 +42,7 @@ def read_trajectories(reference_file, trajectory_file, reference_minus_utc):
     sunday_epoch = -4 * 86400
     week = round((estimated[0, 0] - sunday_epoch - reference_time[0]) / WEEK_SECONDS)
     reference_time += sunday_epoch + week * WEEK_SECONDS
-    if np.any(np.diff(reference_time) <= 0) or np.any(np.diff(estimated[:, 0]) <= 0):
+    if np.any(np.diff(reference_time) <= 0):
         raise ValueError("Pose times must be strictly increasing")
     return ref, reference_time, estimated
 
@@ -61,8 +68,8 @@ def segment_errors(times, expected_xyz, expected_q, actual_xyz, actual_q, length
                           body_displacements(actual_xyz, actual_q), axis=1)
 
 
-def compare_stationary_up(path, times, reference_at, estimated_at):
-    """Measure changes in apparent up between stops using the same accelerometer blocks."""
+def stationary_stops(path, times):
+    """Yield midpoint times, body up vectors and durations of contiguous stationary blocks."""
     columns = ("start_unix_time_utc", "end_unix_time_utc", "body_ax_m_s2", "body_ay_m_s2", "body_az_m_s2")
     rows = np.genfromtxt(path, names=True, delimiter=",", encoding="utf-8-sig", ndmin=1)
     if not all(c in (rows.dtype.names or ()) for c in columns):
@@ -80,11 +87,17 @@ def compare_stationary_up(path, times, reference_at, estimated_at):
     start, end, mid = start[keep], end[keep], mid[keep]
     body_up = acceleration[keep] / magnitude[keep, None]
     stops = np.split(np.arange(len(mid)), np.flatnonzero(start[1:] - end[:-1] > .0001) + 1)
+    for group in stops:
+        yield mid[group], body_up[group], end[group] - start[group]
+
+
+def compare_stationary_up(path, times, reference_at, estimated_at):
+    """Measure changes in apparent up between stops using the same accelerometer blocks."""
+    stops = list(stationary_stops(path, times))
     if len(stops) < 2:
         return
     for name, rotation_at in (("manufacturer", reference_at), ("CloudScope", estimated_at)):
-        up = rotation_at(mid).apply(body_up)
-        directions = np.array([np.average(up[group], axis=0, weights=end[group] - start[group]) for group in stops])
+        directions = np.array([np.average(rotation_at(t).apply(up), axis=0, weights=w) for t, up, w in stops])
         directions /= np.linalg.norm(directions, axis=1)[:, None]
         angles = np.degrees(np.arctan2(np.linalg.norm(np.cross(directions, directions[0]), axis=1),
                                       directions @ directions[0]))
@@ -92,7 +105,7 @@ def compare_stationary_up(path, times, reference_at, estimated_at):
               f"(maximum / final angle to first) {angles.max():.3f} / {angles[-1]:.3f} deg")
 
 
-def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu=None):
+def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu=None, alignment_sensitivity=False):
     ref, reference_time, estimated = read_trajectories(reference_file, trajectory_file, reference_minus_utc)
     covered = estimated[(estimated[:, 0] >= reference_time[0]) & (estimated[:, 0] <= reference_time[-1])]
     if len(covered) < 2:
@@ -124,6 +137,20 @@ def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu
         if len(errors):
             print(f"{len(errors)} non-overlapping {length} m segments (median / worst endpoint) "
                   f"{np.median(errors):.3f} / {np.max(errors):.3f} m")
+    if alignment_sensitivity:
+        last_frame = expected_q[-1] * actual_q[-1].inv()
+        difference = last_frame.apply(actual_xyz - actual_xyz[-1]) - (expected_xyz - expected_xyz[-1])
+        errors = np.linalg.norm(difference, axis=1)
+        print(f"Last-pose alignment (RMS / first-point difference) "
+              f"{np.sqrt(np.mean(errors**2)):.3f} / {errors[0]:.3f} m")
+        source = actual_xyz - actual_xyz.mean(axis=0)
+        target = expected_xyz - expected_xyz.mean(axis=0)
+        if np.linalg.matrix_rank(target.T @ source) >= 2:
+            fit, _ = Rotation.align_vectors(target, source)
+            errors = np.linalg.norm(fit.apply(source) - target, axis=1)
+            print(f"Diagnostic rigid fit to all reference positions (RMS / peak) "
+                  f"{np.sqrt(np.mean(errors**2)):.3f} / {errors.max():.3f} m, "
+                  f"rotation from first-pose alignment {np.degrees(fit.magnitude()):.3f} deg")
 
 
 if __name__ == "__main__":
@@ -132,8 +159,10 @@ if __name__ == "__main__":
     parser.add_argument("trajectory", type=Path)
     parser.add_argument("--reference-minus-utc", required=True, type=float, metavar="SECONDS")
     parser.add_argument("--stationary-imu", type=Path, help="compare apparent up between stops in stationary_imu.csv")
+    parser.add_argument("--alignment-sensitivity", action="store_true",
+                        help="also evaluate last-pose alignment and a diagnostic rigid fit to all reference positions")
     args = parser.parse_args()
     try:
-        compare(args.reference, args.trajectory, args.reference_minus_utc, args.stationary_imu)
+        compare(args.reference, args.trajectory, args.reference_minus_utc, args.stationary_imu, args.alignment_sensitivity)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")
