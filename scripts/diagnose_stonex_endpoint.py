@@ -21,6 +21,17 @@ def endpoint_terms(estimated_xyz, estimated_q, reference_xyz, reference_q):
     return np.cumsum(rotation, axis=0), np.cumsum(translation, axis=0)
 
 
+def held_position_intervals(times, xyz, reference_xyz):
+    """Reference chord speed on each contiguous sequence of identical estimated positions."""
+    steps = np.flatnonzero(np.all(np.diff(xyz, axis=0) == 0, axis=1))
+    for group in np.split(steps, np.flatnonzero(np.diff(steps) != 1) + 1):
+        if not len(group):
+            continue
+        first, last = group[0], group[-1] + 1
+        distance = np.linalg.norm(reference_xyz[last] - reference_xyz[first])
+        yield distance / (times[last] - times[first]), first, last, distance
+
+
 def attitude_controls(times, estimated_q, vendor_times, vendor_q):
     """Correct the slow attitude error at vendor pose times, retaining inter-pose motion."""
     reference = Slerp(vendor_times, vendor_q)
@@ -43,8 +54,15 @@ def attitude_controls(times, estimated_q, vendor_times, vendor_q):
     return {name: first.inv() * adjustment * observed for name, adjustment in adjustments.items()}
 
 
-def diagnose(reference_file, trajectory_file, offset, controls_dir):
+def diagnose(reference_file, trajectory_file, offset, controls_dir, common_interval=False):
     ref, rt, est = read_trajectories(reference_file, trajectory_file, offset)
+    recording_pose_start = est[0, 0]
+    if common_interval:
+        total = len(est)
+        est = est[(est[:, 0] >= rt[0]) & (est[:, 0] <= rt[-1])]
+        if len(est) < 2:
+            raise ValueError("Fewer than two poses overlap the vendor reference")
+        print(f"Using {len(est)}/{total} poses on the common interval")
     times, xyz = est[:, 0], est[:, 1:4]
     if times[0] < rt[0] or times[-1] > rt[-1]:
         raise ValueError("The complete estimated run must be covered by the vendor reference")
@@ -56,6 +74,13 @@ def diagnose(reference_file, trajectory_file, offset, controls_dir):
         return np.column_stack([np.interp(t, rt, axis) for axis in ref["xyz"].T])
 
     positions, rq = reference_positions(times), interpolate_q(times)
+    held = sorted(held_position_intervals(times, xyz, positions), reverse=True)
+    if held:
+        print("Highest reference chord speeds while the estimated position is held "
+              "(seconds from first exported pose, metres, m/s)")
+        for speed, first, last, distance in held[:3]:
+            print(f"  {times[first]-recording_pose_start:.1f} to {times[last]-recording_pose_start:.1f}: "
+                  f"{distance:.3f} m, {speed:.3f} m/s")
     rotation, translation = endpoint_terms(xyz, eq, positions, rq)
     error = np.vstack(([0, 0, 0], rotation + translation))
     chord = positions[-1] - positions[0]
@@ -70,6 +95,8 @@ def diagnose(reference_file, trajectory_file, offset, controls_dir):
     distances = np.linalg.norm(error, axis=1)
     peak = np.argmax(distances)
     print(f"Maximum position difference {distances[peak]:.3f} m at {times[peak] - times[0]:.2f} s")
+    if peak > 0:
+        print(f"Peak orientation / body translation contributions (m): {vector(rotation[peak-1])} / {vector(translation[peak-1])}")
     print(f"Orientation contribution (m) {vector(rotation[-1])}")
     print(f"Body translation contribution (m) {vector(translation[-1])}")
     if np.linalg.norm(chord) > 1e-6:
@@ -99,9 +126,11 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("trajectory", type=Path)
     parser.add_argument("--reference-minus-utc", type=float, required=True)
-    parser.add_argument("--write-controls", type=Path, metavar="NEW_DIRECTORY")
+    interval = parser.add_mutually_exclusive_group()
+    interval.add_argument("--write-controls", type=Path, metavar="NEW_DIRECTORY")
+    interval.add_argument("--common-interval", action="store_true", help="evaluate only scan epochs covered by the reference")
     args = parser.parse_args()
     try:
-        diagnose(args.reference, args.trajectory, args.reference_minus_utc, args.write_controls)
+        diagnose(args.reference, args.trajectory, args.reference_minus_utc, args.write_controls, args.common_interval)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")

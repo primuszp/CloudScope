@@ -8,12 +8,55 @@ import numpy as np
 from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation, Slerp
 
-from diagnose_stonex_endpoint import attitude_controls, endpoint_terms
-from check_stonex_trajectory import compare_stationary_up, segment_errors
+from diagnose_stonex_endpoint import attitude_controls, diagnose, endpoint_terms, held_position_intervals
+from check_stonex_trajectory import REFERENCE, compare_stationary_up, segment_errors
 from compare_stonex_directions import compare_directions, first_sustained
+from check_stonex_submaps import differences
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_held_positions_measure_reference_motion_over_each_complete_interval(self):
+        x = np.array([0, 0, 0, 1, 2, 2])
+        times = np.arange(len(x)) / 5
+        xyz = np.column_stack((x, np.zeros((len(x), 2))))
+        intervals = list(held_position_intervals(times, xyz, np.column_stack((times, times * 0, times * 0))))
+        assert_allclose(intervals, [[1, 0, 2, .4], [1, 4, 5, .2]])
+
+    def test_common_interval_anchors_at_first_covered_scan(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vendor, estimate = Path(folder) / "ref.bin", Path(folder) / "trajectory.csv"
+            ref = np.zeros(2, dtype=REFERENCE)
+            ref["time"] = [1, 3]
+            ref["xyzw"][:, 3] = 1
+            ref.tofile(vendor)
+            t = np.arange(5) - 4 * 86400
+            np.savetxt(estimate, np.column_stack((t, [90, 2, 4, 3, 99], np.zeros((5, 5)), np.ones(5))),
+                       delimiter=",", header="unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw", comments="")
+            with self.assertRaisesRegex(ValueError, "complete estimated run"):
+                diagnose(vendor, estimate, 0, None)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                diagnose(vendor, estimate, 0, None, common_interval=True)
+            self.assertIn("Using 3/5 poses", out.getvalue())
+            self.assertIn("Maximum position difference 2.000 m at 1.00 s", out.getvalue())
+            self.assertIn("Body translation contribution (m) +1.000", out.getvalue())
+
+    def test_submap_contrasts_use_world_up_and_preserve_signed_tilt(self):
+        def fit(rotation, x):
+            return dict(zip(("qx", "qy", "qz", "qw", "x_m", "y_m", "z_m"),
+                            (np.array([v]) for v in [*rotation.as_quat(), x, 0, 0])))
+
+        # Yaw about world Y leaves up unchanged, even with a tilted source pose.
+        up = np.array([0., 1., 0.])
+        base = Rotation.from_euler("x", 43, degrees=True)
+
+        def compare(angle, axis):
+            other = fit(Rotation.from_euler(axis, angle, degrees=True) * base, 2)
+            return differences(fit(base, 0), other, up)[0]
+
+        assert_allclose(compare(70, "y"), [0, 2, 0, 0, 0], atol=1e-12)
+        assert_allclose(compare(-7, "z"), [7, 2, 0, 0, -7], atol=1e-12)
+
     def test_sustained_tilt_skips_transient_crossings_and_missing_scans(self):
         times = np.r_[np.arange(20) / 5, 10 + np.arange(40) / 5]
         above = np.ones(len(times), dtype=bool)

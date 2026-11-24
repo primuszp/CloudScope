@@ -9,6 +9,7 @@ internal sealed record StonexScan(double Start, double End, StonexSample[] Point
     public float? GyroAngle => GyroDelta is { } q ? (float)(2 * Math.Atan2(q.Xyz.Length, Math.Abs(q.W))) : null;
     public StonexScanRotations? Rotations { get; init; }
     public Vector3? BodyAcceleration { get; init; }
+    public StonexSample[]? MotionPoints { get; init; }
 }
 
 internal sealed class StonexScanSource
@@ -92,8 +93,14 @@ internal sealed class StonexScanSource
         var timeline = ReadEncoderWindow(encoder, from + _clockOffset - 0.001, until + _clockOffset + 0.001, cancellation);
         int segment = 0;
         long first = lidar.FindAtOrAfter(from), last = lidar.FindAtOrAfter(until);
+        // Keep the whole-survey IMU calibration independent of replay sampling.
         int packetSpacing = options.UseTimedDeskew ? 5 : 10;
+        if (!readAcceleration && options.ReconstructionPacketStride is int stride) packetSpacing = stride;
+        ArgumentOutOfRangeException.ThrowIfLessThan(packetSpacing, 1);
         var points = new List<StonexSample>();
+        // Preserve the Vehicle detector's calibrated point density when the mapping
+        // experiment also decodes the packets between its observations.
+        List<StonexSample>? motionPoints = options.KeepVehicleMotionSampling && packetSpacing == 5 ? [] : null;
         double frameStart = from;
         double previousTime = from - 0.001;
         uint previousSequence = 0;
@@ -116,7 +123,8 @@ internal sealed class StonexScanSource
                 Publish(frameStart + ScanSeconds);
                 frameStart = from + Math.Floor((time - from) / ScanSeconds) * ScanSeconds;
             }
-            if ((i - first) % packetSpacing == 0) AddPacket(packet, time);
+            if ((i - first) % packetSpacing == 0)
+                AddPacket(packet, time, (i - first) % 10 == 0 ? motionPoints : null);
         }
         Publish(until);
         progress?.Invoke(80);
@@ -135,13 +143,15 @@ internal sealed class StonexScanSource
                 accept(new StonexScan(frameStart, frameEnd, points.ToArray(), rotation)
                 {
                     Rotations = rotations,
+                    MotionPoints = motionPoints?.ToArray(),
                     BodyAcceleration = acceleration is { } a ? Vector3.Transform(a, Mount!.ImuToBody) : null
                 });
             }
             points.Clear();
+            motionPoints?.Clear();
         }
 
-        void AddPacket(StonexLidarPacket packet, double time)
+        void AddPacket(StonexLidarPacket packet, double time, List<StonexSample>? detectorSamples)
         {
             int echoes = packet.Echoes;
             for (int block = 0; block < StonexLidarPacket.Blocks; block += echoes)
@@ -166,7 +176,9 @@ internal sealed class StonexScanSource
                     while (segment + 2 < timeline.Count && timeline[segment + 1].Time < encoderTime) segment++;
                     while (segment > 0 && timeline[segment].Time > encoderTime) segment--;
                     float angle = (float)timeline[segment].AngleAt(timeline[segment + 1], encoderTime, encoder.TicksPerTurn);
-                    points.Add(new(Project(local, angle), packet.Reflectivity(strongest, channel), time + firingOffset));
+                    var sample = new StonexSample(Project(local, angle), packet.Reflectivity(strongest, channel), time + firingOffset);
+                    points.Add(sample);
+                    detectorSamples?.Add(sample);
                 }
             }
         }

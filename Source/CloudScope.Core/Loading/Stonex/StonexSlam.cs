@@ -28,6 +28,8 @@ public sealed record StonexSlamOptions
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
     internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
     internal StonexBiasObservations PriorBias { get; init; }
+    internal int? ReconstructionPacketStride { get; init; }
+    internal bool KeepVehicleMotionSampling { get; init; }
 }
 
 public readonly record struct StonexSlamResult(int Points, int Scans, int StationaryScans, int Loops, float? WorstRms)
@@ -47,6 +49,7 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
 public static class StonexSlam
 {
     internal const float VoxelSize = 0.18f;
+    internal const float GyroRefinementRadiansPerSecond = .00873f;
     private const int LocalScans = 8;
     private const int LoopPeriodScans = 5;
     private const int ScansPerMotionCheck = 8;
@@ -109,7 +112,8 @@ public static class StonexSlam
         var source = new StonexScanSource(rawDirectory, options);
         bool reverse = options.ReverseVehicleReplay;
         Stack<(StonexScan Scan, bool Stationary)>? reverseScans = reverse ? new() : null;
-        bool bufferWholeSurvey = reverse && options.StartSeconds == 0 && options.DurationSeconds == 0;
+        bool bufferWholeSurvey = reverse && options.StartSeconds == 0 && options.DurationSeconds == 0 &&
+            options.ReconstructionPacketStride == null;
         StonexGravityProfile? gravity = null;
         if (options.UsesSurveyCalibration)
         {
@@ -234,7 +238,7 @@ public static class StonexSlam
                     synchronizedBodyStep = measured;
                     delta = deskew;
                     // Let ICP refine the IMU prediction within 0.10 degrees per 0.2-second scan.
-                    bound = new((pose.Orientation * measured).Normalized(), .00873f * (float)(scan.End - scan.Start));
+                    bound = new((pose.Orientation * measured).Normalized(), GyroRefinementRadiansPerSecond * (float)(scan.End - scan.Start));
                 }
             }
             else if (bound is { } deskewBound)
@@ -430,7 +434,7 @@ public static class StonexSlam
     {
         var voxels = new Dictionary<Voxel, Vector3>();
         foreach (StonexScan scan in window)
-        foreach (StonexSample point in scan.Points)
+        foreach (StonexSample point in scan.MotionPoints ?? scan.Points)
         {
             float range = point.Position.LengthSquared;
             if (range >= 4 && range <= StationaryRange * StationaryRange)

@@ -39,6 +39,18 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-submap-study", ..])
+{
+    if (args.Length is < 5 or > 6 || args.Length == 6 && args[5] is not ("5" or "10"))
+    {
+        Console.Error.WriteLine("--stonex-submap-study <survey> <trajectory.csv> <start seconds> <duration seconds> [5|10]");
+        return 2;
+    }
+    int stride = args.Length == 6 && args[5] == "5" ? 5 : 10;
+    try { StonexSubmapStudy.Run(args[1], args[2], args[3], args[4], stride, Console.Out); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bias-diagnostic", ..])
 {
     var (count, extra) = args[0] switch
@@ -49,7 +61,7 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     };
     if (args.Length != count)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|ReverseVehicle|Surface" : "Calibrated|Timed";
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
         Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}");
         return 2;
     }

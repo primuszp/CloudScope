@@ -361,6 +361,8 @@ On a separate replay of just the first 320 seconds of SN_00057/002, the second s
 
 On the 500–800 s excerpt, the two midpoint runs shared 1,499 scan boundaries. The forward position RMS / endpoint was 1.320 / 3.105 m, and reverse gave 2.562 / 4.597 m. In map checks using each replay's own anchor and time bounds, the median sampled CloudScope-to-manufacturer nearest-point distances were 0.758 m forward and 0.997 m reverse. The median eligible plane distances were 0.220 m (1,086 of 25,000 probes) and 0.248 m (399 of 25,000). The mostly stationary SN_00056/001 reverse run reported 0 m of endpoint displacement and a 0.043 m difference from the manufacturer.
 
+The [X200GO endpoint investigation and experiment plan (Hungarian)](StonexSlamKiserletiTerv.md) records the controlled submap comparisons, packet-density replays and validation criteria.
+
 #### Independent GNSS observations
 
 For a coarse vertical check on SN_00057/002, the median standalone GGA antenna altitude fell by 188.1 m between the first and last of the 20 common stops. The manufacturer's map Z fell by 161.5 m between the corresponding stop times. The calculation used checksum-valid single-point records with numeric metre altitudes during each stationary interval. Map Z depends on the orientation of the manufacturer's local frame, and the GNSS receiver reports antenna altitude. Surveyed height control is still needed to establish absolute accuracy. [GGA altitude and fix fields](https://docs.novatel.com/OEM7/Content/Logs/GPGGA.htm)

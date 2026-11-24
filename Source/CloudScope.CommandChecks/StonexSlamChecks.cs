@@ -19,10 +19,14 @@ internal static class StonexSlamChecks
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "REVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true },
+            "DENSEVEHICLE" => new StonexSlamOptions { UseVehicle = true, ReconstructionPacketStride = 5 },
+            "DENSEVEHICLEFIXEDMOTION" => new StonexSlamOptions
+                { UseVehicle = true, ReconstructionPacketStride = 5, KeepVehicleMotionSampling = true },
+            "DENSEREVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true, ReconstructionPacketStride = 5 },
             "SURFACE" => new StonexSlamOptions { UseSurfaceFusion = true },
             "TWOPASS" => new StonexSlamOptions { UseTwoPass = true },
             "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
-            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed, TwoPass, Vehicle, ReverseVehicle or Surface mode.")
+            _ => throw new ArgumentException($"Unknown Stonex replay mode '{mode}'.")
         };
         options = options with
         {
@@ -137,6 +141,7 @@ internal static class StonexSlamChecks
         try
         {
             WriteCapture(directory);
+            CheckMotionSampling(directory, check);
             using (var recording = new StonexLidarRecording(Path.Combine(directory, "scan.fmlidar")))
             {
                 StonexLidarPacket packet = recording.Read(210);
@@ -192,6 +197,21 @@ internal static class StonexSlamChecks
             check("Cancelled Stonex reconstruction publishes no output", interrupted && !Directory.Exists(abandoned), "");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void CheckMotionSampling(string directory, Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions { DurationSeconds = 1 };
+        var sparse = new List<StonexScan>();
+        var dense = new List<StonexScan>();
+        var source = new StonexScanSource(directory, options);
+        source.Read(options, sparse.Add, null, default);
+        source.Read(options with { ReconstructionPacketStride = 5, KeepVehicleMotionSampling = true }, dense.Add, null, default);
+        check("Denser Stonex mapping preserves the time, order and values of the original motion samples",
+            sparse.Count > 0 && sparse.Count == dense.Count && sparse.Zip(dense).All(pair =>
+                pair.First.Start == pair.Second.Start && pair.First.End == pair.Second.End &&
+                pair.Second.Points.Length > pair.First.Points.Length &&
+                pair.Second.MotionPoints is { } motion && motion.SequenceEqual(pair.First.Points)), "");
     }
 
     private static void CheckVehicleTrajectory(Action<string, bool, string> check)
