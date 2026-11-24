@@ -24,100 +24,142 @@ internal readonly record struct StonexRotationBound(Quaternion Origin, float Rad
 {
     public Quaternion Apply(Quaternion candidate)
     {
-        float dot = Math.Clamp(MathF.Abs(Vector3.Dot(Origin.Xyz, candidate.Xyz) + Origin.W * candidate.W), 0, 1);
-        float angle = 2 * MathF.Acos(dot);
-        return angle > Radians ? Quaternion.Slerp(Origin, candidate, Radians / angle).Normalized() : candidate;
+        Quaternion relative = (Origin.Inverted() * candidate).Normalized();
+        if (relative.W < 0) relative = new(-relative.Xyz, -relative.W);
+        float angle = 2 * MathF.Atan2(relative.Xyz.Length, relative.W);
+        if (angle <= Radians) return candidate;
+        if (Radians == 0) return Origin;
+        return (Origin * Quaternion.FromAxisAngle(relative.Xyz.Normalized(), Radians)).Normalized();
     }
 }
 
 internal static class StonexRegistration
 {
-    // The translation and the incremental rotation are anchored at the scanner,
-    // so a long trajectory never makes the normal equations depend on world origin.
     public static StonexAlignment Align(Vector3[] scan, PointSpatialIndex map, StonexPose initial, float radius,
         CancellationToken cancellation, StonexRotationBound? bound = null)
     {
         StonexPose pose = initial with { Orientation = bound?.Apply(initial.Orientation) ?? initial.Orientation };
-        Span<double> equations = stackalloc double[42];
-        Span<double> step = stackalloc double[6];
-        Span<double> row = stackalloc double[6];
-        int matches = 0;
-        double squared = 0;
-        for (int iteration = 0; iteration < 16; iteration++)
+        double kernelScaleSquared = .16 * radius * radius;
+        double inlierLimit = radius;
+        Span<int> histogram = stackalloc int[32];
+        const int maxUpdates = 16;
+        for (int iteration = 0; ; iteration++)
         {
             cancellation.ThrowIfCancellationRequested();
-            equations.Clear();
-            matches = 0;
-            squared = 0;
+            histogram.Clear();
+            var matches = new WeightedMatches();
+            double squaredError = 0;
+            int count = 0, inliers = 0;
             foreach (Vector3 point in scan)
             {
-                Vector3 p = Vector3.Transform(point, pose.Orientation);
-                Vector3 world = p + pose.Position;
+                Vector3 rotated = Vector3.Transform(point, pose.Orientation);
+                Vector3 world = rotated + pose.Position;
                 if (!map.TryNearest(world, radius, out Vector3 closest)) continue;
-
                 Vector3 residual = closest - world;
-                float distance = residual.Length;
-                double weight = 1 / (1 + distance * distance / (radius * radius * 0.16));
-                row[0] = 1; row[1] = 0; row[2] = 0; row[3] = 0; row[4] = p.Z; row[5] = -p.Y;
-                Accumulate(equations, row, residual.X, weight);
-                row[0] = 0; row[1] = 1; row[2] = 0; row[3] = -p.Z; row[4] = 0; row[5] = p.X;
-                Accumulate(equations, row, residual.Y, weight);
-                row[0] = 0; row[1] = 0; row[2] = 1; row[3] = p.Y; row[4] = -p.X; row[5] = 0;
-                Accumulate(equations, row, residual.Z, weight);
-                matches++;
-                squared += distance * distance;
+                double distanceSquared = residual.LengthSquared;
+                count++;
+                squaredError += distanceSquared;
+                double distance = Math.Sqrt(distanceSquared);
+                int bin = (int)(distance * histogram.Length / radius);
+                histogram[Math.Min(bin, histogram.Length - 1)]++;
+                if (distance > inlierLimit) continue;
+                inliers++;
+                matches.Add(rotated, closest - pose.Position, residual, 1 / (1 + distanceSquared / kernelScaleSquared));
             }
 
-            if (matches < 20 || !Solve(equations, step)) return new(initial, 0, float.PositiveInfinity);
-            Vector3 shift = new((float)step[0], (float)step[1], (float)step[2]);
-            Vector3 rotation = new((float)step[3], (float)step[4], (float)step[5]);
-            float angle = rotation.Length;
-            if (shift.LengthSquared < 1e-8f && angle < 1e-4f) break;
-            Quaternion delta = angle > 0 ? Quaternion.FromAxisAngle(rotation / angle, angle) : Quaternion.Identity;
-            Quaternion orientation = (delta * pose.Orientation).Normalized();
-            pose = new(pose.Position + shift, bound?.Apply(orientation) ?? orientation);
-        }
-        return new(pose, (float)matches / scan.Length, (float)Math.Sqrt(squared / matches));
-    }
-
-    private static void Accumulate(Span<double> equations, ReadOnlySpan<double> row, double residual, double weight)
-    {
-        for (int i = 0; i < row.Length; i++)
-        {
-            double value = row[i] * weight;
-            for (int j = i; j < row.Length; j++)
-                equations[i * 7 + j] += value * row[j];
-            equations[i * 7 + 6] += value * residual;
+            if (inliers < 20) return new(initial, 0, float.PositiveInfinity);
+            var score = new StonexAlignment(pose, (float)count / scan.Length, (float)Math.Sqrt(squaredError / count));
+            if (!matches.TryUpdate(pose, bound, out var next, out float rotationStep))
+                return new(initial, 0, float.PositiveInfinity);
+            if (iteration == maxUpdates) return score;
+            double nextLimit = ResidualFence(histogram, count, radius);
+            if (nextLimit == inlierLimit && (next.Position - pose.Position).LengthSquared < 1e-8f &&
+                rotationStep < 1e-4f) return score;
+            inlierLimit = nextLimit;
+            pose = next;
         }
     }
 
-    private static bool Solve(Span<double> equations, Span<double> result)
+    private static double ResidualFence(ReadOnlySpan<int> histogram, int count, float radius)
     {
-        for (int i = 0; i < 6; i++)
-            for (int j = 0; j < i; j++)
-                equations[i * 7 + j] = equations[j * 7 + i];
-        for (int col = 0; col < 6; col++)
+        int lower = 0, cumulative = histogram[0];
+        while (4L * cumulative < count) cumulative += histogram[++lower];
+        int upper = lower;
+        while (4L * cumulative < 3L * count) cumulative += histogram[++upper];
+        // Use the upper quartile plus 1.5 interquartile ranges. Keep the top
+        // edge of the bin and some capture range for changing correspondences.
+        return radius * Math.Clamp((upper + 1 + 1.5 * (upper - lower)) / histogram.Length, .25, 1);
+    }
+
+    // Eliminate translation from the weighted normal equations. The remaining
+    // 3-by-3 system solves for rotation about the matched points' centroid.
+    private struct WeightedMatches
+    {
+        private double _weight;
+        private Scatter _source, _target;
+        private Vector3d _residualSum, _crossSum;
+
+        public void Add(Vector3 point, Vector3 target, Vector3 residual, double weight)
         {
-            int pivot = col;
-            for (int row = col + 1; row < 6; row++)
-                if (Math.Abs(equations[row * 7 + col]) > Math.Abs(equations[pivot * 7 + col])) pivot = row;
-            if (Math.Abs(equations[pivot * 7 + col]) < 1e-8) return false;
-            for (int j = col; j < 7; j++)
-                (equations[pivot * 7 + j], equations[col * 7 + j]) = (equations[col * 7 + j], equations[pivot * 7 + j]);
-            for (int row = col + 1; row < 6; row++)
-            {
-                double factor = equations[row * 7 + col] / equations[col * 7 + col];
-                for (int j = col + 1; j < 7; j++)
-                    equations[row * 7 + j] -= factor * equations[col * 7 + j];
-            }
+            var p = (Vector3d)point;
+            var r = (Vector3d)residual;
+            _weight += weight;
+            _source.Add(p, weight);
+            _target.Add((Vector3d)target, weight);
+            _residualSum += weight * r;
+            _crossSum += Vector3d.Cross(weight * p, r);
         }
-        for (int i = 5; i >= 0; i--)
+
+        public readonly bool TryUpdate(StonexPose pose, StonexRotationBound? bound, out StonexPose next, out float angle)
         {
-            double value = equations[i * 7 + 6];
-            for (int j = i + 1; j < 6; j++)
-                value -= equations[i * 7 + j] * result[j];
-            result[i] = value / equations[i * 7 + i];
+            next = pose;
+            angle = 0;
+            if (!_source.TryInertia(_weight, out Vector3d center, out Matrix3d inertia) ||
+                !_target.TryInertia(_weight, out _, out _)) return false;
+            Vector3d torque = _crossSum - Vector3d.Cross(center, _residualSum);
+            Vector3 spin = (Vector3)Vector3d.TransformRow(torque, inertia.Inverted());
+            float proposedAngle = spin.Length;
+            Quaternion delta = proposedAngle > 0 ? Quaternion.FromAxisAngle(spin / proposedAngle, proposedAngle) : Quaternion.Identity;
+            Quaternion rotation = (delta * pose.Orientation).Normalized();
+            rotation = bound?.Apply(rotation) ?? rotation;
+            Quaternion applied = (rotation * pose.Orientation.Inverted()).Normalized();
+            angle = 2 * MathF.Atan2(applied.Xyz.Length, MathF.Abs(applied.W));
+            // Recompute the translation for the rotation actually permitted by the IMU.
+            Vector3 centroid = (Vector3)center;
+            Vector3 shift = (Vector3)(_residualSum / _weight) + (centroid - Vector3.Transform(centroid, applied));
+            next = new(pose.Position + shift, rotation);
+            return true;
         }
-        return true;
+    }
+
+    private struct Scatter
+    {
+        private Vector3d _sum;
+        private double _xx, _yy, _zz, _xy, _xz, _yz;
+
+        public void Add(Vector3d point, double weight)
+        {
+            Vector3d weighted = weight * point;
+            _sum += weighted;
+            _xx += weighted.X * point.X;
+            _yy += weighted.Y * point.Y;
+            _zz += weighted.Z * point.Z;
+            _xy += weighted.X * point.Y;
+            _xz += weighted.X * point.Z;
+            _yz += weighted.Y * point.Z;
+        }
+
+        public readonly bool TryInertia(double weight, out Vector3d center, out Matrix3d inertia)
+        {
+            center = _sum / weight;
+            double xx = _xx - center.X * _sum.X, yy = _yy - center.Y * _sum.Y, zz = _zz - center.Z * _sum.Z;
+            double xy = center.X * _sum.Y - _xy, xz = center.X * _sum.Z - _xz, yz = center.Y * _sum.Z - _yz;
+            inertia = new(yy + zz, xy, xz, xy, xx + zz, yz, xz, yz, xx + yy);
+            double trace = xx + yy + zz;
+            // A line has a free rotation about its axis. A plane with two
+            // resolved directions is sufficient for point-to-point matches.
+            return trace > 1e-12 * Math.Max(weight, _xx + _yy + _zz) &&
+                inertia.Determinant > 1e-10 * trace * trace * trace;
+        }
     }
 }

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using CloudScope;
 using CloudScope.Commands;
 using CloudScope.Loading;
@@ -9,6 +10,25 @@ using OpenTK.Mathematics;
 
 internal static class StonexSlamChecks
 {
+    // Replays the same core reconstruction used by STONEXSLAM for reference comparisons.
+    public static void Replay(string survey, string output, string start, string duration, string mode)
+    {
+        var options = mode.ToUpperInvariant() switch
+        {
+            "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
+            "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
+            _ => throw new ArgumentException("Reference replay requires Calibrated or Timed mode.")
+        };
+        options = options with
+        {
+            StartSeconds = double.Parse(start, NumberStyles.Float, CultureInfo.InvariantCulture),
+            DurationSeconds = double.Parse(duration, NumberStyles.Float, CultureInfo.InvariantCulture)
+        };
+        var result = StonexSlam.Reconstruct(survey, output, options);
+        Console.WriteLine(FormattableString.Invariant(
+            $"{result.Scans} poses, {result.Points} points, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         var encoder = new EncoderSample(0, 2047);
@@ -17,7 +37,9 @@ internal static class StonexSlamChecks
             Math.Abs(wrapped - 2047.5 * (2 * Math.PI / 2048)) < 1e-10, "");
 
         CheckStationaryRotation(check);
+        CheckGyroBias(check);
         CheckLocalMap(check);
+        CheckConstrainedRegistration(check);
 
         // These independent samples come from held-out laser echoes and poses of SLAM_PRJ_002.
         var mount = StonexMountCalibration.X200Go2601217;
@@ -110,6 +132,72 @@ internal static class StonexSlamChecks
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    private static void CheckConstrainedRegistration(Action<string, bool, string> check)
+    {
+        // A distant patch turns about the scanner. Locking the angle forces ICP
+        // to translate the patch to its target centroid instead.
+        Vector3[] patch = (from x in Enumerable.Range(18, 5)
+                           from y in Enumerable.Range(-2, 5)
+                           select new Vector3(x, y, 0)).ToArray();
+        Quaternion yaw = Quaternion.FromAxisAngle(Vector3.UnitZ, .015f);
+        var target = patch.Select(p => Vector3.Transform(p, yaw)).ToArray();
+        var fit = StonexRegistration.Align(patch, new PointSpatialIndex(target), StonexPose.Identity, .6f,
+            default, new(Quaternion.Identity, 0));
+        Vector3 center = new(20, 0, 0);
+        float rms = MathF.Sqrt(patch.Zip(target, (p, t) => (fit.Pose.Transform(p) - t).LengthSquared).Average());
+        check("Gyro-constrained ICP translates the weighted centroid using the accepted rotation",
+            (fit.Pose.Position - (Vector3.Transform(center, yaw) - center)).Length < .001f &&
+            fit.Pose.Orientation == Quaternion.Identity && fit.Overlap == 1 && Math.Abs(fit.Rms - rms) < 1e-5f, fit.ToString());
+
+        var limit = new StonexRotationBound(yaw, .0001f);
+        Quaternion candidate = yaw * Quaternion.FromAxisAngle(Vector3.UnitX, .0003f);
+        Quaternion clipped = yaw.Inverted() * limit.Apply(new(-candidate.Xyz, -candidate.W));
+        check("Rotation bound resolves sub-milliradian angles with either quaternion sign",
+            Math.Abs(2 * MathF.Atan2(clipped.Xyz.Length, MathF.Abs(clipped.W)) - limit.Radians) < 1e-6f, clipped.ToString());
+
+        Vector3[] line = Enumerable.Range(1, 40).Select(x => new Vector3(x, 2 * x, 3 * x)).ToArray();
+        var singular = StonexRegistration.Align(line, new PointSpatialIndex(line), StonexPose.Identity, .6f, default);
+        check("Collinear matches cannot establish a six-degree pose",
+            singular.Overlap == 0 && float.IsPositiveInfinity(singular.Rms), singular.ToString());
+
+        Vector3[] narrow = line.Select((p, i) => p + (i % 2 == 0 ? Vector3.UnitY : Vector3.UnitZ) * .05f).ToArray();
+        var collapsed = StonexRegistration.Align(narrow, new PointSpatialIndex(line), StonexPose.Identity, .6f, default);
+        check("A spread of source returns matched onto a single target line cannot establish a pose",
+            collapsed.Overlap == 0 && float.IsPositiveInfinity(collapsed.Rms), collapsed.ToString());
+
+        Vector3 shift = new(.10f, -.05f, .03f);
+        Vector3[] contaminated = patch.Select((p, i) => p + shift + (i % 5 == 0 ? .42f * Vector3.UnitX : Vector3.Zero)).ToArray();
+        var robust = StonexRegistration.Align(patch, new PointSpatialIndex(contaminated), StonexPose.Identity, .65f,
+            default, new(Quaternion.Identity, 0));
+        check("Biased in-gate outliers have limited influence while the RMS includes their residuals",
+            (robust.Pose.Position - shift).Length < .006f && robust.Overlap == 1 && robust.Rms > .15f, robust.ToString());
+    }
+
+    private static void CheckGyroBias(Action<string, bool, string> check)
+    {
+        var bias = new StonexGyroBias(.008);
+        Vector3 axis = new Vector3(1, -2, 3).Normalized();
+        Quaternion offset = Quaternion.FromAxisAngle(axis, .0002f);
+        double t = 0;
+        void Add(Quaternion? delta, int n)
+        {
+            for (int i = 0; i < n; i++, t += .2) bias.Observe(t, t + .2, delta);
+        }
+        Add(offset, 12);
+        t += .2;
+        Add(offset, 12);
+        Add(null, 1);
+        Add(Quaternion.FromAxisAngle(axis, .0005f), 24);
+        check("Gaps and coherent slow turns cannot produce a stationary gyro bias",
+            bias.ObservationSeconds == 0 && bias.Rate == Vector3.Zero, "");
+        Add(offset, 12);
+        Add(new Quaternion(-offset.Xyz, -offset.W), 12);
+        Add(null, 20);
+        check("A covered stationary block estimates a signed three-axis bias and retains it during motion",
+            Math.Abs(bias.ObservationSeconds - 4.8) < 1e-6 && (bias.Rate - .001f * axis).Length < 1e-7f &&
+            (offset * bias.Correction(.2)).Xyz.Length < 1e-7f, bias.Rate.ToString());
+    }
+
     private static void CheckStationaryRotation(Action<string, bool, string> check)
     {
         static StonexScan Scan(int i, double angle) => new(i * .2, (i + 1) * .2, [],
@@ -186,6 +274,18 @@ internal static class StonexSlamChecks
             check("Timed deskew rejects a partial profile and resumes on the next covered scan",
                 missing == null && !delta.HasValue && covered != null && nextDelta.HasValue, "");
         }
+        Write(0, 60, magnitude: 1000);
+        using (var gyro = new StonexGyroRecording(path, sunday))
+        {
+            var raw = StonexScanRotations.Read(gyro, mount, sunday + .001, sunday + .041, default, out _)!;
+            var bias = new StonexGyroBias(.008);
+            var offset = mount.BodyDelta(Quaterniond.FromAxisAngle(Vector3d.UnitX, -.2 * scale));
+            for (int i = 0; i < 24; i++) bias.Observe(i * .2, (i + 1) * .2, offset);
+            var corrected = raw.RemoveBias(bias, .04, out var total);
+            check("Bias compensation cancels a constant offset at firing times and preserves the raw profile",
+                total.Xyz.Length < 2e-7f && corrected.AtFraction(.5).Xyz.Length < 2e-7f &&
+                raw.AtFraction(.5).Xyz.Length > 1e-6f, total.ToString());
+        }
         Write(0, 20);
         byte[] damaged = File.ReadAllBytes(path);
         damaged[^1] ^= 1;
@@ -199,7 +299,7 @@ internal static class StonexSlamChecks
         }
         Write(216000_000000L - 10_000, 3030);
 
-        void Write(long start, int count, int skip = -1, int reverseAt = -1)
+        void Write(long start, int count, int skip = -1, int reverseAt = -1, int magnitude = 1_000_000)
         {
             using var stream = File.Create(path);
             var header = new byte[1024];
@@ -219,7 +319,7 @@ internal static class StonexSlamChecks
                 if (i == skip) continue;
                 byte[] sample = Frame(33, 0x1b39, i);
                 BinaryPrimitives.WriteInt32LittleEndian(sample.AsSpan(5), (int)(stamp & 0xffffff));
-                int rate = reverseAt < 0 || i < reverseAt ? -1_000_000 : i == reverseAt ? 0 : 1_000_000;
+                int rate = reverseAt < 0 || i < reverseAt ? -magnitude : i == reverseAt ? 0 : magnitude;
                 BinaryPrimitives.WriteUInt32LittleEndian(sample.AsSpan(20), 0x70000000 | (unchecked((uint)rate) & 0x0fffffff));
                 Emit(sample);
             }

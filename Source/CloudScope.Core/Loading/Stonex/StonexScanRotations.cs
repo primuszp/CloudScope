@@ -20,6 +20,20 @@ internal sealed class StonexScanRotations
         return Quaternion.Slerp(_toEnd[i], _toEnd[i + 1], (float)(step - i));
     }
 
+    public StonexScanRotations RemoveBias(StonexGyroBias bias, double seconds, out Quaternion total)
+    {
+        Quaternion correction = bias.Correction(seconds / (_toEnd.Length - 1));
+        var fromStart = new Quaternion[_toEnd.Length];
+        fromStart[0] = Quaternion.Identity;
+        for (int i = 1; i < fromStart.Length; i++)
+        {
+            Quaternion step = _toEnd[i - 1].Inverted() * _toEnd[i];
+            fromStart[i] = (fromStart[i - 1] * step * correction).Normalized();
+        }
+        total = fromStart[^1];
+        return new(fromStart);
+    }
+
     public static StonexScanRotations? Read(StonexGyroRecording gyro, StonexMountCalibration mount,
         double start, double end, CancellationToken cancellation, out Quaterniond? total)
     {

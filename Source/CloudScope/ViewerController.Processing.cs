@@ -95,11 +95,20 @@ public sealed partial class ViewerController
                 $"Experimental Stonex map: {result.Points:N0} points, {result.Scans:N0} poses ({result.StationaryScans:N0} held), " +
                 $"{result.Loops:N0} loop closure(s). " +
                 (options.ReadGyro ? $"Gyro coverage {result.GyroCoveredScans:N0}/{result.Scans:N0} scans. " : "") +
+                DescribeBias(result) +
                 (result.WorstRms is { } rms ? $"Worst registration RMS {rms:0.000} m. " : "") +
                 $"OPENPLY opens {Path.Combine(output, "map.ply")}."),
             requiresDocument: false))
             return "Another processing operation is already running.";
         return "Estimating a local Stonex LiDAR map...";
+
+        string DescribeBias(StonexSlamResult result)
+        {
+            if (!options.UseMountCalibration && !options.UseTimedDeskew) return "";
+            if (result.BiasObservationSeconds == 0) return "No stationary gyro bias estimate. ";
+            double degreesPerSecond = result.BodyGyroBiasRadiansPerSecond.Length * 180 / Math.PI;
+            return $"Gyro bias {degreesPerSecond:0.000} deg/s from {result.BiasObservationSeconds:0.0} s of stationary data. ";
+        }
     }
 
     internal bool CancelBackgroundOperations()

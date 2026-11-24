@@ -115,7 +115,7 @@ To compare a result with the vendor trajectory, run the following from the repos
 python scripts/check_stonex_trajectory.py (Get-ChildItem 'D:\SLAM_PRJ_002\REAL_SLAM\*.bin').FullName 'D:\CloudScopeCache\X200GO_turn_test\trajectory.csv' --reference-minus-utc 18
 ```
 
-On the six-second turn starting at 1973.267752 seconds the estimated rotation was 83.03° and the vendor reference gave 83.23°. The table gives 3D position differences against that reference, aligned at the first common pose.
+At baseline commit `5b134d5`, the six-second turn starting at 1973.267752 seconds gave an estimated rotation of 83.03° and a vendor reference of 83.23°. The table gives baseline 3D position differences against that reference, aligned at the first common pose.
 
 | Start offset (s) | Requested duration (s) | Poses | Position RMS (m) | Endpoint position difference (m) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -144,7 +144,7 @@ The manufacturer's 2026 specification lists 4 mm relative and 2 cm global accura
 
 `STONEXINFO` checks the NMEA checksum on GGA records in the observed `.dfnav` format and counts standalone, RTK fixed, RTK float, other and invalid records. All 2,294 GGA epochs in `SLAM_PRJ_002` reported standalone positioning. This stream provides no RTK-fixed reference for checking the manufacturer's global specification.
 
-Four disjoint excerpts gave the following position differences in metres against the vendor trajectory. The 1500 s excerpt was added after selecting the denser sampling for testing. Each row starts a fresh reconstruction.
+Four disjoint excerpts gave the following baseline (`5b134d5`) position differences in metres against the vendor trajectory. The 1500 s excerpt was added after selecting the denser sampling for testing. Each row starts a fresh reconstruction.
 
 | Start (s) | Duration (s) | Calibrated RMS / endpoint (m) | Timed RMS / endpoint (m) | Experimental VGICP replay RMS (m) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -156,6 +156,40 @@ Four disjoint excerpts gave the following position differences in metres against
 On the 1500 s excerpt the median reconstructed-point to vendor-plane distance fell from 0.064 m to 0.053 m before rigid fitting. The respective eligible counts were 2,754 and 2,309 out of 25,000 probes. These conditional distances describe the sampled planar surfaces. Denser sampling increased the median reconstructed-point to nearest vendor point from 0.204 m to 0.223 m on that excerpt. The two metrics capture different aspects of the geometry.
 
 At the original packet density, firing-time gyro compensation alone gave 0.196, 0.302 and 0.400 m position RMS on the 180 s drive, 811 s excerpt and 30 s turn. An additional translation deskew using a second ICP fit gave 0.175, 0.314 and 0.466 m respectively. The results support keeping `Timed` optional. The second fit and the VGICP replay were development experiments.
+
+#### Robust registration and stationary gyro bias
+
+The ICP update estimates rotation around the weighted source centroid, applies the IMU angular limit, then computes translation for that accepted rotation. Each iteration estimates the upper quartile and interquartile range of nearest-neighbour distances in 32 bins. Returns beyond the upper quartile plus 1.5 interquartile ranges lose their vote in the next update. The cutoff stays between one quarter and the full search radius. The reported overlap and RMS include every correspondence in the full search radius at the returned pose. Coincident or nearly collinear support on either side of a fit fails the rotational observability check.
+
+`Calibrated` and `Timed` use covered 4.8 s blocks classified as stationary to estimate a three-axis body-frame gyro bias. Interruptions discard the partial block. A block whose accumulated angular displacement exceeds the stationary geometry resolution is also discarded. Accepted observations are weighted by elapsed time. Moving scans use the available estimate, with the correction applied at each gyro interpolation interval in `Timed`. The completion message reports the observations used. The exported `gyro_deltas.csv` records the original IMU measurements.
+
+To replay a comparison without a viewer, choose a new output directory. The replay runs the production reconstruction. For the baseline revision use `STONEXSLAM` with the same start, duration and sensor mode. All rows below use `SLAM_PRJ_002`, a separate starting frame for each interval, Release builds and the measured 18 s offset.
+
+```powershell
+$survey = 'D:\SLAM_PRJ_002'
+$output = 'D:\CloudScopeCache\X200GO_calibrated_comparison'
+dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-replay $survey $output 100.267752 180 Calibrated
+$reference = (Get-ChildItem "$survey\REAL_SLAM\*.bin").FullName
+python scripts/check_stonex_trajectory.py $reference "$output\trajectory.csv" --reference-minus-utc 18
+python scripts/check_stonex_map.py $reference $output --reference-minus-utc 18
+```
+
+| Start (s) | Duration (s) | Baseline Calibrated RMS / endpoint (m) | Revised Calibrated RMS / endpoint (m) |
+| ---: | ---: | ---: | ---: |
+| 100.267752 | 180 | 0.191 / 0.369 | 0.157 / 0.236 |
+| 420 | 75 | 0.630 / 1.063 | 0.559 / 0.919 |
+| 500 | 300 | 2.240 / 4.025 | 1.855 / 3.052 |
+| 811 | 45 | 0.280 / 0.341 | 0.266 / 0.313 |
+| 1250 | 60 | 0.561 / 0.919 | 0.562 / 0.949 |
+| 1500 | 45 | 0.117 / 0.171 | 0.103 / 0.178 |
+| 1680 | 60 | 0.392 / 0.680 | 0.375 / 0.656 |
+| 1962.267752 | 30 | 0.406 / 0.512 | 0.396 / 0.482 |
+
+On the 180 s section the estimator used 14.4 s of stationary data. Without the bias correction, the same quartile-based ICP gave 0.409 m position RMS. The median distance from sampled CloudScope points to eligible vendor planes changed from 0.147 m to 0.105 m before rigid fitting (1,948 and 1,923 of 25,000 probes). Orientation RMS changed from 0.778° to 0.784°. On the 1250 s validation section the algorithm found no qualifying stationary interval and the corresponding median plane distance rose from 0.326 m to 0.354 m.
+
+The 300 s section was selected after fixing the algorithm. Both runs produced all 1,500 poses across 761.6 m of endpoint displacement. Median reconstructed-point to nearest vendor point distance fell from 0.874 m to 0.798 m. On the subset with eligible vendor planes the median perpendicular distance rose from 0.092 m to 0.124 m, with 916 and 756 eligible probes respectively out of 25,000. The new trajectory still ended 3.052 m from the vendor endpoint.
+
+In `Timed` mode, position RMS on the 180 s drive, 811 s excerpt, 1500 s excerpt and 30 s turn was 0.244, 0.335, 0.060 and 0.396 m respectively. Both modes use a mounting profile fitted on this recording. Independent checkpoints and other surveys are needed to validate absolute accuracy and transfer to other sites.
 
 #### Registration libraries evaluated
 

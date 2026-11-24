@@ -39,6 +39,17 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-replay", ..])
+{
+    if (args.Length != 6)
+    {
+        Console.Error.WriteLine("--stonex-replay <survey> <output> <start seconds> <duration seconds> <Calibrated|Timed>");
+        return 2;
+    }
+    try { StonexSlamChecks.Replay(args[1], args[2], args[3], args[4], args[5]); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--ground-reference", var referenceGround, var referenceOther, var referenceOutput])
 {
     try { GroundReferenceBenchmark.Run(referenceGround, referenceOther, referenceOutput); return 0; }

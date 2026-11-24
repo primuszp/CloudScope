@@ -23,6 +23,8 @@ public sealed record StonexSlamOptions
 public readonly record struct StonexSlamResult(int Points, int Scans, int StationaryScans, int Loops, float? WorstRms)
 {
     public int GyroCoveredScans { get; init; }
+    public double BiasObservationSeconds { get; init; }
+    public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
 }
 
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
@@ -91,6 +93,7 @@ public static class StonexSlam
         int stationaryScans = 0;
         int gyroCoveredScans = 0;
         var source = new StonexScanSource(rawDirectory, options);
+        var gyroBias = new StonexGyroBias(StationaryVoxelSize / StationaryRange);
         var localMap = source.Mount == null ? null : new LocalMap();
         source.Read(options, scan =>
         {
@@ -127,7 +130,12 @@ public static class StonexSlam
         LoadedPointCloud cloud = builder.Build(cancellation);
         WriteOutput(output, cloud.ToDataset(), scans, trajectory, options.ReadGyro, cancellation);
         progress?.Report(100);
-        return new(builder.Count, scans.Count, stationaryScans, constraints.Count, worstRms) { GyroCoveredScans = gyroCoveredScans };
+        return new(builder.Count, scans.Count, stationaryScans, constraints.Count, worstRms)
+        {
+            GyroCoveredScans = gyroCoveredScans,
+            BiasObservationSeconds = gyroBias.ObservationSeconds,
+            BodyGyroBiasRadiansPerSecond = gyroBias.Rate
+        };
 
         void ProcessWindow()
         {
@@ -182,9 +190,17 @@ public static class StonexSlam
                 Math.Abs(scan.Start - scans[^1].Time) < .0001
                 ? new(pose.Orientation, angle * 1.15f + .0035f) : null;
             StonexPose deskew = delta;
-            if (!stationary && source.Mount is { } mounting && scan.GyroDelta is { } gyro)
+            var rotations = stationary ? null : scan.Rotations;
+            Quaternion? bodyDelta = scan.GyroDelta is { } gyro ? source.Mount?.BodyDelta(gyro) : null;
+            gyroBias.Observe(scan.Start, scan.End, stationary ? bodyDelta : null);
+            if (!stationary && bodyDelta is { } measured)
             {
-                Quaternion measured = mounting.BodyDelta(gyro);
+                if (gyroBias.Rate != Vector3.Zero)
+                {
+                    double seconds = scan.End - scan.Start;
+                    if (rotations != null) rotations = rotations.RemoveBias(gyroBias, seconds, out measured);
+                    else measured = (measured * gyroBias.Correction(seconds)).Normalized();
+                }
                 deskew = delta with { Orientation = measured };
                 if (bound.HasValue)
                 {
@@ -198,7 +214,7 @@ public static class StonexSlam
                 delta = delta with { Orientation = new StonexRotationBound(Quaternion.Identity, deskewBound.Radians).Apply(delta.Orientation) };
                 deskew = delta;
             }
-            StonexSample[] points = Downsample(scan, deskew, stationary ? null : scan.Rotations);
+            StonexSample[] points = Downsample(scan, deskew, rotations);
             if (points.Length < 30)
                 throw new InvalidDataException("A Stonex scan has too few distinct points for odometry.");
             float travelled = scans.Count > 0 ? scans[^1].Distance : 0;
