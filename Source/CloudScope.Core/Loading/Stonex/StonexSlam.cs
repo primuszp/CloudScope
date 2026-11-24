@@ -19,8 +19,9 @@ public sealed record StonexSlamOptions
     public bool UseTimedDeskew { get; init; }
     public bool UseTwoPass { get; init; }
     public bool UseVehicle { get; init; }
+    public bool UseSurfaceFusion { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
-    public bool UsesSurveyCalibration => UseTwoPass || UseVehicle;
+    public bool UsesSurveyCalibration => UseTwoPass || UseVehicle || UseSurfaceFusion;
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
     internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
     internal StonexBiasObservations PriorBias { get; init; }
@@ -31,6 +32,8 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public int GyroCoveredScans { get; init; }
     public int GravityBlocks { get; init; }
     public int GravityConstrainedScans { get; init; }
+    public int SurfaceRefinedScans { get; init; }
+    public int SurfaceScansWithoutPlanes { get; init; }
     public int VehicleRefinedScans { get; init; }
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
@@ -89,6 +92,8 @@ public static class StonexSlam
             !double.IsFinite(options.EncoderOffsetSeconds) || !float.IsFinite(options.PhaseDegrees))
             throw new ArgumentException("Stonex SLAM requires finite calibration and nonnegative times.", nameof(options));
         cancellation.ThrowIfCancellationRequested();
+        if (options.UseVehicle && options.UseSurfaceFusion)
+            throw new ArgumentException("Select one Stonex rotation estimator: Vehicle or Surface.", nameof(options));
         string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
             throw new IOException("Choose a new or empty Stonex SLAM output directory.");
@@ -116,7 +121,7 @@ public static class StonexSlam
         Vector3 localUp = Vector3.Zero;
         float initialUpUncertainty = 0;
         int gravitySegment = -1;
-        int gravityConstrained = 0;
+        int gravityConstrained = 0, surfaceRefined = 0, surfaceWithoutPlanes = 0;
         List<Quaternion?>? vehicleGyroSteps = options.UseVehicle && gravity is { Blocks.Count: > 0 } ? [] : null;
         var localMap = source.Mount == null ? null : new LocalMap();
         ReadClassified(source, options, AddScan, p => progress?.Report(options.UsesSurveyCalibration ? 30 + p * 50 / 80 : p), cancellation);
@@ -156,6 +161,8 @@ public static class StonexSlam
             GravityBlocks = gravity?.Blocks.Count ?? 0,
             GravityConstrainedScans = gravityConstrained,
             VehicleRefinedScans = vehicleRefined,
+            SurfaceRefinedScans = surfaceRefined,
+            SurfaceScansWithoutPlanes = surfaceWithoutPlanes,
             BiasObservationSeconds = gyroBias.ObservationSeconds,
             BiasObservations = gyroBias.Observations,
             BodyGyroBiasRadiansPerSecond = gyroBias.Rate
@@ -178,7 +185,7 @@ public static class StonexSlam
             StonexPose deskew = delta;
             var rotations = stationary ? null : scan.Rotations;
             Quaternion? bodyDelta = scan.GyroDelta is { } gyro ? source.Mount?.BodyDelta(gyro) : null;
-            Quaternion? vehicleStep = null;
+            Quaternion? synchronizedBodyStep = null;
             if (gravity == null || gravity.Blocks.Count == 0)
                 gyroBias.Observe(scan.Start, scan.End, stationary ? bodyDelta : null);
             if (!stationary && bodyDelta is { } measured)
@@ -192,7 +199,7 @@ public static class StonexSlam
                 deskew = delta with { Orientation = measured };
                 if (bound.HasValue)
                 {
-                    vehicleStep = measured;
+                    synchronizedBodyStep = measured;
                     delta = deskew;
                     // Let ICP refine the IMU prediction within 0.10 degrees per 0.2-second scan.
                     bound = new((pose.Orientation * measured).Normalized(), .00873f * (float)(scan.End - scan.Start));
@@ -238,14 +245,26 @@ public static class StonexSlam
             {
                 var index = localMap?.GetIndex(pose.Position, cancellation) ?? RecentIndex(scans, cancellation);
                 Vector3[] localPoints = points.Select(point => point.Position).ToArray();
-                StonexAlignment fit = StonexRegistration.Align(localPoints, index, pose.Then(delta), 0.65f, cancellation, bound);
+                float radius = .65f;
+                StonexAlignment fit = StonexRegistration.Align(localPoints, index, pose.Then(delta), radius, cancellation, bound);
                 if (!Usable(fit))
                 {
                     if (localMap != null) index = localMap.GetIndex(pose.Position, cancellation, refresh: true);
-                    fit = StonexRegistration.Align(localPoints, index, pose, 1.2f, cancellation, bound);
+                    radius = 1.2f;
+                    fit = StonexRegistration.Align(localPoints, index, pose, radius, cancellation, bound);
                 }
                 if (!Usable(fit))
                     throw new InvalidDataException($"Stonex odometry lost tracking near scan {scans.Count + 1:N0} (overlap {fit.Overlap:P0}, RMS {fit.Rms:0.000} m).");
+                if (options.UseSurfaceFusion && gyroBias.ObservationSeconds > 0 && synchronizedBodyStep.HasValue && bound is { } gyroPrior)
+                {
+                    var candidate = StonexSurfaceRegistration.Refine(localPoints, index, fit, radius, gyroPrior, cancellation, out int planes);
+                    if (candidate is { } surface && Usable(surface))
+                    {
+                        fit = surface;
+                        surfaceRefined++;
+                        if (planes == 0) surfaceWithoutPlanes++;
+                    }
+                }
                 travelled += (fit.Pose.Position - pose.Position).Length;
                 pose = fit.Pose;
                 worstRms = Math.Max(worstRms ?? 0, fit.Rms);
@@ -254,7 +273,7 @@ public static class StonexSlam
             }
 
             scans.Add(new(scan.Start, scan.End, pose, points, travelled, scan.GyroDelta));
-            vehicleGyroSteps?.Add(vehicleStep);
+            vehicleGyroSteps?.Add(synchronizedBodyStep);
             localMap?.Add(pose, points);
         }
 

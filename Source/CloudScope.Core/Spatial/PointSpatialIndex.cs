@@ -86,11 +86,19 @@ internal sealed class PointSpatialIndex
 
     public bool TryNearest(Vector3 query, float radius, out Vector3 point)
     {
+        int best = NearestIndex(query, radius);
+        point = best >= 0 ? _points[best] : default;
+        return best >= 0;
+    }
+
+    internal Vector3 this[int index] => _points[index];
+
+    internal int NearestIndex(Vector3 query, float radius)
+    {
         float bestDistance = radius * radius;
         int best = -1;
         Search(0, _order.Length, 0);
-        point = best >= 0 ? _points[best] : default;
-        return best >= 0;
+        return best;
 
         void Search(int start, int end, int axis)
         {

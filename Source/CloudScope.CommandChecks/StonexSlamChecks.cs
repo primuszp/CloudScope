@@ -18,9 +18,10 @@ internal static class StonexSlamChecks
         {
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
+            "SURFACE" => new StonexSlamOptions { UseSurfaceFusion = true },
             "TWOPASS" => new StonexSlamOptions { UseTwoPass = true },
             "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
-            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed, TwoPass or Vehicle mode.")
+            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed, TwoPass, Vehicle or Surface mode.")
         };
         options = options with
         {
@@ -58,6 +59,7 @@ internal static class StonexSlamChecks
                 $"Initial body gyro bias (deg/s) {rate.X:F6} {rate.Y:F6} {rate.Z:F6} from {prior.BiasObservationSeconds:F1} s."));
         }
         var result = StonexSlam.Reconstruct(survey, output, options);
+        if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UseVehicle) Console.WriteLine($"Vehicle applied axial gyro refinement on {result.VehicleRefinedScans} scans.");
         if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
@@ -98,6 +100,7 @@ internal static class StonexSlamChecks
         CheckVehicleTrajectory(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
+        CheckSurfaceRegistration(check);
 
         // These independent samples come from held-out laser echoes and poses of SLAM_PRJ_002.
         var mount = StonexMountCalibration.X200Go2601217;
@@ -146,7 +149,7 @@ internal static class StonexSlamChecks
             var messages = new List<string>();
             viewer.BackgroundMessage += messages.Add;
             string output = Path.Combine(directory, "results");
-            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle" })
+            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle", "Surface" })
             {
                 messages.Clear();
                 string rejectedOutput = output + "-" + mode;
@@ -220,6 +223,34 @@ internal static class StonexSlamChecks
         check("Sparse and multidirectional travel keep the original odometry",
             StonexVehicleTrajectory.Refine(shortRun, gyro[..12], default) == 0 &&
             StonexVehicleTrajectory.Refine(mixed, gyro, default) == 0 && mixed.SequenceEqual(originalMixed), "");
+    }
+
+    private static void CheckSurfaceRegistration(Action<string, bool, string> check)
+    {
+        var floor = (from x in Enumerable.Range(-10, 21)
+                     from y in Enumerable.Range(-10, 21)
+                     select new Vector3(x * .24f, y * .24f, 0)).ToArray();
+        Quaternion yaw = Quaternion.FromAxisAngle(Vector3.UnitZ, .02f);
+        var gyro = new StonexRotationBound(yaw * Quaternion.FromAxisAngle(Vector3.UnitY, .015f), .04f);
+        var match = new StonexAlignment(StonexPose.Identity, 1, 0);
+        var plane = StonexSurfaceRegistration.Refine(floor, new PointSpatialIndex(floor), match, .65f, gyro, default, out _)!.Value;
+        Vector3 up = Vector3.Transform(Vector3.UnitZ, plane.Pose.Orientation);
+        check("A single plane corrects gyro tilt while preserving rotation around its normal",
+            (up - Vector3.UnitZ).Length < .001f && (yaw.Inverted() * plane.Pose.Orientation).Xyz.Length < .001f,
+            plane.Pose.Orientation.ToString());
+
+        var corner = floor.Concat(floor.Select(p => new Vector3(p.X, -3, p.Y)))
+            .Concat(floor.Select(p => new Vector3(3, p.X, p.Y))).ToArray();
+        var room = StonexSurfaceRegistration.Refine(corner, new PointSpatialIndex(corner), match, .65f, gyro, default, out _)!.Value;
+        check("Three orthogonal surfaces can correct all gyro rotation axes",
+            room.Pose.Orientation.Xyz.Length < .001f && room.Pose.Position.Length < .002f && room.Overlap == 1,
+            room.Pose.ToString());
+
+        var isolated = Enumerable.Range(0, 21).Select(i => new Vector3((i - 10) * 1.5f, 0, 0)).ToArray();
+        var sparse = StonexSurfaceRegistration.Refine(isolated, new PointSpatialIndex(isolated), match, .65f,
+            gyro, default, out int planes);
+        check("Sparse matching targets preserve the calibrated gyro prediction",
+            planes == 0 && sparse is { } held && (gyro.Origin.Inverted() * held.Pose.Orientation).Xyz.Length < 1e-6f, "");
     }
 
     private static void CheckConstrainedRegistration(Action<string, bool, string> check)

@@ -121,7 +121,7 @@ public static class SurfaceReconstruction
         return new Vector3((float)normal.X, (float)normal.Y, (float)normal.Z);
     }
 
-    private static Vector3d SmallestEigenvector(double xx, double xy, double xz, double yy, double yz, double zz)
+    internal static Vector3d SmallestEigenvector(double xx, double xy, double xz, double yy, double yz, double zz)
     {
         // Normalize before the eigensolve: the normal must be independent of units.
         double magnitude = new[] { Math.Abs(xx), Math.Abs(xy), Math.Abs(xz), Math.Abs(yy), Math.Abs(yz), Math.Abs(zz) }.Max();

@@ -40,7 +40,59 @@ def read_trajectories(reference_file, trajectory_file, reference_minus_utc):
     return ref, reference_time, estimated
 
 
-def compare(reference_file, trajectory_file, reference_minus_utc):
+def segment_errors(times, expected_xyz, expected_q, actual_xyz, actual_q, length):
+    """3D endpoint differences after resetting position and attitude at each distance mark."""
+    distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(expected_xyz, axis=0), axis=1))]
+    marks = length * np.arange(1, int(distance[-1] // length) + 1)
+    if not len(marks):
+        return np.empty(0)
+    # First arrival at each mark, including when the reference subsequently stops there.
+    right = np.searchsorted(distance, marks)
+    left = right - 1
+    fraction = (marks - distance[left]) / (distance[right] - distance[left])
+    boundaries = np.r_[times[0], times[left] + fraction * (times[right] - times[left])]
+
+    def body_displacements(xyz, attitude):
+        positions = np.column_stack([np.interp(boundaries, times, axis) for axis in xyz.T])
+        starts = Slerp(times, attitude)(boundaries[:-1])
+        return starts.inv().apply(np.diff(positions, axis=0))
+
+    return np.linalg.norm(body_displacements(expected_xyz, expected_q) -
+                          body_displacements(actual_xyz, actual_q), axis=1)
+
+
+def compare_stationary_up(path, times, reference_at, estimated_at):
+    """Measure changes in apparent up between stops using the same accelerometer blocks."""
+    columns = ("start_unix_time_utc", "end_unix_time_utc", "body_ax_m_s2", "body_ay_m_s2", "body_az_m_s2")
+    rows = np.genfromtxt(path, names=True, delimiter=",", encoding="utf-8-sig", ndmin=1)
+    if not all(c in (rows.dtype.names or ()) for c in columns):
+        raise ValueError("Expected Stonex stationary_imu.csv columns")
+    start, end = (rows[c] for c in columns[:2])
+    acceleration = np.column_stack([rows[c] for c in columns[2:]])
+    magnitude = np.linalg.norm(acceleration, axis=1)
+    if (not all(np.isfinite(a).all() for a in (start, end, magnitude)) or np.any(end <= start)
+            or np.any(start[1:] < end[:-1] - .0001) or np.any(magnitude <= 0)):
+        raise ValueError("Invalid stationary IMU interval or acceleration")
+    mid = (start + end) / 2
+    keep = (mid >= times[0]) & (mid <= times[-1])
+    if not keep.any():
+        return
+    start, end, mid = start[keep], end[keep], mid[keep]
+    body_up = acceleration[keep] / magnitude[keep, None]
+    stops = np.split(np.arange(len(mid)), np.flatnonzero(start[1:] - end[:-1] > .0001) + 1)
+    if len(stops) < 2:
+        return
+    for name, rotation_at in (("manufacturer", reference_at), ("CloudScope", estimated_at)):
+        up = rotation_at(mid).apply(body_up)
+        directions = np.array([np.average(up[group], axis=0, weights=end[group] - start[group]) for group in stops])
+        directions /= np.linalg.norm(directions, axis=1)[:, None]
+        angles = np.degrees(np.arctan2(np.linalg.norm(np.cross(directions, directions[0]), axis=1),
+                                      directions @ directions[0]))
+        print(f"Stationary apparent up in {name} frame, {len(stops)} stops "
+              f"(maximum / final angle to first) {angles.max():.3f} / {angles[-1]:.3f} deg")
+
+
+def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu=None):
     ref, reference_time, estimated = read_trajectories(reference_file, trajectory_file, reference_minus_utc)
     covered = estimated[(estimated[:, 0] >= reference_time[0]) & (estimated[:, 0] <= reference_time[-1])]
     if len(covered) < 2:
@@ -48,8 +100,11 @@ def compare(reference_file, trajectory_file, reference_minus_utc):
 
     times = covered[:, 0]
     expected_xyz = np.column_stack([np.interp(times, reference_time, axis) for axis in ref["xyz"].T])
-    expected_q = Slerp(reference_time, Rotation.from_quat(ref["xyzw"]))(times)
+    reference_at = Slerp(reference_time, Rotation.from_quat(ref["xyzw"]))
+    expected_q = reference_at(times)
     actual_q = Rotation.from_quat(covered[:, 4:])
+    if stationary_imu is not None:
+        compare_stationary_up(stationary_imu, times, reference_at, Slerp(times, actual_q))
     # Compare in the first shared body frame. No fitted scale or whole-track registration.
     expected_xyz = expected_q[0].inv().apply(expected_xyz - expected_xyz[0])
     actual_xyz = actual_q[0].inv().apply(covered[:, 1:4] - covered[0, 1:4])
@@ -64,6 +119,11 @@ def compare(reference_file, trajectory_file, reference_minus_utc):
     peak = int(np.argmax(position_errors))
     print(f"Maximum 3D position difference {position_errors[peak]:.3f} m at {times[peak] - times[0]:.3f} s from first common pose")
     print(f"Orientation difference (RMS / endpoint) {np.sqrt(np.mean(rotation_errors**2)):.3f} / {rotation_errors[-1]:.3f} deg")
+    for length in (100, 500):
+        errors = segment_errors(times, expected_xyz, expected_q, actual_xyz, actual_q, length)
+        if len(errors):
+            print(f"{len(errors)} non-overlapping {length} m segments (median / worst endpoint) "
+                  f"{np.median(errors):.3f} / {np.max(errors):.3f} m")
 
 
 if __name__ == "__main__":
@@ -71,8 +131,9 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("trajectory", type=Path)
     parser.add_argument("--reference-minus-utc", required=True, type=float, metavar="SECONDS")
+    parser.add_argument("--stationary-imu", type=Path, help="compare apparent up between stops in stationary_imu.csv")
     args = parser.parse_args()
     try:
-        compare(args.reference, args.trajectory, args.reference_minus_utc)
+        compare(args.reference, args.trajectory, args.reference_minus_utc, args.stationary_imu)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")

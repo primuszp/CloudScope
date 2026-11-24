@@ -1,13 +1,44 @@
+import io
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 
 import numpy as np
 from numpy.testing import assert_allclose
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 from diagnose_stonex_endpoint import attitude_controls, endpoint_terms
+from check_stonex_trajectory import compare_stationary_up, segment_errors
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_apparent_up_groups_consecutive_blocks_and_uses_common_times(self):
+        times = np.array([0., 5., 10.])
+        estimated = Slerp(times, Rotation.from_euler("x", [[0.], [0.], [20.]], degrees=True))
+        reference = Slerp(times, Rotation.identity(len(times)))
+        with tempfile.TemporaryDirectory() as folder:
+            csv = Path(folder) / "stationary_imu.csv"
+            csv.write_text("start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2\n"
+                           "-3,-1,1,0,0\n0,1,0,0,9.8\n1,2,0,0,9.8\n8,9,0,0,9.8\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                compare_stationary_up(csv, times, reference, estimated)
+        self.assertIn("manufacturer frame, 2 stops (maximum / final angle to first) 0.000 / 0.000", out.getvalue())
+        self.assertIn("CloudScope frame, 2 stops (maximum / final angle to first) 14.000 / 14.000", out.getvalue())
+
+    def test_distance_segments_reset_at_first_arrival_and_skip_partial_tail(self):
+        times = np.arange(5.)
+        expected = np.column_stack(([0, 100, 100, 175, 225], np.zeros((5, 2))))
+        identity = Rotation.identity(len(times))
+        frame = Rotation.from_euler("z", 90, degrees=True)
+        actual = frame.apply(expected * 1.01) + [17, 3, -1]
+        attitude = frame * identity
+        # The estimated sensor turns during the stop, after first reaching 100 m.
+        attitude[2] = Rotation.identity()
+        errors = segment_errors(times, expected, identity, actual, attitude, 100)
+        assert_allclose(errors, [1., 1.], atol=1e-12)
+
     def test_separate_rotation_and_body_translation_in_vendor_axes(self):
         origin = Rotation.from_euler("xyz", [28, -15, 81], degrees=True)
         attitude = Rotation.from_euler("y", [[0], [30], [30]], degrees=True)

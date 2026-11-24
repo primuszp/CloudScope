@@ -128,7 +128,7 @@ internal sealed class StonexScanSource
                 Quaterniond? rotation;
                 StonexScanRotations? rotations = null;
                 Vector3? acceleration = null;
-                if (options.UseTimedDeskew && Mount != null && gyro != null)
+                if ((options.UseTimedDeskew || options.UseSurfaceFusion && !readAcceleration) && Mount != null && gyro != null)
                     rotations = StonexScanRotations.Read(gyro, Mount, frameStart, frameEnd, cancellation, out rotation);
                 else
                     rotation = gyro?.Integrate(frameStart, frameEnd, cancellation, out acceleration);
