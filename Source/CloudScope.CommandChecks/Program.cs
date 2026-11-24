@@ -39,14 +39,25 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
-if (args is ["--stonex-replay", ..])
+if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bias-diagnostic", ..])
 {
-    if (args.Length != 6)
+    var (count, extra) = args[0] switch
     {
-        Console.Error.WriteLine("--stonex-replay <survey> <output> <start seconds> <duration seconds> <Calibrated|Timed>");
+        "--stonex-attitude-diagnostic" => (7, " <orientation CSV>"),
+        "--stonex-bias-diagnostic" => (8, " <earlier start seconds> <earlier duration seconds>"),
+        _ => (6, "")
+    };
+    if (args.Length != count)
+    {
+        Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <Calibrated|Timed>{extra}");
         return 2;
     }
-    try { StonexSlamChecks.Replay(args[1], args[2], args[3], args[4], args[5]); return 0; }
+    try
+    {
+        StonexSlamChecks.Replay(args[1], args[2], args[3], args[4], args[5],
+            orientationFile: count == 7 ? args[6] : null, warmup: count == 8 ? (args[6], args[7]) : null);
+        return 0;
+    }
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
 }
 

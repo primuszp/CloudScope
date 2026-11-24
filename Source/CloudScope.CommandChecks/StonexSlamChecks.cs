@@ -11,7 +11,8 @@ using OpenTK.Mathematics;
 internal static class StonexSlamChecks
 {
     // Replays the same core reconstruction used by STONEXSLAM for reference comparisons.
-    public static void Replay(string survey, string output, string start, string duration, string mode)
+    public static void Replay(string survey, string output, string start, string duration, string mode,
+        string? orientationFile, (string Start, string Duration)? warmup)
     {
         var options = mode.ToUpperInvariant() switch
         {
@@ -24,9 +25,58 @@ internal static class StonexSlamChecks
             StartSeconds = double.Parse(start, NumberStyles.Float, CultureInfo.InvariantCulture),
             DurationSeconds = double.Parse(duration, NumberStyles.Float, CultureInfo.InvariantCulture)
         };
+        if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
+            !double.IsFinite(options.DurationSeconds) || options.DurationSeconds < 0)
+            throw new ArgumentException("Replay start and duration must be finite and nonnegative.");
+        if (orientationFile != null)
+        {
+            options = options with { DiagnosticOrientations = ReadOrientations(orientationFile) };
+            output = Path.Combine(output, "attitude-diagnostic");
+            Console.WriteLine($"Fixed-orientation diagnostic output in {output}");
+        }
+        if (warmup is { } earlier)
+        {
+            var prefix = options with
+            {
+                StartSeconds = double.Parse(earlier.Start, NumberStyles.Float, CultureInfo.InvariantCulture),
+                DurationSeconds = double.Parse(earlier.Duration, NumberStyles.Float, CultureInfo.InvariantCulture)
+            };
+            if (prefix.DurationSeconds <= 0 ||
+                prefix.StartSeconds + prefix.DurationSeconds > options.StartSeconds)
+                throw new ArgumentException("The gyro warm-up must finish before the target interval.");
+            var prior = StonexSlam.Reconstruct(survey, Path.Combine(output, "warmup"), prefix);
+            if (prior.BiasObservationSeconds <= 0)
+                throw new InvalidDataException("The earlier interval had no accepted stationary gyro observations.");
+            options = options with { PriorBias = prior.BiasObservations };
+            output = Path.Combine(output, "bias-diagnostic");
+            Vector3 rate = prior.BodyGyroBiasRadiansPerSecond * (180f / MathF.PI);
+            Console.WriteLine(FormattableString.Invariant(
+                $"Initial body gyro bias (deg/s) {rate.X:F6} {rate.Y:F6} {rate.Z:F6} from {prior.BiasObservationSeconds:F1} s."));
+        }
         var result = StonexSlam.Reconstruct(survey, output, options);
         Console.WriteLine(FormattableString.Invariant(
             $"{result.Scans} poses, {result.Points} points, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
+    }
+
+    private static List<(double, Quaternion)> ReadOrientations(string path)
+    {
+        using var reader = File.OpenText(path);
+        if (reader.ReadLine() != "unix_time_utc,qx,qy,qz,qw")
+            throw new InvalidDataException("Expected a timestamped attitude diagnostic CSV.");
+        var rows = new List<(double, Quaternion)>();
+        double previous = double.NegativeInfinity;
+        while (reader.ReadLine() is { } line)
+        {
+            double[] v = line.Split(',').Select(s => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+            if (v.Length != 5 || !v.All(double.IsFinite) || v[0] <= previous)
+                throw new InvalidDataException("Invalid diagnostic timestamp or quaternion.");
+            Quaternion q = new((float)v[1], (float)v[2], (float)v[3], (float)v[4]);
+            if (Math.Abs(q.LengthSquared - 1) > .0001f || rows.Count == 0 && q.Xyz.Length > .00001f)
+                throw new InvalidDataException("Diagnostic orientations must be unit quaternions relative to the first scan.");
+            rows.Add((v[0], q.Normalized()));
+            previous = v[0];
+        }
+        return rows;
     }
 
     public static void Run(Action<string, bool, string> check)
@@ -196,6 +246,15 @@ internal static class StonexSlamChecks
         check("A covered stationary block estimates a signed three-axis bias and retains it during motion",
             Math.Abs(bias.ObservationSeconds - 4.8) < 1e-6 && (bias.Rate - .001f * axis).Length < 1e-7f &&
             (offset * bias.Correction(.2)).Xyz.Length < 1e-7f, bias.Rate.ToString());
+        Add(offset, 12);
+        var restarted = new StonexGyroBias(.008, bias.Observations);
+        Quaternion opposite = offset.Inverted();
+        for (int i = 0; i < 12; i++) restarted.Observe(i * .2, (i + 1) * .2, opposite);
+        check("A later replay carries accepted observations and discards the incomplete block",
+            restarted.Observations == bias.Observations, "");
+        for (int i = 12; i < 24; i++) restarted.Observe(i * .2, (i + 1) * .2, opposite);
+        check("New stationary observations update the warm-start estimate by duration",
+            Math.Abs(restarted.ObservationSeconds - 9.6) < 1e-6 && restarted.Rate.Length < 1e-7f, "");
     }
 
     private static void CheckStationaryRotation(Action<string, bool, string> check)

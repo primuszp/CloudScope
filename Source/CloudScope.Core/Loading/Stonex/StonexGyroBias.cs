@@ -2,14 +2,20 @@ using OpenTK.Mathematics;
 
 namespace CloudScope.Loading.Stonex;
 
+internal readonly record struct StonexBiasObservations(Vector3d Angles, double Seconds)
+{
+    public Vector3 Rate => Seconds > 0 ? (Vector3)(Angles / Seconds) : Vector3.Zero;
+}
+
 /// <summary>Estimates the body-frame zero-rate offset from consecutive stationary scans.</summary>
-internal sealed class StonexGyroBias(double stationaryAngularResolution)
+internal sealed class StonexGyroBias(double stationaryAngularResolution, StonexBiasObservations prior = default)
 {
     private const double BlockSeconds = 4.8;
     private double _end = double.NaN, _blockSeconds;
-    private Vector3d _blockAngles, _acceptedAngles;
-    public double ObservationSeconds { get; private set; }
-    public Vector3 Rate { get; private set; }
+    private Vector3d _blockAngles;
+    public StonexBiasObservations Observations { get; private set; } = prior;
+    public double ObservationSeconds => Observations.Seconds;
+    public Vector3 Rate { get; private set; } = prior.Rate;
 
     public void Observe(double start, double end, Quaternion? stationaryDelta)
     {
@@ -28,9 +34,8 @@ internal sealed class StonexGyroBias(double stationaryAngularResolution)
         // A resolved net turn over three motion-check windows invalidates this block.
         if (_blockAngles.Length < stationaryAngularResolution)
         {
-            ObservationSeconds += _blockSeconds;
-            _acceptedAngles += _blockAngles;
-            Rate = (Vector3)(_acceptedAngles / ObservationSeconds);
+            Observations = new(Observations.Angles + _blockAngles, ObservationSeconds + _blockSeconds);
+            Rate = Observations.Rate;
         }
         _blockSeconds = 0;
         _blockAngles = Vector3d.Zero;

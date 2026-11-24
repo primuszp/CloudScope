@@ -18,6 +18,9 @@ public sealed record StonexSlamOptions
     public bool UseMountCalibration { get; init; }
     public bool UseTimedDeskew { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew;
+    // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
+    internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
+    internal StonexBiasObservations PriorBias { get; init; }
 }
 
 public readonly record struct StonexSlamResult(int Points, int Scans, int StationaryScans, int Loops, float? WorstRms)
@@ -25,6 +28,7 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public int GyroCoveredScans { get; init; }
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
+    internal StonexBiasObservations BiasObservations { get; init; }
 }
 
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
@@ -93,7 +97,7 @@ public static class StonexSlam
         int stationaryScans = 0;
         int gyroCoveredScans = 0;
         var source = new StonexScanSource(rawDirectory, options);
-        var gyroBias = new StonexGyroBias(StationaryVoxelSize / StationaryRange);
+        var gyroBias = new StonexGyroBias(StationaryVoxelSize / StationaryRange, options.PriorBias);
         var localMap = source.Mount == null ? null : new LocalMap();
         source.Read(options, scan =>
         {
@@ -107,6 +111,8 @@ public static class StonexSlam
         if (options.ReadGyro && gyroCoveredScans == 0)
             throw new InvalidDataException("No complete scan has synchronized I2000 gyro coverage. Check the survey and interval or select Lidar mode.");
 
+        if (options.DiagnosticOrientations is { } controls && (controls.Count != scans.Count || constraints.Count != 0))
+            throw new InvalidDataException("Attitude diagnostic requires one orientation per scan and no pose-graph loop adjustments.");
         StonexPose[] trajectory = scans.Select(scan => scan.Pose).ToArray();
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
         progress?.Report(85);
@@ -134,6 +140,7 @@ public static class StonexSlam
         {
             GyroCoveredScans = gyroCoveredScans,
             BiasObservationSeconds = gyroBias.ObservationSeconds,
+            BiasObservations = gyroBias.Observations,
             BodyGyroBiasRadiansPerSecond = gyroBias.Rate
         };
 
@@ -213,6 +220,14 @@ public static class StonexSlam
             {
                 delta = delta with { Orientation = new StonexRotationBound(Quaternion.Identity, deskewBound.Radians).Apply(delta.Orientation) };
                 deskew = delta;
+            }
+            if (options.DiagnosticOrientations is { } orientations)
+            {
+                if (scans.Count >= orientations.Count || Math.Abs(orientations[scans.Count].Time - scan.End) > .000002)
+                    throw new InvalidDataException("Attitude diagnostic timestamps differ from the raw scan ends.");
+                Quaternion fixedOrientation = orientations[scans.Count].Rotation;
+                bound = new(fixedOrientation, 0);
+                if (stationary || scans.Count == 0) pose = pose with { Orientation = fixedOrientation };
             }
             StonexSample[] points = Downsample(scan, deskew, rotations);
             if (points.Length < 30)

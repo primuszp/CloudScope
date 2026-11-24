@@ -191,9 +191,56 @@ The 300 s section was selected after fixing the algorithm. Both runs produced al
 
 In `Timed` mode, position RMS on the 180 s drive, 811 s excerpt, 1500 s excerpt and 30 s turn was 0.244, 0.335, 0.060 and 0.396 m respectively. Both modes use a mounting profile fitted on this recording. Independent checkpoints and other surveys are needed to validate absolute accuracy and transfer to other sites.
 
+#### Source of the 300 s endpoint difference
+
+On the 500–800 s excerpt of `SLAM_PRJ_002`, the displacement error after aligning the first pose was **(−0.366, +0.046, +3.029) m** in the manufacturer's map axes. Its projection along the 761.605 m start-to-end chord was +0.122 m. The Z difference grew from +0.061 m at 60 s to +1.284 m at 150 s and +3.142 m at 240 s. Shifting the reference clock over ±200 ms in 5 ms steps and repeating the initial alignment gave a minimum endpoint difference of 2.922 m. The vendor processing log reports zero loops and an unsuccessful RTK optimization.
+
+For each scan step, rotate the estimated body-frame translation by the vendor attitude at the preceding scan. The difference from the original step measures the effect of attitude on displacement. The remaining difference from the vendor step measures local translation error. The two signed contributions to endpoint Z were **+3.389 m from attitude and −0.359 m from local translation**. This decomposition uses the translations of the existing trajectory. The following replays also rerun scan-to-map registration and re-estimate every translation.
+
+| 500–800 s experiment, Calibrated | Position RMS (m) | Endpoint (m) |
+| --- | ---: | ---: |
+| Normal reconstruction | 1.855 | 3.052 |
+| Fix the original estimated orientations, as a control | 1.855 | 3.052 |
+| Apply the vendor tilt correction only | 0.400 | 0.486 |
+| Apply the vendor yaw correction only | 1.983 | 3.279 |
+| Apply both vendor orientation corrections | 1.027 | 1.851 |
+| Disable stationary gyro-bias estimation | 2.148 | 4.113 |
+| Initialize gyro bias from an earlier raw excerpt, continue estimating it | 0.443 | 0.296 |
+
+The reference interventions use attitude at vendor keyframes and preserve estimated motion between them. Yaw is the twist about vendor Z. In the full-attitude replay the remaining endpoint error was predominantly horizontal. In an experimental fit to 17,820 matched raw and vendor LAS returns, a small revision to the LiDAR mounting transform (largest rotation component −0.152°) reduced the full-attitude endpoint from 1.851 to 0.447 m. With native attitude, the same change increased the endpoint difference to 3.679 m. This supports a secondary mounting contribution and shows how attitude and translation errors partly cancel. The profile in the viewer is unchanged.
+
+On the target excerpt the first stationary scans occur 144 s after the first pose. The first 4.8 s bias block therefore arrives about halfway through reconstruction. A later estimate affects subsequent moving scans. The previously built local map retains its accumulated tilt. Initializing from 14.4 s of accepted stationary observations in the **earlier 100.267752–280.267752 s raw interval** gives a body-frame rate of (+0.016385, −0.048559, −0.003075) °/s. Only angular sums and observed duration carry over. The target builds its own map from its first scan. The gyro initialization uses raw IMU and LiDAR observations. The vendor trajectory is used for scoring. As a cross-check, direct integration of the mounted gyro across the 300 s excerpt gives a final body-Y rotation-vector error component of −15.31° relative to the vendor. Applying the earlier bias throughout gives −0.71° in the same gyro-only calculation.
+
+For the initialized reconstruction the accumulated attitude contribution to endpoint Z fell from +3.389 to +0.059 m. Peak 3D position error fell from 3.504 to 0.882 m. The full endpoint attitude difference rose from 3.205° to 3.362°. An exploratory initialization calculated from the exported gyro deltas of the earlier interval gave a 0.165 m endpoint. The table uses the in-process transfer of accepted observations from the raw replay. The range of results matters when interpreting sub-metre endpoints. Repeating the earlier raw initialization on six other excerpts gave the following endpoint differences.
+
+| Start (s) | Duration (s) | Cold start (m) | Initialized (m) |
+| ---: | ---: | ---: | ---: |
+| 420 | 75 | 0.919 | 1.125 |
+| 811 | 45 | 0.313 | 0.364 |
+| 1250 | 60 | 0.949 | 1.182 |
+| 1500 | 45 | 0.178 | 0.174 |
+| 1680 | 60 | 0.656 | 0.688 |
+| 1962.267752 | 30 | 0.482 | 0.487 |
+
+On the 300 s map the median sampled CloudScope-to-vendor nearest-neighbour distance fell from 0.798 to 0.622 m after initialization. The median distance to eligible vendor planes rose from 0.124 to 0.190 m, with coverage increasing from 756 to 1,583 of 25,000 probes. These comparisons use the same initial pose alignment as the trajectory check. The survey has no independent surveyed checkpoints in this comparison.
+
+Both diagnostic commands below use new output folders. The bias replay reconstructs the earlier interval first, then the target interval. The attitude replay checks that every supplied orientation matches a raw scan end and rejects runs with loop adjustments. Use `control.csv`, `tilt.csv`, `yaw.csv` or `full.csv` for the corresponding intervention.
+
+```powershell
+$survey = 'D:\SLAM_PRJ_002'
+$reference = (Get-ChildItem "$survey\REAL_SLAM\*.bin").FullName
+$root = 'D:\CloudScopeCache\X200GO_endpoint_study'
+dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-replay $survey "$root\baseline" 500 300 Calibrated
+python scripts/diagnose_stonex_endpoint.py $reference "$root\baseline\trajectory.csv" --reference-minus-utc 18 --write-controls "$root\controls"
+dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-attitude-diagnostic $survey "$root\tilt" 500 300 Calibrated "$root\controls\tilt.csv"
+dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-bias-diagnostic $survey "$root\prior" 500 300 Calibrated 100.267752 180
+python scripts/check_stonex_trajectory.py $reference "$root\prior\bias-diagnostic\trajectory.csv" --reference-minus-utc 18
+```
+
 #### Registration libraries evaluated
 
 - KISS-ICP uses robust point-to-point ICP, adaptive correspondence distances and scan motion compensation. Its implementation is a reference for LiDAR-only odometry. [KISS-ICP paper](https://arxiv.org/abs/2209.15397)
 - small_gicp provides GICP and voxelized GICP in C++ with Python bindings under the MIT licence. The map checker uses its GICP implementation. A separate scan-to-map replay on this survey used 0.8 m Gaussian voxels, a 0.8 m correspondence gate, 0.18 m sampling, ten covariance neighbours and up to 20 iterations. It reused CloudScope's deskewed scans and stationary decisions, initialized each orientation from the gyro and let registration optimize all six degrees of freedom. Finite fits with at least 20% inliers were retained, including fits at the iteration limit. [small_gicp implementation and benchmarks](https://github.com/koide3/small_gicp)
 - FAST-LIO2 fuses IMU measurements with direct scan-to-map matching in an iterated Kalman filter. An X200GO adapter would need calibrated acceleration and angular velocity, the IMU-to-scanner transform and consistent per-point times. The upstream package targets ROS and uses the GPL-2.0 licence. [FAST-LIO2 implementation](https://github.com/hku-mars/FAST_LIO)
+- LI-Init jointly estimates the LiDAR-to-IMU transform, time offset, gravity and IMU bias. It provides a reference for testing whether these quantities are observable during an X200GO initialization interval. [LI-Init paper](https://arxiv.org/abs/2202.11006)
 - LIO-SAM uses factor graphs to combine odometry, IMU preintegration, GPS and loop closures. Its optimizer, GTSAM, is also available as a C++ library. This is a candidate for combining long-range constraints once their uncertainties and the GNSS antenna offset have been verified. [LIO-SAM](https://github.com/TixiaoShan/LIO-SAM) · [GTSAM](https://gtsam.org/)
