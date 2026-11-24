@@ -84,6 +84,42 @@ internal sealed class PointSpatialIndex
         }
     }
 
+    public bool TryNearest(Vector3 query, float radius, out Vector3 point)
+    {
+        float bestDistance = radius * radius;
+        int best = -1;
+        Search(0, _order.Length, 0);
+        point = best >= 0 ? _points[best] : default;
+        return best >= 0;
+
+        void Search(int start, int end, int axis)
+        {
+            if (start >= end) return;
+            int middle = start + (end - start) / 2;
+            int candidate = _order[middle];
+            Vector3 location = _points[candidate];
+            float distance = (location - query).LengthSquared;
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = candidate;
+            }
+
+            float split = query[axis] - location[axis];
+            int nextAxis = (axis + 1) % 3;
+            if (split <= 0)
+            {
+                Search(start, middle, nextAxis);
+                if (split * split < bestDistance) Search(middle + 1, end, nextAxis);
+            }
+            else
+            {
+                Search(middle + 1, end, nextAxis);
+                if (split * split < bestDistance) Search(start, middle, nextAxis);
+            }
+        }
+    }
+
     private int Compare(int a, int b, int axis)
     {
         int result = _points[a][axis].CompareTo(_points[b][axis]);

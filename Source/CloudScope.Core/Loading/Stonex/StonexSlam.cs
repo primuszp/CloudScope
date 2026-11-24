@@ -1,0 +1,399 @@
+using System.Globalization;
+using CloudScope.Spatial;
+using OpenTK.Mathematics;
+
+namespace CloudScope.Loading.Stonex;
+
+public enum StonexRotorAxis { X, Y, Z }
+
+public sealed record StonexSlamOptions
+{
+    public double StartSeconds { get; init; }
+    public double DurationSeconds { get; init; } = 30;
+    public StonexRotorAxis Axis { get; init; } = StonexRotorAxis.Y;
+    public bool ReverseRotor { get; init; } = true;
+    public float PhaseDegrees { get; init; }
+    public double EncoderOffsetSeconds { get; init; }
+    public bool UseGyro { get; init; }
+    public bool UseMountCalibration { get; init; }
+    public bool UseTimedDeskew { get; init; }
+    public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew;
+}
+
+public readonly record struct StonexSlamResult(int Points, int Scans, int StationaryScans, int Loops, float? WorstRms)
+{
+    public int GyroCoveredScans { get; init; }
+}
+
+/// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
+public static class StonexSlam
+{
+    private const float VoxelSize = 0.18f;
+    private const int LocalScans = 8;
+    private const int LoopPeriodScans = 5;
+    private const int ScansPerMotionCheck = 8;
+    private const float StationaryVoxelSize = .12f;
+    private const float StationaryRange = 15f;
+
+    public static string InspectLidar(string path)
+    {
+        try
+        {
+            using var recording = new StonexLidarRecording(path);
+            _ = recording.Read(0);
+            _ = recording.Read(recording.Count - 1);
+            StonexLidarPacket packet = recording.Read(recording.Count / 2);
+            int returns = 0, nearest = int.MaxValue, farthest = 0;
+            for (int block = 0; block < StonexLidarPacket.Blocks; block++)
+            for (int channel = 0; channel < StonexLidarPacket.Channels; channel++)
+            {
+                int millimetres = packet.DistanceMillimetres(block, channel);
+                if (millimetres == 0) continue;
+                returns++;
+                nearest = Math.Min(nearest, millimetres);
+                farthest = Math.Max(farthest, millimetres);
+            }
+            string ranges = returns == 0 ? "" : $", {nearest / 1000.0:0.###}–{farthest / 1000.0:0.###} m";
+            return $"{recording.Count:N0} Hesai v6.1 packets by file length, " +
+                $"middle packet {returns}/{StonexLidarPacket.Blocks * StonexLidarPacket.Channels} nonzero ranges{ranges}";
+        }
+        catch (InvalidDataException ex)
+        {
+            return ex.Message;
+        }
+        catch (EndOfStreamException)
+        {
+            return "Incomplete Stonex LiDAR recording.";
+        }
+    }
+
+    public static StonexSlamResult Reconstruct(string rawDirectory, string outputDirectory, StonexSlamOptions options,
+        IProgress<int>? progress = null, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
+            !double.IsFinite(options.DurationSeconds) || options.DurationSeconds < 0 ||
+            !double.IsFinite(options.EncoderOffsetSeconds) || !float.IsFinite(options.PhaseDegrees))
+            throw new ArgumentException("Stonex SLAM requires finite calibration and nonnegative times.", nameof(options));
+        cancellation.ThrowIfCancellationRequested();
+        string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
+        if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
+            throw new IOException("Choose a new or empty Stonex SLAM output directory.");
+
+        var scans = new List<LocatedScan>();
+        var constraints = new List<StonexConstraint>();
+        var window = new List<StonexScan>(ScansPerMotionCheck);
+        StonexScan[]? pendingFirst = null;
+        Vector3[]? previousGeometry = null;
+        bool lastWindowWasStationary = false;
+        bool previousWindowRotated = false;
+        float? worstRms = null;
+        int stationaryScans = 0;
+        int gyroCoveredScans = 0;
+        var source = new StonexScanSource(rawDirectory, options);
+        var localMap = source.Mount == null ? null : new LocalMap();
+        source.Read(options, scan =>
+        {
+            window.Add(scan);
+            if (window.Count == ScansPerMotionCheck) ProcessWindow();
+        }, progress, cancellation);
+        if (window.Count > 0) ProcessWindow();
+        if (pendingFirst != null)
+            foreach (StonexScan scan in pendingFirst) AddScan(scan, stationary: false);
+        if (scans.Count < 2) throw new InvalidDataException("The recording interval did not produce enough scans for odometry.");
+        if (options.ReadGyro && gyroCoveredScans == 0)
+            throw new InvalidDataException("No complete scan has synchronized I2000 gyro coverage. Check the survey and interval or select Lidar mode.");
+
+        StonexPose[] trajectory = scans.Select(scan => scan.Pose).ToArray();
+        StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
+        progress?.Report(85);
+        var map = new Dictionary<Voxel, (Vector3 Position, byte Reflectivity)>();
+        for (int i = 0; i < scans.Count; i++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            foreach (StonexSample point in scans[i].Points)
+            {
+                Vector3 world = trajectory[i].Transform(point.Position);
+                map.TryAdd(Voxel.Of(world, VoxelSize), (world, point.Reflectivity));
+            }
+        }
+
+        var builder = new PointCloudBuilder();
+        foreach (var point in map.Values)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            builder.Add(point.Position.X, point.Position.Y, point.Position.Z, 0, 0, 0, (ushort)(point.Reflectivity * 257));
+        }
+        LoadedPointCloud cloud = builder.Build(cancellation);
+        WriteOutput(output, cloud.ToDataset(), scans, trajectory, options.ReadGyro, cancellation);
+        progress?.Report(100);
+        return new(builder.Count, scans.Count, stationaryScans, constraints.Count, worstRms) { GyroCoveredScans = gyroCoveredScans };
+
+        void ProcessWindow()
+        {
+            Vector3[] geometry = StationaryGeometry(window);
+            // Detect rotation faster than the stationary I2000 noise floor (radians per second).
+            bool rotated = window.Any(scan => scan.GyroAngle > .06 * (scan.End - scan.Start)) ||
+                (source.Mount != null && HasResolvedRotation(window));
+            if (previousGeometry == null)
+            {
+                pendingFirst = window.ToArray();
+            }
+            else
+            {
+                bool fullWindow = window.Count == ScansPerMotionCheck;
+                bool stationary = !rotated && !previousWindowRotated && (fullWindow || lastWindowWasStationary) && SimilarWithoutMotion(geometry, previousGeometry) &&
+                    (!fullWindow || SimilarWithoutMotion(previousGeometry, geometry));
+                if (pendingFirst != null)
+                {
+                    foreach (StonexScan scan in pendingFirst) AddScan(scan, stationary);
+                    pendingFirst = null;
+                }
+                foreach (StonexScan scan in window) AddScan(scan, stationary);
+                lastWindowWasStationary = stationary;
+            }
+            previousGeometry = geometry;
+            previousWindowRotated = rotated;
+            window.Clear();
+        }
+
+        bool SimilarWithoutMotion(Vector3[] from, Vector3[] to)
+        {
+            if (Math.Min(from.Length, to.Length) < 300) return false;
+            var index = new PointSpatialIndex(to, cancellation: cancellation);
+            int matched = 0;
+            foreach (Vector3 point in from)
+                if (index.TryNearest(point, .25f, out _)) matched++;
+            return matched >= from.Length * 0.66;
+        }
+
+        void AddScan(StonexScan scan, bool stationary)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (stationary) stationaryScans++;
+            if (scan.GyroAngle.HasValue) gyroCoveredScans++;
+            StonexPose pose = StonexPose.Identity;
+            StonexPose delta = StonexPose.Identity;
+            if (scans.Count > 0) pose = scans[^1].Pose;
+            if (!stationary && scans.Count > 1) delta = pose.RelativeTo(scans[^2].Pose);
+            // The angle of a relative rotation is invariant under a change of mounting axes.
+            // Allow 15% scale uncertainty and 0.2 degrees of timing and registration slack.
+            StonexRotationBound? bound = scan.GyroAngle is { } angle && scans.Count > 0 &&
+                Math.Abs(scan.Start - scans[^1].Time) < .0001
+                ? new(pose.Orientation, angle * 1.15f + .0035f) : null;
+            StonexPose deskew = delta;
+            if (!stationary && source.Mount is { } mounting && scan.GyroDelta is { } gyro)
+            {
+                Quaternion measured = mounting.BodyDelta(gyro);
+                deskew = delta with { Orientation = measured };
+                if (bound.HasValue)
+                {
+                    delta = deskew;
+                    // Let ICP refine the IMU prediction within 0.10 degrees per 0.2-second scan.
+                    bound = new((pose.Orientation * measured).Normalized(), .00873f * (float)(scan.End - scan.Start));
+                }
+            }
+            else if (bound is { } deskewBound)
+            {
+                delta = delta with { Orientation = new StonexRotationBound(Quaternion.Identity, deskewBound.Radians).Apply(delta.Orientation) };
+                deskew = delta;
+            }
+            StonexSample[] points = Downsample(scan, deskew, stationary ? null : scan.Rotations);
+            if (points.Length < 30)
+                throw new InvalidDataException("A Stonex scan has too few distinct points for odometry.");
+            float travelled = scans.Count > 0 ? scans[^1].Distance : 0;
+            if (!stationary && scans.Count > 0)
+            {
+                var index = localMap?.GetIndex(pose.Position, cancellation) ?? RecentIndex(scans, cancellation);
+                Vector3[] localPoints = points.Select(point => point.Position).ToArray();
+                StonexAlignment fit = StonexRegistration.Align(localPoints, index, pose.Then(delta), 0.65f, cancellation, bound);
+                if (!Usable(fit))
+                {
+                    if (localMap != null) index = localMap.GetIndex(pose.Position, cancellation, refresh: true);
+                    fit = StonexRegistration.Align(localPoints, index, pose, 1.2f, cancellation, bound);
+                }
+                if (!Usable(fit))
+                    throw new InvalidDataException($"Stonex odometry lost tracking near scan {scans.Count + 1:N0} (overlap {fit.Overlap:P0}, RMS {fit.Rms:0.000} m).");
+                travelled += (fit.Pose.Position - pose.Position).Length;
+                pose = fit.Pose;
+                worstRms = Math.Max(worstRms ?? 0, fit.Rms);
+                if (scans.Count % LoopPeriodScans == 0)
+                    DetectLoop(localPoints, pose, travelled);
+            }
+
+            scans.Add(new(scan.Start, scan.End, pose, points, travelled, scan.GyroDelta));
+            localMap?.Add(pose, points);
+        }
+
+        void DetectLoop(Vector3[] points, StonexPose pose, float travelled)
+        {
+            var candidates = Enumerable.Range(0, scans.Count / LoopPeriodScans)
+                .Select(index => index * LoopPeriodScans)
+                .Where(index => travelled - scans[index].Distance >= 12)
+                .Select(index => (Index: index, Separation: (pose.Position - scans[index].Pose.Position).LengthSquared))
+                .Where(candidate => candidate.Separation <= 9)
+                .OrderBy(candidate => candidate.Separation).Take(3);
+            foreach (var candidate in candidates)
+            {
+                LocatedScan previous = scans[candidate.Index];
+                Vector3[] priorPoints = previous.Points.Select(point => previous.Pose.Transform(point.Position)).ToArray();
+                var index = new PointSpatialIndex(priorPoints, cancellation: cancellation);
+                StonexAlignment fit = StonexRegistration.Align(points, index, pose, 0.7f, cancellation);
+                if (fit.Overlap < 0.55f || fit.Rms > 0.24f) continue;
+                constraints.Add(new(candidate.Index, scans.Count, fit.Pose.RelativeTo(previous.Pose), 5));
+                break;
+            }
+        }
+    }
+
+    private static bool Usable(StonexAlignment fit) => fit.Overlap >= 0.22f && fit.Rms <= 0.45f;
+
+    private static PointSpatialIndex RecentIndex(List<LocatedScan> scans, CancellationToken cancellation)
+    {
+        var local = new Dictionary<Voxel, Vector3>();
+        for (int i = Math.Max(0, scans.Count - LocalScans); i < scans.Count; i++)
+            AddPoints(local, scans[i].Pose, scans[i].Points);
+        return new PointSpatialIndex(local.Values.ToArray(), cancellation: cancellation);
+    }
+
+    private static void AddPoints(Dictionary<Voxel, Vector3> local, StonexPose pose, StonexSample[] points)
+    {
+        foreach (StonexSample point in points)
+        {
+            Vector3 world = pose.Transform(point.Position);
+            local.TryAdd(Voxel.Of(world, VoxelSize), world);
+        }
+    }
+
+    internal static bool HasResolvedRotation(IReadOnlyList<StonexScan> window)
+    {
+        Quaterniond orientation = Quaterniond.Identity;
+        double lastEnd = double.NaN;
+        foreach (StonexScan scan in window)
+        {
+            if (scan.GyroDelta is not { } delta)
+            {
+                lastEnd = double.NaN;
+                continue;
+            }
+            if (double.IsNaN(lastEnd) || Math.Abs(scan.Start - lastEnd) > .0001)
+                orientation = Quaterniond.Identity;
+            orientation = (orientation * delta).Normalized();
+            lastEnd = scan.End;
+            // The chord at the far edge of the stationary cloud exceeds one voxel.
+            if (2 * StationaryRange * orientation.Xyz.Length > StationaryVoxelSize) return true;
+        }
+        return false;
+    }
+
+    private static Vector3[] StationaryGeometry(List<StonexScan> window)
+    {
+        var voxels = new Dictionary<Voxel, Vector3>();
+        foreach (StonexScan scan in window)
+        foreach (StonexSample point in scan.Points)
+        {
+            float range = point.Position.LengthSquared;
+            if (range >= 4 && range <= StationaryRange * StationaryRange)
+                voxels.TryAdd(Voxel.Of(point.Position, StationaryVoxelSize), point.Position);
+        }
+        return voxels.Values.ToArray();
+    }
+
+    private static StonexSample[] Downsample(StonexScan scan, StonexPose delta, StonexScanRotations? rotations)
+    {
+        var voxels = new Dictionary<Voxel, StonexSample>();
+        StonexPose backwards = StonexPose.Identity.RelativeTo(delta);
+        foreach (StonexSample point in scan.Points)
+        {
+            float fraction = (float)Math.Clamp((scan.End - point.Time) / (scan.End - scan.Start), 0, 1);
+            Vector3 position = rotations == null
+                ? StonexPose.Interpolate(StonexPose.Identity, backwards, fraction).Transform(point.Position)
+                : Vector3.Transform(point.Position, rotations.AtFraction(1 - fraction)) + fraction * backwards.Position;
+            voxels.TryAdd(Voxel.Of(position, VoxelSize), point with { Position = position });
+        }
+        return voxels.Values.ToArray();
+    }
+
+    private static void WriteOutput(string output, PointCloudDataset data, List<LocatedScan> scans, StonexPose[] trajectory,
+        bool writeGyro, CancellationToken cancellation)
+    {
+        string parent = Path.GetDirectoryName(output) ?? throw new IOException("Choose a directory below a volume root.");
+        Directory.CreateDirectory(parent);
+        string staging = Path.Combine(parent, $".cloudscope-slam-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            using (FileStream map = File.Create(Path.Combine(staging, "map.ply")))
+                PointCloudExporter.Write(map, data, PointCloudExportFormat.PlyBinary, cancellation: cancellation);
+            using (var poses = new StreamWriter(Path.Combine(staging, "trajectory.csv")))
+            {
+                poses.WriteLine("unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw");
+                for (int i = 0; i < scans.Count; i++)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    Vector3 p = trajectory[i].Position;
+                    Quaternion q = trajectory[i].Orientation;
+                    poses.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"{scans[i].Time:F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+                }
+            }
+            if (writeGyro)
+            {
+                using var gyro = new StreamWriter(Path.Combine(staging, "gyro_deltas.csv"));
+                gyro.WriteLine("start_unix_time_utc,end_unix_time_utc,imu_dqx,imu_dqy,imu_dqz,imu_dqw");
+                foreach (LocatedScan scan in scans)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    gyro.Write(string.Create(CultureInfo.InvariantCulture, $"{scan.Start:F6},{scan.Time:F6}"));
+                    gyro.WriteLine(scan.GyroDelta is { } q
+                        ? string.Create(CultureInfo.InvariantCulture, $",{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}") : ",,,,");
+                }
+            }
+            cancellation.ThrowIfCancellationRequested();
+            if (Directory.Exists(output)) Directory.Delete(output);
+            Directory.Move(staging, output);
+        }
+        finally
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    private sealed record LocatedScan(double Start, double Time, StonexPose Pose, StonexSample[] Points, float Distance, Quaterniond? GyroDelta);
+
+    internal sealed class LocalMap
+    {
+        private readonly Dictionary<Voxel, Vector3> _points = new();
+        private PointSpatialIndex? _index;
+        private Vector3 _indexCenter;
+        private int _scanCount, _indexedScanCount;
+
+        public void Add(StonexPose pose, StonexSample[] scan)
+        {
+            AddPoints(_points, pose, scan);
+            _scanCount++;
+        }
+
+        public PointSpatialIndex GetIndex(Vector3 position, CancellationToken cancellation, bool refresh = false)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (_index != null && (position - _indexCenter).LengthSquared < 1 &&
+                (_scanCount == _indexedScanCount || (!refresh && _scanCount >= LocalScans && _scanCount - _indexedScanCount < 4)))
+                return _index;
+            // Retain the first observation of each voxel while it is within sensor range.
+            foreach (var entry in _points)
+                if ((entry.Value - position).LengthSquared > StonexScanSource.MaximumRange * StonexScanSource.MaximumRange)
+                    _points.Remove(entry.Key);
+            _index = new PointSpatialIndex(_points.Values.ToArray(), cancellation: cancellation);
+            _indexCenter = position;
+            _indexedScanCount = _scanCount;
+            return _index;
+        }
+    }
+
+    private readonly record struct Voxel(int X, int Y, int Z)
+    {
+        public static Voxel Of(Vector3 point, float size) =>
+            new((int)MathF.Floor(point.X / size), (int)MathF.Floor(point.Y / size), (int)MathF.Floor(point.Z / size));
+    }
+}

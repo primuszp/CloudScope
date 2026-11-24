@@ -9,7 +9,10 @@ public enum PointCloudExportFormat { PlyBinary, PlyAscii, Xyz, Pts, Csv }
 public static class PointCloudExporter
 {
     public static void Write(Stream stream, PointCloudDataset dataset, PointCloudExportFormat format,
-        Func<int, byte>? classification = null)
+        Func<int, byte>? classification = null) => Write(stream, dataset, format, default, classification);
+
+    internal static void Write(Stream stream, PointCloudDataset dataset, PointCloudExportFormat format,
+        CancellationToken cancellation, Func<int, byte>? classification = null)
     {
         if (format is PointCloudExportFormat.PlyBinary or PointCloudExportFormat.PlyAscii)
         {
@@ -27,6 +30,7 @@ public static class PointCloudExporter
             text.WriteLine("X,Y,Z,Intensity,Classification" + (dataset.HasColor ? ",R,G,B" : ""));
         for (int view = 0; view < dataset.VisibleCount; view++)
         {
+            if ((view & 4095) == 0) cancellation.ThrowIfCancellationRequested();
             int source = dataset.ViewToSource?[view] ?? view;
             PointData point = dataset.SourcePoints[source];
             double x = point.X + dataset.OriginX, y = point.Y + dataset.OriginY, z = point.Z + dataset.OriginZ;

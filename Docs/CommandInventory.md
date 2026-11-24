@@ -6,14 +6,14 @@ Ez a fájl a futásidejű parancstáblából készül. Újragenerálás a repó 
 dotnet run --project Source/CloudScope.CommandChecks -- --write-inventory Docs/CommandInventory.md
 ```
 
-Összesen **80 parancs**, aliasokkal együtt **101 név**.
+Összesen **83 parancs**, aliasokkal együtt **104 név**.
 A `COMMANDS` és a `HELP` ugyanebből a regisztrációból dolgozik. A `COVERAGE` a viewer API statikus elérhetőségét méri; a működés ellenőrzését a CommandChecks végzi.
 
 Az argumentumokat szóköz választja el. A szóközt tartalmazó útvonalat vagy egy argumentumként kezelt nevet idézőjelbe kell tenni, például `OPENXYZ "scan one.xyz" 5000` vagy `LABEL "Tree 1" 7`. Külön útvonalbekéréskor a teljes begépelt válasz az útvonal.
 
 A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora az aktív bekérés alapértékét fogadja el; nyugalmi állapotban nem ismétel parancsot. A beágyazott szkript a hívó folytatása előtt fut le. Ismeretlen parancs vagy érvénytelen numerikus válasz megszakítja a szkriptet. Egy futtatás legfeljebb 100 000 sort dolgoz fel.
 
-## File (20)
+## File (22)
 
 | Parancs | Alias | Hatókör | Szintaxis | Művelet |
 | --- | --- | --- | --- | --- |
@@ -30,6 +30,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `OPENPROJECT` | – | Viewer | `OPENPROJECT <path>` | Restores a complete project after validating its sources. |
 | `OPENPTS` | – | Viewer | `OPENPTS <path> [max points]` | Loads PTS text points with optional intensity and RGB. |
 | `OPENPTX` | – | Viewer | `OPENPTX <path> [max points]` | Loads PTX scans using their scanner transforms. |
+| `OPENSTONEX` | – | Viewer | `OPENSTONEX <project directory> [cache directory]` | Opens a processed Stonex survey and streams its LAS/LAZ parts together. |
 | `OPENSTORE` | – | Viewer | `OPENSTORE <store directory>` | Streams an indexed point tile store straight off disk. |
 | `OPENXYZ` | – | Viewer | `OPENXYZ <path> [max points]` | Loads an XYZ text point cloud into memory. |
 | `RECOVER` | – | Viewer | `RECOVER [path]` | Restores the newest abandoned automatic recovery snapshot, or a supplied snapshot. |
@@ -37,6 +38,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `SAVELABELS` | – | Document | `SAVELABELS [Las] [path]` | Writes labels to JSON, or class codes into a copy of the LAS. |
 | `SAVEPOLYLINES` | – | Viewer | `SAVEPOLYLINES <path>` | Saves every planar polyline to a versioned JSON document. |
 | `SAVEPROJECT` | SAVE | Viewer | `SAVEPROJECT [path]` | Saves the complete project, including drawings, labels and views. |
+| `STONEXSLAM` | – | Application | `STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed]` | Estimates an experimental local LiDAR map and trajectory from raw X200GO files. |
 
 ## Edit (13)
 
@@ -91,7 +93,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `XSECTION` | XS | Document | `XSECTION <first point> <second point> [width] \| [New/Width/Flip/View/List/Activate/Rename/Export/CLear]` | Creates and displays a finite vertical point-cloud cross-section. |
 | `ZOOM` | Z | Viewer | `ZOOM [All/Center/Dynamic/Extents/Object/PRevious/RealTime/Scale/Window] \| <corner>` | Changes magnification in the active viewport. |
 
-## Inquiry (10)
+## Inquiry (11)
 
 | Parancs | Alias | Hatókör | Szintaxis | Művelet |
 | --- | --- | --- | --- | --- |
@@ -103,6 +105,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `PROPERTIES` | PR | Viewer | `PROPERTIES [On/Off/Toggle]` | Shows or hides the properties palette of the explorer selection. |
 | `RIBBON` | – | Viewer | `RIBBON [On/Off/Toggle]` | Shows the ribbon's tool panels, or minimises it to its tabs. |
 | `STATUS` | – | Viewer | `STATUS` | Reports what the viewer is currently showing and doing. |
+| `STONEXINFO` | – | Application | `STONEXINFO <project directory>` | Reports the raw files and calibration present in a Stonex survey folder. |
 | `STOREINFO` | – | Viewer | `STOREINFO` | Reports the structure of the open point tile stores. |
 | `TIME` | – | Viewer | `TIME` | Reports frame rate and point throughput. |
 

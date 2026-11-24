@@ -121,6 +121,45 @@ public sealed partial class ViewerController
         }, error => BackgroundMessage?.Invoke($"Project load failed: {error.Message}")) ? $"Reading project {Path.GetFileName(path)}..." : "A project is already loading.";
     }
 
+    public string OpenStonexProject(string directory, string? cacheDirectory = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_loadOperation.IsRunning || _surfaceOperation.IsRunning || _processing.IsRunning)
+            return "Wait for background work to finish, or cancel it, before opening a Stonex project.";
+        directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        cacheDirectory = Path.GetFullPath(cacheDirectory ?? StonexPointCloudProject.DefaultCacheDirectory);
+        string name = Path.GetFileName(directory);
+        string checkpoint = ProjectSignature();
+        var current = CaptureProject(includeAnnotations: false);
+        var template = new ProjectState
+        {
+            Definitions = current.Definitions,
+            Workspace = current.Workspace with
+            {
+                Viewports = current.Workspace.Viewports.Select(view => view with { SectionMode = SectionDisplayMode.None }).ToArray()
+            }
+        };
+
+        return _projectOperation.TryStart(
+            (cancellation, progress) => PreparedProject.OpenStonex(directory, cacheDirectory, template, cancellation, progress),
+            prepared =>
+            {
+                using (prepared)
+                {
+                    if (checkpoint != ProjectSignature())
+                        throw new InvalidOperationException("The document changed during Stonex import. Its current work was preserved; retry the import.");
+                    PublishProject(prepared);
+                    _document.SetDisplayName(name);
+                    foreach (ViewportState viewport in _viewports) FitViewport(viewport);
+                    StartNewProject();
+                    BackgroundMessage?.Invoke(
+                        $"Opened Stonex project {name}: {prepared.Layers.Sum(layer => layer.PointCount):N0} points in {prepared.Layers.Count} layer(s).");
+                }
+            }, error => BackgroundMessage?.Invoke($"Stonex import failed: {error.Message}"))
+            ? $"Opening Stonex project {name}. Tile stores: {cacheDirectory}"
+            : "A project is already loading.";
+    }
+
     private static PointCloudRenderData RenderData(PointCloudDataset? data) => data == null ? PointCloudRenderData.Empty
         : new(data.ViewPoints, data.RenderOrder, data.Attributes, data.ViewToSource, data.SourcePoints, data.CurrentColorSource);
 

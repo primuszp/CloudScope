@@ -186,6 +186,8 @@ void Check(string name, bool ok, string detail = "")
 
 // ---------- 1. Registration of the real command set ----------
 await ExchangeChecks.Run(Check);
+StonexChecks.Run(Check);
+StonexSlamChecks.Run(Check);
 try { PerformanceChecks.Run(Check); SurveyChecks.Run(Check); OwnershipChecks.Run(Check); ConsolidationChecks.Run(Check); ProjectChecks.Run(Check); EngineeringChecks.Run(Check); AlgorithmQualityChecks.Run(Check); ProcessingChecks.Run(Check); FrameResourceChecks.Run(Check); StreamingChecks.Run(Check); PersistenceChecks.Run(Check); LasChecks.Run(Check); LazChecks.Run(Check); ImportCancellationChecks.Run(Check); ReviewChecks.Run(Check); NativeInteractionChecks.Run(Check); ViewerWorkflowChecks.Run(Check); await BackgroundOperationChecks.Run(Check); }
 catch (Exception ex) { Check("Review regression checks", false, ex.ToString()); }
 try

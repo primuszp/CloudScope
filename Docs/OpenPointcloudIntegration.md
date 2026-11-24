@@ -57,3 +57,109 @@ Exchange checks cover all five point exports, PTX transforms/truncation, an inde
 ### Reconstruction adaptations
 
 The C# implementation expresses the reference numerical algorithm independently, without including the LGPL TypeScript source. It retains the angular fan topology and does not impose a two-faces-per-edge restriction. The exact spatial index and scale-normalized PCA are deliberate robustness corrections to the reference neighbourhood search and absolute eigenvector thresholds. Like the reference, the fan method can produce overlapping or nonmanifold faces; it is not a Delaunay triangulation or watertight mesher. We retain CloudScope's Z-up fallback, reject exactly zero-area triangles, and add cancellation checks inside long-running phases. The neighbor command accepts any integer >= 3. The old 200,000-point guard has been removed from both the algorithm and viewer command.
+
+## Stonex surveys
+
+Use **File → Import → Stonex survey folder** or run:
+
+```text
+OPENSTONEX "D:\Surveys\SLAM_PRJ_002" "D:\CloudScopeCache\Stonex"
+```
+
+CloudScope first looks in `REAL_SLAM` and then in the supplied directory for LAS/LAZ. When Stonex-named optimized results are present, it imports one result set and checks that all numbered parts are present. For a separate GOpost or Genesys export, point the command at a folder with the files for one survey. `STONEXINFO` reports the raw LiDAR, IMU, raster, and GNSS files and whether the SLAM calibration is present.
+
+For the X200GO `.fmlidar` layout tested here, `STONEXINFO` checks packet alignment at the start, middle and end, derives the packet count from the file length, and decodes the range values in the middle packet. These are sensor ranges. A mapped point cloud also needs LiDAR calibration, scanner orientation, timestamp synchronization and motion compensation. [Hesai XT packet definition](https://github.com/HesaiTechnology/HesaiLidar_SDK_2.0/blob/master/libhesai/UdpProtocol/udp_protocol_v6_1.h)
+
+The cache defaults to the CloudScope folder in local application data. The optional second argument lets you put it on a drive with more space. The first import needs space for the tile files and temporary indexing data. CloudScope preserves source point numbers for LAS classification export, and each completed part can be reused after cancellation. Save measurements, sections and annotations with `SAVEPROJECT`, and keep the indexed stores with the saved project. Sections and measurements work on streamed layers. For algorithms that require an in-memory cloud, use `OPEN <part.las> [max points]` on a part or a smaller LAS export.
+
+### Experimental reconstruction from raw X200GO data
+
+```text
+STONEXSLAM "D:\Surveys\SLAM_PRJ_002" "D:\Surveys\SLAM_PRJ_002_map" 100 10
+OPENPLY "D:\Surveys\SLAM_PRJ_002_map\map.ply"
+```
+
+The optional arguments select a start offset from the first LiDAR packet and a duration in seconds. The defaults are 0 and 30. A duration of 0 processes the remaining overlap between the LiDAR and encoder streams. For long runs, use a local copy of the recording. The source folder needs one `.fmlidar`, one `.fmraster`, and `slam_calib.yaml` with the SLAM200 hardware rotations. The destination must be new or empty. A successful run publishes `map.ply` and `trajectory.csv` together. Cancel with `CANCEL` or Escape.
+
+The pipeline aligns Hesai packet timestamps to interpolated rotor ticks, projects the strongest returns, estimates rigid motion by scan-to-map ICP, and applies geometrically matched revisits as pose constraints. It holds the pose when consecutive rotor sweeps match without motion. The output is voxel-sampled at 0.18 m in a local frame. Trajectory rows carry UTC Unix time, position in metres and an orientation quaternion. The command stops if registration loses tracking.
+
+The nominal XT32M2X channel angles can be replaced with the sensor's own angle-correction file named `lidar_angles.csv`. The first row is the CSV header followed by the 32 channel numbers, elevation angles and azimuth offsets in degrees. Registration RMS measures agreement between matched points during the run. Ground-truth pose and map accuracy require a separate comparison.
+
+#### I2000 gyroscope
+
+```text
+STONEXSLAM "D:\Surveys\SLAM_PRJ_002" "D:\Surveys\SLAM_PRJ_002_gyro" 100 10 Gyro
+```
+
+The final argument selects `Lidar` (default), `Gyro`, `Calibrated` or `Timed`. All three gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
+
+Gyro mode also writes `gyro_deltas.csv`. Each row contains the scan's start and end Unix times and its integrated relative rotation in the IMU's own axes, in quaternion order x, y, z, w. Multiplying consecutive deltas in time order gives the relative orientation for a continuous interval. Empty quaternion fields mark an uncovered interval.
+
+On survey `SLAM_PRJ_002`, the measured rotation magnitude agreed with the vendor trajectory to a median absolute difference of 0.072° across 2,190 intervals of approximately one second. This comparison used the observed 18-second offset between the vendor trajectory clock and the IMU clock. On two moving six-second excerpts, adding the angle-only constraint reduced the estimated endpoint displacement in both cases and increased the displacement error against the vendor trajectory.
+
+#### Calibrated X200GO reconstruction
+
+```text
+STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\X200GO_turn_test" 1973.267752 6 Calibrated
+```
+
+This mode selects the measured mounting profile for X200GO2601217 by the SHA-256 of its original `slam_calib.yaml`. It rotates each return from the laser head at encoder zero around the measured rotor axis and adds the scanner offset. The IMU-to-body rotation converts the integrated gyro quaternion into the same body frame. Its axis and angle drive scan deskew and the initial orientation for ICP. ICP estimates translation and can refine orientation by up to 0.10° per 0.2-second scan. Reconstruction reads the raw streams and calibration. The result is a local map.
+
+During a rotor sweep, the stationary detector composes consecutive gyro rotations. A turn that moves a point at 15 m by more than one 0.12 m stationary-detection voxel vetoes a stationary pose. IMU coverage gaps restart the rotation check. Scan-to-map registration keeps the first point observed in each 0.18 m voxel while it is within the 60 m sensor range. During tracking, the search index refreshes after four new scans or one metre of displacement from its last centre. A failed fit includes newly acquired geometry before retrying. KISS-ICP also bounds its voxel map by distance from the sensor. [KISS-ICP local map implementation](https://github.com/PRBonn/kiss-icp/blob/main/cpp/kiss_icp/core/VoxelHashMap.cpp)
+
+The profile was fitted on `SLAM_PRJ_002` by matching eight-return reflectivity sequences between raw packets and the vendor LAS, checking the ranges, and fitting head orientation, rotor axis and translation to 1,241 distinct matched LAS returns from the first pose. Five other poses gave median point differences of 0.024–0.073 m. Aligning integrated gyro rotation vectors to reference body rotations used 203 motion intervals in the first 1,300 intervals. On the subsequent 890 intervals the median rotation-vector difference was 0.159°. These measurements use the manufacturer's solution from the same recording. Independent field accuracy and other mounting profiles still need validation. Accelerometer and GNSS fusion, gravity alignment and camera colouring remain open.
+
+To compare a result with the vendor trajectory, run the following from the repository with Python, NumPy and SciPy. Supply the observed clock offset for the recording. The script compares timestamps in their shared interval and expresses both trajectories in the first shared body frame.
+
+```powershell
+python scripts/check_stonex_trajectory.py (Get-ChildItem 'D:\SLAM_PRJ_002\REAL_SLAM\*.bin').FullName 'D:\CloudScopeCache\X200GO_turn_test\trajectory.csv' --reference-minus-utc 18
+```
+
+On the six-second turn starting at 1973.267752 seconds the estimated rotation was 83.03° and the vendor reference gave 83.23°. The table gives 3D position differences against that reference, aligned at the first common pose.
+
+| Start offset (s) | Requested duration (s) | Poses | Position RMS (m) | Endpoint position difference (m) |
+| ---: | ---: | ---: | ---: | ---: |
+| 100.267752 | 120 | 600 | 0.137 | 0.186 |
+| 100.267752 | 180 | 900 | 0.191 | 0.369 |
+| 811 | 45 | 225 | 0.280 | 0.341 |
+| 1962.267752 | 30 | 150 | 0.406 | 0.512 |
+
+On the same 120-second section the earlier eight-scan map and per-scan stationary test gave 4.031 m RMS and 8.735 m endpoint difference. Changing only the stationary test gave 1.244 m RMS and 3.104 m endpoint difference. These runs used the same raw measurements and start frame.
+
+#### Firing-time motion compensation and map checks
+
+`Timed` uses the same instrument profile. It integrates the gyro in intervals of at most 10 ms and interpolates the measured body orientation at each return's firing time. It projects every fifth LiDAR packet, twice the sampling density of `Calibrated`, with the same 0.18 m map voxels. Missing IMU samples invalidate the rotation profile for that scan. LiDAR estimates the translational motion. The command takes the same arguments as `Calibrated`.
+
+To compare the reconstructed map with the manufacturer's time-matched LAS export, install the following packages in a Python environment. The optional `--fit-gicp` switch uses small_gicp 1.0.1.
+
+```powershell
+python -m pip install numpy scipy laspy plyfile small-gicp==1.0.1
+$reference = (Get-ChildItem 'D:\SLAM_PRJ_002\REAL_SLAM\*.bin').FullName
+python scripts/check_stonex_map.py $reference 'D:\CloudScopeCache\X200GO_turn_test' --reference-minus-utc 18 --fit-gicp
+```
+
+The comparison uses up to 300,000 samples per map and registers the coordinate frames using the first trajectory pose. It reports nearest-point distances in both directions. It also measures perpendicular distance to nearby planar patches and reports the fraction of probes with usable geometry. Each patch requires 12 neighbours within 1 m and two resolved tangent directions. Point density, visibility and the manufacturer's batch timestamps affect these results. The optional GICP diagnostic estimates one rigid transform on a separate third of each sample and repeats both measurements on the same held-out points. The transform is used only in this diagnostic. The script supports the observed, time-ordered uncompressed X200GO LAS format 3 parts within one GPS week.
+
+The manufacturer's 2026 specification lists 4 mm relative and 2 cm global accuracy for the X200GO under controlled conditions after Cube-3d Genesys processing. The global figure also specifies elastic compensation. Establishing comparable field accuracy requires independently surveyed checkpoints. [Stonex 3D Products Catalog, page 8](https://stonexdocs.s3.eu-central-1.amazonaws.com/Catalog/STONEX_3D_Catalog_2026.pdf#page=8)
+
+`STONEXINFO` checks the NMEA checksum on GGA records in the observed `.dfnav` format and counts standalone, RTK fixed, RTK float, other and invalid records. All 2,294 GGA epochs in `SLAM_PRJ_002` reported standalone positioning. This stream provides no RTK-fixed reference for checking the manufacturer's global specification.
+
+Four disjoint excerpts gave the following position differences in metres against the vendor trajectory. The 1500 s excerpt was added after selecting the denser sampling for testing. Each row starts a fresh reconstruction.
+
+| Start (s) | Duration (s) | Calibrated RMS / endpoint (m) | Timed RMS / endpoint (m) | Experimental VGICP replay RMS (m) |
+| ---: | ---: | ---: | ---: | ---: |
+| 100.267752 | 180 | 0.191 / 0.369 | 0.330 / 0.690 | 1.292 |
+| 811 | 45 | 0.280 / 0.341 | 0.350 / 0.412 | 0.518 |
+| 1500 | 45 | 0.117 / 0.171 | 0.059 / 0.077 | — |
+| 1962.267752 | 30 | 0.406 / 0.512 | 0.397 / 0.452 | 0.508 |
+
+On the 1500 s excerpt the median reconstructed-point to vendor-plane distance fell from 0.064 m to 0.053 m before rigid fitting. The respective eligible counts were 2,754 and 2,309 out of 25,000 probes. These conditional distances describe the sampled planar surfaces. Denser sampling increased the median reconstructed-point to nearest vendor point from 0.204 m to 0.223 m on that excerpt. The two metrics capture different aspects of the geometry.
+
+At the original packet density, firing-time gyro compensation alone gave 0.196, 0.302 and 0.400 m position RMS on the 180 s drive, 811 s excerpt and 30 s turn. An additional translation deskew using a second ICP fit gave 0.175, 0.314 and 0.466 m respectively. The results support keeping `Timed` optional. The second fit and the VGICP replay were development experiments.
+
+#### Registration libraries evaluated
+
+- KISS-ICP uses robust point-to-point ICP, adaptive correspondence distances and scan motion compensation. Its implementation is a reference for LiDAR-only odometry. [KISS-ICP paper](https://arxiv.org/abs/2209.15397)
+- small_gicp provides GICP and voxelized GICP in C++ with Python bindings under the MIT licence. The map checker uses its GICP implementation. A separate scan-to-map replay on this survey used 0.8 m Gaussian voxels, a 0.8 m correspondence gate, 0.18 m sampling, ten covariance neighbours and up to 20 iterations. It reused CloudScope's deskewed scans and stationary decisions, initialized each orientation from the gyro and let registration optimize all six degrees of freedom. Finite fits with at least 20% inliers were retained, including fits at the iteration limit. [small_gicp implementation and benchmarks](https://github.com/koide3/small_gicp)
+- FAST-LIO2 fuses IMU measurements with direct scan-to-map matching in an iterated Kalman filter. An X200GO adapter would need calibrated acceleration and angular velocity, the IMU-to-scanner transform and consistent per-point times. The upstream package targets ROS and uses the GPL-2.0 licence. [FAST-LIO2 implementation](https://github.com/hku-mars/FAST_LIO)
+- LIO-SAM uses factor graphs to combine odometry, IMU preintegration, GPS and loop closures. Its optimizer, GTSAM, is also available as a C++ library. This is a candidate for combining long-range constraints once their uncertainties and the GNSS antenna offset have been verified. [LIO-SAM](https://github.com/TixiaoShan/LIO-SAM) · [GTSAM](https://gtsam.org/)

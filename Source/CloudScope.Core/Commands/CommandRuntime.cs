@@ -238,6 +238,7 @@ public sealed class CommandRuntime : ICommandExecutor
         _pending.Clear();
         foreach (string token in arguments) _pending.Enqueue(token);
         _editor.HasArguments = _pending.Count > 0;
+        _editor.CommandLineArguments = _pending;
 
         try
         {
@@ -450,7 +451,7 @@ public sealed class CommandRuntime : ICommandExecutor
     {
         if (_availability?.Invoke(descriptor.Info) is { Length: > 0 } unavailable)
             return new(CommandStatus.Failed, unavailable);
-        var editor = new Editor { HasArguments = arguments.Count > 0 };
+        var editor = new Editor { HasArguments = arguments.Count > 0, CommandLineArguments = arguments };
         var context = new CommandContext(_target, editor);
         CommandStarted?.Invoke(this, new CommandEventArgs(descriptor.Name));
 

@@ -26,6 +26,10 @@ public sealed class Editor
     /// </summary>
     public bool HasArguments { get; internal set; }
 
+    internal Queue<string>? CommandLineArguments { get; set; }
+    /// <summary>True if a command can consume another optional argument without prompting.</summary>
+    public bool HasPendingArguments => CommandLineArguments?.Count > 0;
+
     /// <summary>Writes one line of command-line output.</summary>
     public void WriteMessage(string message)
     {
@@ -69,6 +73,7 @@ public sealed class Editor
         _messages.Clear();
         CancelRequested = false;
         HasArguments = false;
+        CommandLineArguments = null;
         _deferred.Clear();
     }
 

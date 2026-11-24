@@ -19,6 +19,61 @@ internal sealed class PreparedProject(ProjectState state, PointCloudDataset? dat
     public bool Adopted { get; set; }
     public void Dispose() { if (!Adopted) { foreach (var layer in Layers) layer.Store.Dispose(); Layers.Clear(); } }
 
+    public static PreparedProject OpenStonex(string directory, string cacheDirectory, ProjectState template,
+        CancellationToken cancellation, IProgress<int> progress)
+    {
+        string[] files = StonexPointCloudProject.FindExports(directory);
+        var layers = new List<PointTileLayer>(files.Length);
+        try
+        {
+            foreach (string path in files)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var partProgress = new StonexProgress(progress, layers.Count, files.Length);
+                PointTileStore store = StonexPointCloudProject.OpenOrBuildStore(path, cacheDirectory, partProgress, cancellation);
+                try { layers.Add(new PointTileLayer(Path.GetFileNameWithoutExtension(path), store)); }
+                catch { store.Dispose(); throw; }
+                partProgress.Complete();
+            }
+
+            var headers = layers.Select(layer => layer.Store.Header).ToArray();
+            var frame = new CoordinateFrame(
+                headers.Min(h => h.MinX) / 2 + headers.Max(h => h.MaxX) / 2,
+                headers.Min(h => h.MinY) / 2 + headers.Max(h => h.MaxY) / 2,
+                headers.Min(h => h.MinZ) / 2 + headers.Max(h => h.MaxZ) / 2);
+            foreach (var layer in layers)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                layer.SetDocumentFrame(frame);
+                // Compute the project fingerprint off the viewer thread before publishing.
+                _ = layer.ProjectIdentity;
+            }
+
+            var prepared = new PreparedProject(template with { Frame = frame }, null, null)
+            {
+                Streamed = new StreamedSelectionSource(layers)
+            };
+            prepared.Layers.AddRange(layers);
+            return prepared;
+        }
+        catch
+        {
+            foreach (var layer in layers) layer.Store.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class StonexProgress(IProgress<int> progress, int completed, int parts) : IProgress<PointTileBuildProgress>
+    {
+        public void Report(PointTileBuildProgress value)
+        {
+            double fraction = (int)value.Stage / 4.0 + 0.25 * value.Done / Math.Max(1, value.Total);
+            progress.Report((int)(100 * (completed + fraction) / parts));
+        }
+
+        public void Complete() => progress.Report(100 * (completed + 1) / parts);
+    }
+
     public static PreparedProject Read(string path, CancellationToken cancellation, IProgress<int> progress)
     {
         var archive = ProjectFile.Read(path, cancellation);

@@ -1,4 +1,5 @@
 using CloudScope.Commands;
+using CloudScope.Loading.Stonex;
 using CloudScope.Store;
 
 namespace CloudScope.Ui.Commands;
@@ -94,6 +95,84 @@ public sealed partial class ViewerCommands
         foreach (var step in ProtectProject(context, approval)) yield return step;
         if (!approval.Approved) yield break;
         ed.WriteMessage(context.GetTarget<ViewerController>().OpenPtsPointCloud(path.Value, limit.IsOk ? limit.Value : 0));
+    }
+
+    [CommandMethod("OPENSTONEX", Flags = CommandFlags.NoUndoMarker,
+        Group = CommandGroup.File, Scope = CommandScope.Viewer,
+        Summary = "Opens a processed Stonex survey and streams its LAS/LAZ parts together.",
+        Syntax = "OPENSTONEX <project directory> [cache directory]")]
+    public IEnumerable<PromptStep> OpenStonex(CommandContext context)
+    {
+        Editor editor = context.Editor;
+        var directory = editor.GetDirectory("Stonex project or LAS/LAZ export directory:").Requiring();
+        yield return directory;
+        if (!directory.IsOk) yield break;
+
+        string? cacheDirectory = null;
+        if (editor.HasArguments)
+        {
+            var cache = editor.GetDirectory("Local tile store cache directory:");
+            yield return cache;
+            if (!cache.IsOk) yield break;
+            cacheDirectory = cache.Value;
+        }
+
+        var approval = new ProjectChangeApproval();
+        foreach (var step in ProtectProject(context, approval)) yield return step;
+        if (approval.Approved)
+            editor.WriteMessage(context.GetTarget<ViewerController>().OpenStonexProject(directory.Value, cacheDirectory));
+    }
+
+    [CommandMethod("STONEXINFO", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory,
+        Group = CommandGroup.Inquiry, Scope = CommandScope.Application,
+        Summary = "Reports the raw files and calibration present in a Stonex survey folder.",
+        Syntax = "STONEXINFO <project directory>")]
+    public IEnumerable<PromptStep> StonexInfo(CommandContext context)
+    {
+        var directory = context.Editor.GetDirectory("Stonex raw project directory:").Requiring();
+        yield return directory;
+        if (directory.IsOk) context.Editor.WriteMessage(StonexPointCloudProject.DescribeRawFiles(directory.Value));
+    }
+
+    [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
+        Group = CommandGroup.File, Scope = CommandScope.Application,
+        Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed]")]
+    public IEnumerable<PromptStep> StonexSlam(CommandContext context)
+    {
+        Editor editor = context.Editor;
+        var source = editor.GetDirectory("Raw Stonex X200GO project directory:").Requiring();
+        yield return source;
+        if (!source.IsOk) yield break;
+        var output = editor.GetDirectory("New or empty directory for the map and trajectory:");
+        yield return output;
+        if (!output.IsOk) yield break;
+
+        var options = new StonexSlamOptions();
+        if (editor.HasPendingArguments)
+        {
+            var start = editor.GetDouble("Start seconds from the first LiDAR packet <0>:").WithRange(0, double.MaxValue);
+            yield return start;
+            if (!start.IsOk) yield break;
+            options = options with { StartSeconds = start.Value };
+        }
+        if (editor.HasPendingArguments)
+        {
+            var duration = editor.GetDouble("Duration in seconds <30>; 0 uses the remaining recording:").WithRange(0, double.MaxValue);
+            yield return duration;
+            if (!duration.IsOk) yield break;
+            options = options with { DurationSeconds = duration.Value };
+        }
+        if (editor.HasPendingArguments)
+        {
+            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed] <Lidar>:",
+                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed")])
+                .WithDefaultKeyword("LIDAR");
+            yield return sensors;
+            if (sensors.Status != PromptStatus.Keyword) yield break;
+            options = options with { UseGyro = sensors.Is("GYRO"), UseMountCalibration = sensors.Is("CALIBRATED"), UseTimedDeskew = sensors.Is("TIMED") };
+        }
+        editor.WriteMessage(context.GetTarget<ViewerController>().ReconstructStonexSurvey(source.Value, output.Value, options));
     }
 
     [CommandMethod("OPENSTORE", Flags = CommandFlags.NoUndoMarker,

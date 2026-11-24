@@ -1,6 +1,7 @@
 using CloudScope.Forestry;
 using CloudScope.Labeling;
 using CloudScope.Library.Enums;
+using CloudScope.Loading.Stonex;
 using CloudScope.Store;
 using OpenTK.Mathematics;
 
@@ -83,6 +84,22 @@ public sealed partial class ViewerController
                 $"Indexed {report.SourcePoints:N0} points into {report.NodeCount:N0} cells ({report.Total.TotalSeconds:0.0}s). Open it with OPENSTORE."), requiresDocument: false))
             return "Another processing operation is already running.";
         return "Indexing point cloud...";
+    }
+
+    public string ReconstructStonexSurvey(string source, string output, StonexSlamOptions options)
+    {
+        if (_disposed) return "The viewer is closed.";
+        if (!_processing.Start("Stonex LiDAR SLAM", (cancellation, progress) =>
+            StonexSlam.Reconstruct(source, output, options, progress, cancellation),
+            result => BackgroundMessage?.Invoke(
+                $"Experimental Stonex map: {result.Points:N0} points, {result.Scans:N0} poses ({result.StationaryScans:N0} held), " +
+                $"{result.Loops:N0} loop closure(s). " +
+                (options.ReadGyro ? $"Gyro coverage {result.GyroCoveredScans:N0}/{result.Scans:N0} scans. " : "") +
+                (result.WorstRms is { } rms ? $"Worst registration RMS {rms:0.000} m. " : "") +
+                $"OPENPLY opens {Path.Combine(output, "map.ply")}."),
+            requiresDocument: false))
+            return "Another processing operation is already running.";
+        return "Estimating a local Stonex LiDAR map...";
     }
 
     internal bool CancelBackgroundOperations()
