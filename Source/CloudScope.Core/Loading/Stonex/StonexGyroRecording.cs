@@ -11,23 +11,24 @@ internal sealed class StonexGyroRecording : IDisposable
     private const int AnchorLength = 22;
     private readonly FileStream _stream;
     private readonly double _scale;
+    private readonly double _accelerationScale;
     private readonly byte[] _frame = new byte[33];
     private long _anchor;
     private Sample? _left, _right;
     private byte? _lastSequence;
     private bool _finished;
 
-    public static StonexGyroRecording Open(string directory, double lidarTime)
+    public static StonexGyroRecording Open(string directory, double lidarTime, bool readAcceleration = false)
     {
         string[] files = Directory.GetFiles(directory, "*.fmimr");
         if (files.Length > 1)
             files = files.Where(f => f.EndsWith("_Hp_Imu.fmimr", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (files.Length != 1)
             throw new InvalidDataException("Cannot identify one high-precision Stonex IMU. Select Lidar mode to use LiDAR alone.");
-        return new(files[0], lidarTime);
+        return new(files[0], lidarTime, readAcceleration);
     }
 
-    internal StonexGyroRecording(string path, double lidarTime)
+    internal StonexGyroRecording(string path, double lidarTime, bool readAcceleration = false)
     {
         _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
         try
@@ -39,6 +40,12 @@ internal sealed class StonexGyroRecording : IDisposable
             _scale = BinaryPrimitives.ReadDoubleLittleEndian(header[248..]) * 0.001;
             if (!double.IsFinite(_scale) || Math.Abs(_scale - 6.10865e-7) > 1e-9)
                 throw new InvalidDataException("Unverified I2000 gyro scale. Select Lidar mode for this recording.");
+            if (readAcceleration)
+            {
+                _accelerationScale = BinaryPrimitives.ReadDoubleLittleEndian(header[256..]);
+                if (!double.IsFinite(_accelerationScale) || Math.Abs(_accelerationScale - .00015322890249) > 1e-9)
+                    throw new InvalidDataException("Unverified I2000 accelerometer scale for two-pass reconstruction.");
+            }
 
             // Captures may begin within a frame. Start at the first checksum-valid absolute clock anchor.
             byte[] prefix = new byte[16 * 1024];
@@ -63,13 +70,18 @@ internal sealed class StonexGyroRecording : IDisposable
     }
 
     // Calls follow scan order. Only fully bracketed intervals with consecutive samples supply a bound.
-    public Quaterniond? Integrate(double start, double end, CancellationToken cancellation)
+    public Quaterniond? Integrate(double start, double end, CancellationToken cancellation) =>
+        Integrate(start, end, cancellation, out _);
+
+    public Quaterniond? Integrate(double start, double end, CancellationToken cancellation, out Vector3? meanAcceleration)
     {
+        meanAcceleration = null;
         if (end <= start) return null;
         _right ??= Next(cancellation);
         while (_right is { } before && before.Time <= start) Advance(cancellation);
         bool covered = _left.HasValue;
         Quaterniond rotation = Quaterniond.Identity;
+        Vector3d accelerationIntegral = Vector3d.Zero;
         while (_right is { } b)
         {
             if (_left is { } a)
@@ -83,10 +95,15 @@ internal sealed class StonexGyroRecording : IDisposable
                     Vector3d rate = a.Rate + (b.Rate - a.Rate) * fraction;
                     // Midpoint integration in sensor axes. Opposing vibration samples cancel.
                     rotation *= new Quaterniond(rate * ((hi - lo) / 2), 1).Normalized();
+                    if (_accelerationScale != 0)
+                        accelerationIntegral += (a.Acceleration + (b.Acceleration - a.Acceleration) * fraction) * (hi - lo);
                 }
             }
             if (b.Time >= end)
+            {
+                if (covered && _accelerationScale != 0) meanAcceleration = (Vector3)(accelerationIntegral / (end - start));
                 return covered ? rotation.Normalized() : null;
+            }
             Advance(cancellation);
         }
         return null;
@@ -128,7 +145,9 @@ internal sealed class StonexGyroRecording : IDisposable
             double x = Channel(frame[20..]), y = Channel(frame[24..]), z = Channel(frame[28..]);
             bool consecutive = _lastSequence.HasValue && frame[2] == unchecked((byte)(_lastSequence.Value + 1));
             _lastSequence = frame[2];
-            var sample = new Sample((_anchor + offset) * 1e-6, new Vector3d(x, y, z) * _scale, consecutive);
+            Vector3d acceleration = _accelerationScale == 0 ? Vector3d.Zero :
+                new Vector3d(Channel(frame[8..]), Channel(frame[12..]), Channel(frame[16..])) * _accelerationScale;
+            var sample = new Sample((_anchor + offset) * 1e-6, new Vector3d(x, y, z) * _scale, acceleration, consecutive);
             if (_left is { } last && sample.Time <= last.Time)
                 throw new InvalidDataException("Disordered I2000 sample timestamps.");
             return sample;
@@ -169,6 +188,6 @@ internal sealed class StonexGyroRecording : IDisposable
         return (byte)sum == frame[^1];
     }
 
-    private readonly record struct Sample(double Time, Vector3d Rate, bool Consecutive);
+    private readonly record struct Sample(double Time, Vector3d Rate, Vector3d Acceleration, bool Consecutive);
     public void Dispose() => _stream.Dispose();
 }

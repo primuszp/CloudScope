@@ -22,7 +22,26 @@ internal readonly record struct StonexAlignment(StonexPose Pose, float Overlap, 
 
 internal readonly record struct StonexRotationBound(Quaternion Origin, float Radians)
 {
+    public Vector3? BodyUp { get; init; }
+    public Vector3 LocalUp { get; init; }
+    public float TransportUncertainty { get; init; }
+
     public Quaternion Apply(Quaternion candidate)
+    {
+        Quaternion estimate = ClampToGyro(candidate);
+        if (BodyUp is not { } up) return estimate;
+        Vector3 predicted = Vector3.Transform(up, estimate);
+        Vector3 axis = Vector3.Cross(predicted, LocalUp);
+        float sine = axis.Length;
+        float angle = MathF.Atan2(sine, Vector3.Dot(predicted, LocalUp));
+        // One stationary-geometry voxel at the motion detector's working range.
+        float tiltTolerance = StonexSlam.StationaryAngularResolution + TransportUncertainty;
+        if (angle <= tiltTolerance || sine < 1e-6f) return estimate;
+        var tilt = Quaternion.FromAxisAngle(axis / sine, angle - tiltTolerance);
+        return ClampToGyro((tilt * estimate).Normalized());
+    }
+
+    private Quaternion ClampToGyro(Quaternion candidate)
     {
         Quaternion relative = (Origin.Inverted() * candidate).Normalized();
         if (relative.W < 0) relative = new(-relative.Xyz, -relative.W);

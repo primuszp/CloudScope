@@ -91,7 +91,7 @@ The nominal XT32M2X channel angles can be replaced with the sensor's own angle-c
 STONEXSLAM "D:\Surveys\SLAM_PRJ_002" "D:\Surveys\SLAM_PRJ_002_gyro" 100 10 Gyro
 ```
 
-The final argument selects `Lidar` (default), `Gyro`, `Calibrated` or `Timed`. All three gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
+The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed` or `TwoPass`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
 
 Gyro mode also writes `gyro_deltas.csv`. Each row contains the scan's start and end Unix times and its integrated relative rotation in the IMU's own axes, in quaternion order x, y, z, w. Multiplying consecutive deltas in time order gives the relative orientation for a continuous interval. Empty quaternion fields mark an uncovered interval.
 
@@ -107,7 +107,7 @@ This mode selects the measured mounting profile for X200GO2601217 by the SHA-256
 
 During a rotor sweep, the stationary detector composes consecutive gyro rotations. A turn that moves a point at 15 m by more than one 0.12 m stationary-detection voxel vetoes a stationary pose. IMU coverage gaps restart the rotation check. Scan-to-map registration keeps the first point observed in each 0.18 m voxel while it is within the 60 m sensor range. During tracking, the search index refreshes after four new scans or one metre of displacement from its last centre. A failed fit includes newly acquired geometry before retrying. KISS-ICP also bounds its voxel map by distance from the sensor. [KISS-ICP local map implementation](https://github.com/PRBonn/kiss-icp/blob/main/cpp/kiss_icp/core/VoxelHashMap.cpp)
 
-The profile was fitted on `SLAM_PRJ_002` by matching eight-return reflectivity sequences between raw packets and the vendor LAS, checking the ranges, and fitting head orientation, rotor axis and translation to 1,241 distinct matched LAS returns from the first pose. Five other poses gave median point differences of 0.024–0.073 m. Aligning integrated gyro rotation vectors to reference body rotations used 203 motion intervals in the first 1,300 intervals. On the subsequent 890 intervals the median rotation-vector difference was 0.159°. These measurements use the manufacturer's solution from the same recording. Independent field accuracy and other mounting profiles still need validation. Accelerometer and GNSS fusion, gravity alignment and camera colouring remain open.
+The profile was fitted on `SLAM_PRJ_002` by matching eight-return reflectivity sequences between raw packets and the vendor LAS, checking the ranges, and fitting head orientation, rotor axis and translation to 1,241 distinct matched LAS returns from the first pose. Five other poses gave median point differences of 0.024–0.073 m. Aligning integrated gyro rotation vectors to reference body rotations used 203 motion intervals in the first 1,300 intervals. On the subsequent 890 intervals the median rotation-vector difference was 0.159°. These measurements use the manufacturer's solution from the same recording. Independent field accuracy and other mounting profiles still need validation. The two-pass mode below uses stationary accelerometer observations for relative tilt. Translational accelerometer integration, GNSS fusion and camera colouring remain open.
 
 To compare a result with the vendor trajectory, run the following from the repository with Python, NumPy and SciPy. Supply the observed clock offset for the recording. The script compares timestamps in their shared interval and expresses both trajectories in the first shared body frame.
 
@@ -236,6 +236,49 @@ dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-atti
 dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-bias-diagnostic $survey "$root\prior" 500 300 Calibrated 100.267752 180
 python scripts/check_stonex_trajectory.py $reference "$root\prior\bias-diagnostic\trajectory.csv" --reference-minus-utc 18
 ```
+
+#### Offline two-pass reconstruction
+
+```text
+STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\X200GO_two_pass_example" 500 300 TwoPass
+```
+
+Use a new output directory. A start and duration of `0 0` reconstruct the complete overlapping recording. For an excerpt, the first pass still reads the entire survey. It uses the measured X200GO mounting profile, the rotor, the raw LiDAR and the I2000. The second pass reconstructs the requested interval in its own first-pose frame. Manufacturer poses, LAS and GNSS are used only in separate validation tools.
+
+The I2000 reader decodes the three signed 28-bit accelerometer channels at offsets 8, 12 and 16 of a checksum-verified 0x1b39 frame. It applies the verified header scale at byte 256 and integrates over the same bracketed UTC interval as the gyro. A sequence gap invalidates both measurements for that interval. The mounting transform expresses specific force in the trajectory body axes. The first pass accepts a 4.8 s block when the existing geometric motion detector holds the sensor stationary, the integrated gyro passes the zero-rate check, every scan-mean force magnitude is within 0.3 m/s² of 9.80665 m/s², and the vector RMS variation across scan means is at most 0.2 m/s². The output file `stationary_imu.csv` records the UTC limits, mean body acceleration and mean angular rate for each accepted block across the survey.
+
+Each accepted block contributes to the duration-weighted body gyro bias. The first pass integrates the corrected body rotations between stops, transports the observed gravity directions into that gyro frame, then interpolates the directions between observations. At the ends it propagates from the nearest stop in the same continuous IMU segment. The local gravity direction at the target's first covered pose preserves an inclined start frame. ICP estimates pose and translation with a gyro rotation limit and a tilt limit. The tilt correction uses the shortest rotation between predicted and observed up. The map uses the resulting poses after any loop optimization. If the first pass finds no accepted block, the solver uses the existing calibrated reconstruction and its online bias estimator.
+
+The base tilt tolerance is the stationary detector's angular resolution, 0.12 m at 15 m. Carrying an observation through a long gyro interval increases the tolerance by the median block-rate deviation times the interpolation-weighted distance in time to its supporting stops. The uncertainty at the initial pose also contributes to the tolerance. A single block uses the stationary detector's angular resolution divided by the observed time as its rate uncertainty. The allowance is an empirical bound.
+
+On `SLAM_PRJ_002`, 56 blocks contributed 268.8 s across the survey. Their mean specific-force magnitudes ranged from 9.801 to 9.813 m/s². The estimated body gyro bias was (+0.0230, −0.0501, −0.0019) °/s. A separate axis check compared smoothed acceleration in vendor map coordinates to the second derivative of the vendor positions, after subtracting a constant gravity vector. Among signed axis permutations yielding upward specific force, the decoded XYZ order gave the smallest median residual (0.274 m/s², next candidate 0.667 m/s²). The stationary force directions in the body frame spanned only 10.7°. Fitting three accelerometer offsets and a free gravity magnitude from those directions was poorly conditioned (condition number 1,753). The solver uses the verified header scale and the existing mounting profile.
+
+| Start (s) | Duration (s) | Calibrated RMS / endpoint (m) | TwoPass RMS / endpoint (m) |
+| ---: | ---: | ---: | ---: |
+| 100.267752 | 180 | 0.157 / 0.236 | 0.157 / 0.241 |
+| 420 | 75 | 0.559 / 0.919 | 0.666 / 1.125 |
+| 500 | 300 | 1.855 / 3.052 | 0.609 / 0.650 |
+| 811 | 45 | 0.266 / 0.313 | 0.294 / 0.364 |
+| 1250 | 60 | 0.562 / 0.949 | 0.684 / 1.189 |
+| 1500 | 45 | 0.103 / 0.178 | 0.103 / 0.176 |
+| 1680 | 60 | 0.375 / 0.656 | 0.374 / 0.671 |
+| 1962.267752 | 30 | 0.396 / 0.482 | 0.397 / 0.491 |
+
+On the 500 s excerpt the peak 3D difference fell from 3.504 to 1.280 m. The vendor-Z endpoint component fell from +3.029 to +0.605 m and the endpoint attitude difference from 3.205° to 2.683°. Using the same 56 blocks for bias alone gave a smaller 0.335 m position endpoint with a larger 3.436° attitude difference. A fixed 0.008 rad tilt tolerance throughout the trajectory gave 2.737 m and 1.079°. The stepwise position and attitude comparisons use only the first shared pose for alignment.
+
+For the same excerpt, the median sampled CloudScope-to-vendor nearest-point distance fell from 0.798 to 0.637 m. Median distance to eligible vendor planes changed from 0.124 to 0.148 m, with coverage increasing from 756 to 1,286 of 25,000 probes. These are comparisons with the vendor reconstruction on one instrument and site.
+
+Both modes also completed the entire raw recording with `0 0`. TwoPass published 21,711,710 points and 11,439 poses with full scan gyro coverage. The manufacturer's trajectory covers 11,011 of those poses over 2,202 s. The interpolated reference path length over the common interval is 4,609.06 m and its endpoint displacement is 2,794.74 m. All figures below use the first common pose for alignment and the last common timestamp for the endpoint.
+
+| Full recording, common reference interval | Calibrated | TwoPass |
+| --- | ---: | ---: |
+| 3D position RMS (m) | 88.209 | 21.924 |
+| 3D endpoint difference (m) | 182.827 | 11.778 |
+| Peak 3D position difference (m) | 190.854 | 42.733 |
+| Signed endpoint difference along vendor Z (m) | −176.618 | +4.319 |
+| Attitude RMS / endpoint (°) | 8.552 / 11.125 | 3.643 / 4.518 |
+
+Transforming the body-frame displacements with the vendor attitude at each preceding scan accounts for −174.14 m of the Calibrated endpoint Z difference through attitude and −2.48 m through local translation. For TwoPass those contributions are +7.86 m and −3.55 m. The remaining endpoint difference in vendor XY is (−9.436, −5.570) m. The largest TwoPass discrepancy occurred 1,132 s after the first common pose, with +42.38 m along vendor Z. The per-excerpt and complete runs start in different frames and accumulate different odometry histories.
 
 #### Registration libraries evaluated
 

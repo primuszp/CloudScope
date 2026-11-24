@@ -49,7 +49,8 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     };
     if (args.Length != count)
     {
-        Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <Calibrated|Timed>{extra}");
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass" : "Calibrated|Timed";
+        Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}");
         return 2;
     }
     try

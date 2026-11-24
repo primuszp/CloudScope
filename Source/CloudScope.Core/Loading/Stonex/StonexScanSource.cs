@@ -8,6 +8,7 @@ internal sealed record StonexScan(double Start, double End, StonexSample[] Point
 {
     public float? GyroAngle => GyroDelta is { } q ? (float)(2 * Math.Atan2(q.Xyz.Length, Math.Abs(q.W))) : null;
     public StonexScanRotations? Rotations { get; init; }
+    public Vector3? BodyAcceleration { get; init; }
 }
 
 internal sealed class StonexScanSource
@@ -45,7 +46,7 @@ internal sealed class StonexScanSource
             _ => throw new ArgumentOutOfRangeException(nameof(options))
         } * (options.ReverseRotor ? -1 : 1);
         _phase = options.PhaseDegrees * RadiansPerDegree;
-        if (options.UseMountCalibration || options.UseTimedDeskew)
+        if (options.UseMountCalibration || options.UseTimedDeskew || options.UseTwoPass)
             Mount = StonexMountCalibration.ForCalibrationFile(Path.Combine(directory, "slam_calib.yaml"));
         _clockOffset = options.EncoderOffsetSeconds;
 
@@ -75,11 +76,12 @@ internal sealed class StonexScanSource
         }
     }
 
-    public void Read(StonexSlamOptions options, Action<StonexScan> accept, IProgress<int>? progress, CancellationToken cancellation)
+    public void Read(StonexSlamOptions options, Action<StonexScan> accept, Action<int>? progress, CancellationToken cancellation,
+        bool readAcceleration = false)
     {
         using var lidar = new StonexLidarRecording(_lidarPath);
         double origin = lidar.Read(0).UnixTime;
-        using var gyro = options.ReadGyro ? StonexGyroRecording.Open(Path.GetDirectoryName(_lidarPath)!, origin) : null;
+        using var gyro = options.ReadGyro ? StonexGyroRecording.Open(Path.GetDirectoryName(_lidarPath)!, origin, readAcceleration) : null;
         using var encoder = new StonexEncoderRecording(_encoderPath, origin);
         double from = Math.Max(origin + options.StartSeconds, encoder.Read(0).Time - _clockOffset + 0.001);
         double until = Math.Min(lidar.Read(lidar.Count - 1).UnixTime, encoder.Read(encoder.Count - 1).Time - _clockOffset - 0.001);
@@ -100,7 +102,7 @@ internal sealed class StonexScanSource
             if ((i & 4095) == 0)
             {
                 cancellation.ThrowIfCancellationRequested();
-                progress?.Report((int)(80.0 * (i - first) / (last - first)));
+                progress?.Invoke((int)(80.0 * (i - first) / (last - first)));
             }
             StonexLidarPacket packet = lidar.Read(i);
             double time = packet.UnixTime;
@@ -117,7 +119,7 @@ internal sealed class StonexScanSource
             if ((i - first) % packetSpacing == 0) AddPacket(packet, time);
         }
         Publish(until);
-        progress?.Report(80);
+        progress?.Invoke(80);
 
         void Publish(double frameEnd)
         {
@@ -125,11 +127,16 @@ internal sealed class StonexScanSource
             {
                 Quaterniond? rotation;
                 StonexScanRotations? rotations = null;
+                Vector3? acceleration = null;
                 if (options.UseTimedDeskew && Mount != null && gyro != null)
                     rotations = StonexScanRotations.Read(gyro, Mount, frameStart, frameEnd, cancellation, out rotation);
                 else
-                    rotation = gyro?.Integrate(frameStart, frameEnd, cancellation);
-                accept(new StonexScan(frameStart, frameEnd, points.ToArray(), rotation) { Rotations = rotations });
+                    rotation = gyro?.Integrate(frameStart, frameEnd, cancellation, out acceleration);
+                accept(new StonexScan(frameStart, frameEnd, points.ToArray(), rotation)
+                {
+                    Rotations = rotations,
+                    BodyAcceleration = acceleration is { } a ? Vector3.Transform(a, Mount!.ImuToBody) : null
+                });
             }
             points.Clear();
         }

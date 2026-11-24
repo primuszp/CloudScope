@@ -96,6 +96,7 @@ public sealed partial class ViewerController
                 $"{result.Loops:N0} loop closure(s). " +
                 (options.ReadGyro ? $"Gyro coverage {result.GyroCoveredScans:N0}/{result.Scans:N0} scans. " : "") +
                 DescribeBias(result) +
+                (options.UseTwoPass ? $"{result.GravityBlocks} stationary gravity blocks, {result.GravityConstrainedScans} gravity-constrained scans. " : "") +
                 (result.WorstRms is { } rms ? $"Worst registration RMS {rms:0.000} m. " : "") +
                 $"OPENPLY opens {Path.Combine(output, "map.ply")}."),
             requiresDocument: false))
@@ -104,7 +105,7 @@ public sealed partial class ViewerController
 
         string DescribeBias(StonexSlamResult result)
         {
-            if (!options.UseMountCalibration && !options.UseTimedDeskew) return "";
+            if (!options.UseMountCalibration && !options.UseTimedDeskew && !options.UseTwoPass) return "";
             if (result.BiasObservationSeconds == 0) return "No stationary gyro bias estimate. ";
             double degreesPerSecond = result.BodyGyroBiasRadiansPerSecond.Length * 180 / Math.PI;
             return $"Gyro bias {degreesPerSecond:0.000} deg/s from {result.BiasObservationSeconds:0.0} s of stationary data. ";

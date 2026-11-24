@@ -17,8 +17,9 @@ internal static class StonexSlamChecks
         var options = mode.ToUpperInvariant() switch
         {
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
+            "TWOPASS" => new StonexSlamOptions { UseTwoPass = true },
             "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
-            _ => throw new ArgumentException("Reference replay requires Calibrated or Timed mode.")
+            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed or TwoPass mode.")
         };
         options = options with
         {
@@ -28,6 +29,8 @@ internal static class StonexSlamChecks
         if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
             !double.IsFinite(options.DurationSeconds) || options.DurationSeconds < 0)
             throw new ArgumentException("Replay start and duration must be finite and nonnegative.");
+        if (options.UseTwoPass && (warmup.HasValue || orientationFile != null))
+            throw new ArgumentException("TwoPass uses its own survey calibration. Use --stonex-replay for this mode.");
         if (orientationFile != null)
         {
             options = options with { DiagnosticOrientations = ReadOrientations(orientationFile) };
@@ -54,6 +57,7 @@ internal static class StonexSlamChecks
                 $"Initial body gyro bias (deg/s) {rate.X:F6} {rate.Y:F6} {rate.Z:F6} from {prior.BiasObservationSeconds:F1} s."));
         }
         var result = StonexSlam.Reconstruct(survey, output, options);
+        if (options.UseTwoPass) Console.WriteLine($"TwoPass used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
             $"{result.Scans} poses, {result.Points} points, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
     }
@@ -88,6 +92,7 @@ internal static class StonexSlamChecks
 
         CheckStationaryRotation(check);
         CheckGyroBias(check);
+        CheckGravityProfile(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
 
@@ -138,17 +143,16 @@ internal static class StonexSlamChecks
             var messages = new List<string>();
             viewer.BackgroundMessage += messages.Add;
             string output = Path.Combine(directory, "results");
-            commands.Execute($"STONEXSLAM \"{directory}\" \"{output}-unknown\" 0 1 Calibrated");
-            viewer.ProcessingCompletion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
-            viewer.UpdateFrame(1f / 60, new ViewerKeyboardState());
-            check("Calibrated mode refuses a mismatched instrument before publishing a map",
-                !Directory.Exists(output + "-unknown") && messages.Any(m => m.Contains("No measured mounting profile")), string.Join("\n", messages));
-            messages.Clear();
-            commands.Execute($"STONEXSLAM \"{directory}\" \"{output}-timed\" 0 1 Timed");
-            viewer.ProcessingCompletion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
-            viewer.UpdateFrame(1f / 60, new ViewerKeyboardState());
-            check("Timed reconstruction selects the instrument profile through the command dispatcher",
-                !Directory.Exists(output + "-timed") && messages.Any(m => m.Contains("No measured mounting profile")), string.Join("\n", messages));
+            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass" })
+            {
+                messages.Clear();
+                string rejectedOutput = output + "-" + mode;
+                commands.Execute($"STONEXSLAM \"{directory}\" \"{rejectedOutput}\" 0 1 {mode}");
+                viewer.ProcessingCompletion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                viewer.UpdateFrame(1f / 60, new ViewerKeyboardState());
+                check($"{mode} selects the instrument profile and refuses a mismatched sensor before publishing",
+                    !Directory.Exists(rejectedOutput) && messages.Any(m => m.Contains("No measured mounting profile")), string.Join("\n", messages));
+            }
             CommandResult result = commands.Execute($"STONEXSLAM \"{directory}\" \"{output}\" 0 0");
             viewer.ProcessingCompletion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
             viewer.UpdateFrame(1f / 60, new ViewerKeyboardState());
@@ -221,6 +225,47 @@ internal static class StonexSlamChecks
             default, new(Quaternion.Identity, 0));
         check("Biased in-gate outliers have limited influence while the RMS includes their residuals",
             (robust.Pose.Position - shift).Length < .006f && robust.Overlap == 1 && robust.Rms > .15f, robust.ToString());
+    }
+
+    private static void CheckGravityProfile(Action<string, bool, string> check)
+    {
+        Vector3 up = new Vector3(1, 0, 3).Normalized();
+        Quaternion pitch = Quaternion.FromAxisAngle(Vector3.UnitY, .12f);
+        Vector3 tilted = Vector3.Transform(up, pitch.Inverted());
+        var scans = Enumerable.Range(0, 90).Select(i => new StonexInertialScan(
+            .2 * i, .2 * (i + 1), i == 75 ? null : Quaternion.Identity,
+            i < 24 ? 9.81f * up : 9.81f * tilted, i < 24 || i is >= 48 and < 72)).ToArray();
+        var profile = StonexGravityProfile.Build(scans, .008, default);
+        check("A later gravity observation constrains tilt between two stops in an inclined start frame",
+            profile.Blocks.Count == 2 && Math.Abs(profile.Bias.Seconds - 9.6) < 1e-6 &&
+            profile.TryGet(7.2, out var between, out _, out _) && (between - (up + tilted).Normalized()).Length < .002f &&
+            profile.TryGet(1, out var early, out _, out _) && (early - up).Length < 1e-5f &&
+            !profile.TryGet(15.5, out _, out _, out _), "");
+        var vibrating = scans.Take(24).Select((s, i) => s with { Acceleration = (i % 2 == 0 ? up : -up) * 9.81f }).ToArray();
+        check("A changing force direction with a constant norm cannot calibrate stationary gravity",
+            StonexGravityProfile.Build(vibrating, .008, default).Blocks.Count == 0, "");
+        var variableBias = scans.Select((s, i) => i >= 48 && i < 72 ?
+            s with { Delta = Quaternion.FromAxisAngle(Vector3.UnitY, .0002f) } : s).ToArray();
+        var variableProfile = StonexGravityProfile.Build(variableBias, .008, default);
+        check("Gravity transport uncertainty grows between stationary blocks with different gyro rates",
+            variableProfile.TryGet(2.4, out _, out _, out float atStop) &&
+            variableProfile.TryGet(7.2, out _, out _, out float betweenStops) &&
+            atStop < 1e-6f && betweenStops > .002f, "");
+        var turnAndReturn = scans.Take(72).Select((s, i) => s with
+        {
+            Delta = Quaternion.FromAxisAngle(Vector3.UnitY, i is >= 24 and < 36 ? .05f : i is >= 36 and < 48 ? -.05f : 0),
+            Acceleration = s.Stationary ? 9.81f * up : null
+        }).ToArray();
+        var rotating = StonexGravityProfile.Build(turnAndReturn, .008, default);
+        check("Opposite gyro turns between identical stops retain the intermediate body-frame inclination",
+            rotating.TryGet(7.2, out var atTurn, out _, out _) &&
+            (atTurn - Vector3.Transform(up, Quaternion.FromAxisAngle(Vector3.UnitY, -.6f))).Length < 1e-5f, "");
+        var yaw = Quaternion.FromAxisAngle(Vector3.UnitZ, .35f);
+        var bound = new StonexRotationBound(yaw, .02f) { BodyUp = Vector3.UnitZ, LocalUp = Vector3.Transform(Vector3.UnitZ, pitch) };
+        Quaternion correction = bound.Apply(yaw) * yaw.Inverted();
+        check("A gravity update preserves yaw and respects the scan angular bound",
+            correction.Y > .0099f && Math.Abs(correction.Z) < 1e-6 && Math.Abs(correction.X) < 1e-6 &&
+            2 * Math.Atan2(correction.Xyz.Length, correction.W) < .02001, correction.ToString());
     }
 
     private static void CheckGyroBias(Action<string, bool, string> check)
@@ -302,13 +347,15 @@ internal static class StonexSlamChecks
         foreach (long start in new[] { (1L << 24) - 10_000, week - 10_000 })
         {
             Write(start, 35, skip: 21);
-            using var gyro = new StonexGyroRecording(path, sunday + start * 1e-6);
+            using var gyro = new StonexGyroRecording(path, sunday + start * 1e-6, readAcceleration: true);
             double time = sunday + start * 1e-6;
-            Quaterniond? rotation = gyro.Integrate(time + .0025, time + .0185, default);
+            Quaterniond? rotation = gyro.Integrate(time + .0025, time + .0185, default, out var acceleration);
+            check("Signed I2000 XYZ acceleration uses the SI header scale and the gyro time interval",
+                acceleration is { } a && (a - new Vector3(-16000, 12000, -60000) * .00015322890249f).Length < .00001f, "");
             check("Signed I2000 integration survives counter and UTC week boundaries",
                 rotation is { } q && Math.Abs(2 * Math.Atan2(q.X, q.W) + .016 * scale * 1000) < 2e-6, $"start {start} rotation {rotation}");
             check("An IMU sequence gap excludes only its interval",
-                gyro.Integrate(time + .019, time + .024, default) == null &&
+                gyro.Integrate(time + .019, time + .024, default, out var gapAcceleration) == null && gapAcceleration == null &&
                 gyro.Integrate(time + .025, time + .030, default).HasValue &&
                 gyro.Integrate(time + .031, time + .045, default) == null, "");
         }
@@ -347,6 +394,14 @@ internal static class StonexSlamChecks
         }
         Write(0, 20);
         byte[] damaged = File.ReadAllBytes(path);
+        BinaryPrimitives.WriteDoubleLittleEndian(damaged.AsSpan(256), double.NaN);
+        File.WriteAllBytes(path, damaged);
+        bool rejectedScale = false;
+        try { using var unused = new StonexGyroRecording(path, sunday, readAcceleration: true); }
+        catch (InvalidDataException e) when (e.Message.Contains("accelerometer scale")) { rejectedScale = true; }
+        using (var gyro = new StonexGyroRecording(path, sunday))
+            check("An unknown accelerometer scale blocks two-pass decoding and preserves gyro-only use",
+                rejectedScale && gyro.Integrate(sunday + .001, sunday + .006, default).HasValue, "");
         damaged[^1] ^= 1;
         File.WriteAllBytes(path, damaged);
         using (var gyro = new StonexGyroRecording(path, sunday))
@@ -365,6 +420,7 @@ internal static class StonexSlamChecks
             "feimarobotics-slam-imu"u8.CopyTo(header);
             "feima-i2000-imu"u8.CopyTo(header.AsSpan(50));
             BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(248), scale);
+            BinaryPrimitives.WriteDoubleLittleEndian(header.AsSpan(256), .00015322890249080956);
             stream.Write(header);
             for (int i = 0; i < count; i++)
             {
@@ -378,6 +434,9 @@ internal static class StonexSlamChecks
                 if (i == skip) continue;
                 byte[] sample = Frame(33, 0x1b39, i);
                 BinaryPrimitives.WriteInt32LittleEndian(sample.AsSpan(5), (int)(stamp & 0xffffff));
+                BinaryPrimitives.WriteUInt32LittleEndian(sample.AsSpan(8), 0x70000000 | (unchecked((uint)-16000) & 0x0fffffff));
+                BinaryPrimitives.WriteInt32LittleEndian(sample.AsSpan(12), 12000);
+                BinaryPrimitives.WriteInt32LittleEndian(sample.AsSpan(16), -60000);
                 int rate = reverseAt < 0 || i < reverseAt ? -magnitude : i == reverseAt ? 0 : magnitude;
                 BinaryPrimitives.WriteUInt32LittleEndian(sample.AsSpan(20), 0x70000000 | (unchecked((uint)rate) & 0x0fffffff));
                 Emit(sample);

@@ -137,7 +137,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
-        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed]")]
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass]")]
     public IEnumerable<PromptStep> StonexSlam(CommandContext context)
     {
         Editor editor = context.Editor;
@@ -165,12 +165,18 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed] <Lidar>:",
-                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed")])
+            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass] <Lidar>:",
+                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"), new("TWOPASS", "TwoPass")])
                 .WithDefaultKeyword("LIDAR");
             yield return sensors;
             if (sensors.Status != PromptStatus.Keyword) yield break;
-            options = options with { UseGyro = sensors.Is("GYRO"), UseMountCalibration = sensors.Is("CALIBRATED"), UseTimedDeskew = sensors.Is("TIMED") };
+            options = options with
+            {
+                UseGyro = sensors.Is("GYRO"),
+                UseMountCalibration = sensors.Is("CALIBRATED"),
+                UseTimedDeskew = sensors.Is("TIMED"),
+                UseTwoPass = sensors.Is("TWOPASS")
+            };
         }
         editor.WriteMessage(context.GetTarget<ViewerController>().ReconstructStonexSurvey(source.Value, output.Value, options));
     }
