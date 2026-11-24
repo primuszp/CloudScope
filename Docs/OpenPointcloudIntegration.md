@@ -91,7 +91,7 @@ The nominal XT32M2X channel angles can be replaced with the sensor's own angle-c
 STONEXSLAM "D:\Surveys\SLAM_PRJ_002" "D:\Surveys\SLAM_PRJ_002_gyro" 100 10 Gyro
 ```
 
-The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed` or `TwoPass`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
+The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed`, `TwoPass` or `Vehicle`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
 
 Gyro mode also writes `gyro_deltas.csv`. Each row contains the scan's start and end Unix times and its integrated relative rotation in the IMU's own axes, in quaternion order x, y, z, w. Multiplying consecutive deltas in time order gives the relative orientation for a continuous interval. Empty quaternion fields mark an uncovered interval.
 
@@ -279,6 +279,44 @@ Both modes also completed the entire raw recording with `0 0`. TwoPass published
 | Attitude RMS / endpoint (°) | 8.552 / 11.125 | 3.643 / 4.518 |
 
 Transforming the body-frame displacements with the vendor attitude at each preceding scan accounts for −174.14 m of the Calibrated endpoint Z difference through attitude and −2.48 m through local translation. For TwoPass those contributions are +7.86 m and −3.55 m. The remaining endpoint difference in vendor XY is (−9.436, −5.570) m. The largest TwoPass discrepancy occurred 1,132 s after the first common pose, with +42.38 m along vendor Z. The per-excerpt and complete runs start in different frames and accumulate different odometry histories.
+
+#### Vehicle-mounted X200GO reconstruction
+
+```text
+STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\X200GO_vehicle_example" 0 0 Vehicle
+```
+
+Use this experimental mode for a scanner fixed to a platform with a repeatable direction of travel in the scanner frame. It starts with TwoPass and measures that axis from the local scan displacements. Forward and reverse travel contribute to the same axis. The solver requires at least 25 steps of 0.18 m or more and at least 95% of the mean squared direction along one axis. For the full SN_00057 recording the measured fraction was 99.44%.
+
+For each moving scan with a continuous bias-corrected gyro interval, the solver removes the twist about that axis from the difference between the gyro rotation and the scan-matching rotation. It retains the measured gyro roll, the transverse scan-matching correction and the body-frame displacement. Rotating those displacements into the common frame with the updated attitudes yields the new trajectory. Loop optimization and map construction use those poses. Missing gyro intervals retain their relative odometry. A recording without accepted stationary calibration or an interval without a dominant travel axis uses the TwoPass trajectory. The completion message reports the number of refined scans.
+
+On SN_00057/SLAM_PRJ_002 the full Vehicle replay refined 9,832 scans and published 11,439 poses and 21,745,048 map points. The comparison uses 11,011 common poses over 4,609 m with alignment at the first common pose.
+
+| Difference from manufacturer trajectory | TwoPass | Vehicle |
+| --- | ---: | ---: |
+| Position RMS (m) | 21.924 | 7.828 |
+| Maximum position difference (m) | 42.733 | 12.403 |
+| Endpoint difference (m) | 11.778 | 9.057 |
+| Attitude RMS / endpoint (°) | 3.643 / 4.518 | 1.656 / 2.113 |
+
+The Vehicle peak occurred 1,130 s after the first common pose, two seconds before the TwoPass peak. Its vendor-Z component fell from +42.38 m at the TwoPass peak to +9.8 m at the Vehicle peak. Replacing only the axial rotation correction explains much of the previous peak on this survey. At the endpoint the orientation contribution was (−7.41, −5.00, +9.55) m and the body-displacement contribution was (+6.92, −1.76, −3.55) m in the manufacturer's map axes.
+
+The independent SN_00056/SLAM_PRJ_002 recording used the same instrument and calibration. On its 656 m vendor track the TwoPass and Vehicle RMS differences were 3.818 and 4.673 m, and the respective endpoints were 6.939 and 9.700 m. On the mostly stationary SN_00056/SLAM_PRJ_001 both modes produced a 0.043 m endpoint difference. Its I2000 file interleaves three additional checksum-valid auxiliary frame types with the gyro samples.
+
+On the 500–800 s excerpt of SN_00057 the attitude RMS fell from 1.814° to 0.446°. Position RMS increased from 0.609 to 1.290 m and the endpoint from 0.650 to 3.037 m. The median sampled CloudScope-to-vendor nearest-point distance increased from 0.637 to 0.751 m. Use both pose and map comparisons when evaluating this mode on a new survey.
+
+#### Independent GNSS observations
+
+The SN_00057 rover recorded 11,474 epochs of compressed range and carrier-phase observations at 5 Hz in its raw `.fmcompb`. RTKLIB 2.4.3 b34 reads the stream following the Stonex file header. The example exports the decoded GPS, Galileo and BeiDou observations. GLONASS carrier recovery requires the satellite frequency channels, which the standard converter did not recover from this stream. [NovAtel RANGECMP format](https://docs.novatel.com/OEM7/Content/Logs/RANGECMP.htm) · [RTKLIB tools](https://www.rtklib.com/)
+
+```powershell
+$raw = (Get-ChildItem 'D:\SLAM_PRJ_002\*.fmcompb').FullName
+convbin -r nov -v 3.03 -od -os -y R -o rover.obs $raw
+```
+
+The separate Ultrak_1 project contains no GCP entries. Its RTK_odometry.txt reproduces the raw receiver latitude, longitude and time for all 45,897 positions within export rounding, so it supplies no independent horizontal check.
+
+An offline kinematic check used 7 July 2026 observations from the SPRN00HUN station, sampled every 30 s, and the daily broadcast navigation file. With GPS L1/L2, interpolated base observations, a 15° elevation mask and an ambiguity ratio threshold of 3, the forward and backward runs each produced 710 one-second epochs. They shared zero epochs classified as fixed in both directions. A separate GPS/GLONASS trial restored the carrier wavelengths using the station's slot table. Of 1,497 common epochs, 12 were fixed in both directions and three agreed within 0.10 m. This is insufficient to establish centimetre accuracy for the trajectory. Vehicle reconstruction uses only LiDAR, rotor and IMU data. [EUREF Sopron station and data licence](https://epncb.oma.be/_networkdata/siteinfo4onestation.php?station=SPRN00HUN) · [Station observations](https://epncb.oma.be/pub/RINEX/2026/188/SPRN00HUN_R_20261880000_01D_30S_MO.crx.gz) · [Broadcast navigation data](https://igs.bkg.bund.de/root_ftp/IGS/BRDC/2026/188/BRDC00IGS_R_20261880000_01D_MN.rnx.gz)
 
 #### Registration libraries evaluated
 

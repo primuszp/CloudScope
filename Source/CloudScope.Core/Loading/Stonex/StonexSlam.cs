@@ -18,7 +18,9 @@ public sealed record StonexSlamOptions
     public bool UseMountCalibration { get; init; }
     public bool UseTimedDeskew { get; init; }
     public bool UseTwoPass { get; init; }
-    public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UseTwoPass;
+    public bool UseVehicle { get; init; }
+    public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
+    public bool UsesSurveyCalibration => UseTwoPass || UseVehicle;
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
     internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
     internal StonexBiasObservations PriorBias { get; init; }
@@ -29,6 +31,7 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public int GyroCoveredScans { get; init; }
     public int GravityBlocks { get; init; }
     public int GravityConstrainedScans { get; init; }
+    public int VehicleRefinedScans { get; init; }
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
     internal StonexBiasObservations BiasObservations { get; init; }
@@ -37,7 +40,7 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
 public static class StonexSlam
 {
-    private const float VoxelSize = 0.18f;
+    internal const float VoxelSize = 0.18f;
     private const int LocalScans = 8;
     private const int LoopPeriodScans = 5;
     private const int ScansPerMotionCheck = 8;
@@ -97,10 +100,10 @@ public static class StonexSlam
         int gyroCoveredScans = 0;
         var source = new StonexScanSource(rawDirectory, options);
         StonexGravityProfile? gravity = null;
-        if (options.UseTwoPass)
+        if (options.UsesSurveyCalibration)
         {
             if (options.UseTimedDeskew || options.DiagnosticOrientations != null || options.PriorBias.Seconds > 0)
-                throw new ArgumentException("TwoPass uses its own survey calibration and scan orientations.");
+                throw new ArgumentException("Survey-calibrated modes use their own gyro bias and scan orientations.");
             var samples = new List<StonexInertialScan>();
             ReadClassified(source, options with { StartSeconds = 0, DurationSeconds = 0 }, (scan, stationary) =>
             {
@@ -114,8 +117,9 @@ public static class StonexSlam
         float initialUpUncertainty = 0;
         int gravitySegment = -1;
         int gravityConstrained = 0;
+        List<Quaternion?>? vehicleGyroSteps = options.UseVehicle && gravity is { Blocks.Count: > 0 } ? [] : null;
         var localMap = source.Mount == null ? null : new LocalMap();
-        ReadClassified(source, options, AddScan, p => progress?.Report(options.UseTwoPass ? 30 + p * 50 / 80 : p), cancellation);
+        ReadClassified(source, options, AddScan, p => progress?.Report(options.UsesSurveyCalibration ? 30 + p * 50 / 80 : p), cancellation);
         if (scans.Count < 2) throw new InvalidDataException("The recording interval did not produce enough scans for odometry.");
         if (options.ReadGyro && gyroCoveredScans == 0)
             throw new InvalidDataException("No complete scan has synchronized I2000 gyro coverage. Check the survey and interval or select Lidar mode.");
@@ -123,6 +127,7 @@ public static class StonexSlam
         if (options.DiagnosticOrientations is { } controls && (controls.Count != scans.Count || constraints.Count != 0))
             throw new InvalidDataException("Attitude diagnostic requires one orientation per scan and no pose-graph loop adjustments.");
         StonexPose[] trajectory = scans.Select(scan => scan.Pose).ToArray();
+        int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(trajectory, vehicleGyroSteps, cancellation);
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
         progress?.Report(85);
         var map = new Dictionary<Voxel, (Vector3 Position, byte Reflectivity)>();
@@ -150,6 +155,7 @@ public static class StonexSlam
             GyroCoveredScans = gyroCoveredScans,
             GravityBlocks = gravity?.Blocks.Count ?? 0,
             GravityConstrainedScans = gravityConstrained,
+            VehicleRefinedScans = vehicleRefined,
             BiasObservationSeconds = gyroBias.ObservationSeconds,
             BiasObservations = gyroBias.Observations,
             BodyGyroBiasRadiansPerSecond = gyroBias.Rate
@@ -172,6 +178,7 @@ public static class StonexSlam
             StonexPose deskew = delta;
             var rotations = stationary ? null : scan.Rotations;
             Quaternion? bodyDelta = scan.GyroDelta is { } gyro ? source.Mount?.BodyDelta(gyro) : null;
+            Quaternion? vehicleStep = null;
             if (gravity == null || gravity.Blocks.Count == 0)
                 gyroBias.Observe(scan.Start, scan.End, stationary ? bodyDelta : null);
             if (!stationary && bodyDelta is { } measured)
@@ -185,6 +192,7 @@ public static class StonexSlam
                 deskew = delta with { Orientation = measured };
                 if (bound.HasValue)
                 {
+                    vehicleStep = measured;
                     delta = deskew;
                     // Let ICP refine the IMU prediction within 0.10 degrees per 0.2-second scan.
                     bound = new((pose.Orientation * measured).Normalized(), .00873f * (float)(scan.End - scan.Start));
@@ -246,6 +254,7 @@ public static class StonexSlam
             }
 
             scans.Add(new(scan.Start, scan.End, pose, points, travelled, scan.GyroDelta));
+            vehicleGyroSteps?.Add(vehicleStep);
             localMap?.Add(pose, points);
         }
 

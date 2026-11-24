@@ -38,7 +38,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `SAVELABELS` | – | Document | `SAVELABELS [Las] [path]` | Writes labels to JSON, or class codes into a copy of the LAS. |
 | `SAVEPOLYLINES` | – | Viewer | `SAVEPOLYLINES <path>` | Saves every planar polyline to a versioned JSON document. |
 | `SAVEPROJECT` | SAVE | Viewer | `SAVEPROJECT [path]` | Saves the complete project, including drawings, labels and views. |
-| `STONEXSLAM` | – | Application | `STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass]` | Estimates an experimental local LiDAR map and trajectory from raw X200GO files. |
+| `STONEXSLAM` | – | Application | `STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle]` | Estimates an experimental local LiDAR map and trajectory from raw X200GO files. |
 
 ## Edit (13)
 

@@ -61,6 +61,8 @@ def compare(reference_file, trajectory_file, reference_minus_utc):
     print(f"Endpoint displacement (estimated / reference) {np.linalg.norm(actual_xyz[-1]):.3f} / {np.linalg.norm(expected_xyz[-1]):.3f} m")
     print(f"Endpoint rotation (estimated / reference) {np.degrees(actual_q[-1].magnitude()):.3f} / {np.degrees(expected_q[-1].magnitude()):.3f} deg")
     print(f"3D position difference (RMS / endpoint) {np.sqrt(np.mean(position_errors**2)):.3f} / {position_errors[-1]:.3f} m")
+    peak = int(np.argmax(position_errors))
+    print(f"Maximum 3D position difference {position_errors[peak]:.3f} m at {times[peak] - times[0]:.3f} s from first common pose")
     print(f"Orientation difference (RMS / endpoint) {np.sqrt(np.mean(rotation_errors**2)):.3f} / {rotation_errors[-1]:.3f} deg")
 
 

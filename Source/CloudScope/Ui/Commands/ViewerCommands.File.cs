@@ -137,7 +137,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
-        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass]")]
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle]")]
     public IEnumerable<PromptStep> StonexSlam(CommandContext context)
     {
         Editor editor = context.Editor;
@@ -165,8 +165,8 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass] <Lidar>:",
-                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"), new("TWOPASS", "TwoPass")])
+            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle] <Lidar>:",
+                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"), new("TWOPASS", "TwoPass"), new("VEHICLE", "Vehicle")])
                 .WithDefaultKeyword("LIDAR");
             yield return sensors;
             if (sensors.Status != PromptStatus.Keyword) yield break;
@@ -175,7 +175,8 @@ public sealed partial class ViewerCommands
                 UseGyro = sensors.Is("GYRO"),
                 UseMountCalibration = sensors.Is("CALIBRATED"),
                 UseTimedDeskew = sensors.Is("TIMED"),
-                UseTwoPass = sensors.Is("TWOPASS")
+                UseTwoPass = sensors.Is("TWOPASS"),
+                UseVehicle = sensors.Is("VEHICLE")
             };
         }
         editor.WriteMessage(context.GetTarget<ViewerController>().ReconstructStonexSurvey(source.Value, output.Value, options));

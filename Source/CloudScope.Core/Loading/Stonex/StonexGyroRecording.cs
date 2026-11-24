@@ -12,7 +12,7 @@ internal sealed class StonexGyroRecording : IDisposable
     private readonly FileStream _stream;
     private readonly double _scale;
     private readonly double _accelerationScale;
-    private readonly byte[] _frame = new byte[33];
+    private readonly byte[] _frame = new byte[87];
     private long _anchor;
     private Sample? _left, _right;
     private byte? _lastSequence;
@@ -123,7 +123,13 @@ internal sealed class StonexGyroRecording : IDisposable
             Span<byte> frame = _frame;
             if (_stream.ReadAtLeast(frame[..5], 5, false) < 5) break;
             int type = BinaryPrimitives.ReadUInt16LittleEndian(frame[3..]);
-            int length = type switch { 0x1b39 => 33, 0x1041 or 0x1033 => 22, 0x0ac8 => 16, _ => 0 };
+            // Known message IDs and payload sizes observed in X200GO recordings.
+            // Auxiliary messages have their own sequence and do not advance the sample clock.
+            int length = type switch
+            {
+                0x1b39 or 0x1041 or 0x1033 or 0x0ac8 or 0x5158 or 0x1659 or 0x1255 => frame[4] + 6,
+                _ => 0
+            };
             if (length == 0 || !frame.StartsWith("FM"u8))
                 throw new InvalidDataException($"Unsupported I2000 frame at byte {_stream.Position - 5}.");
             frame = frame[..length];

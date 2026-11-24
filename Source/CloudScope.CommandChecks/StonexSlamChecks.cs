@@ -17,9 +17,10 @@ internal static class StonexSlamChecks
         var options = mode.ToUpperInvariant() switch
         {
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
+            "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "TWOPASS" => new StonexSlamOptions { UseTwoPass = true },
             "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
-            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed or TwoPass mode.")
+            _ => throw new ArgumentException("Reference replay requires Calibrated, Timed, TwoPass or Vehicle mode.")
         };
         options = options with
         {
@@ -29,8 +30,8 @@ internal static class StonexSlamChecks
         if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
             !double.IsFinite(options.DurationSeconds) || options.DurationSeconds < 0)
             throw new ArgumentException("Replay start and duration must be finite and nonnegative.");
-        if (options.UseTwoPass && (warmup.HasValue || orientationFile != null))
-            throw new ArgumentException("TwoPass uses its own survey calibration. Use --stonex-replay for this mode.");
+        if (options.UsesSurveyCalibration && (warmup.HasValue || orientationFile != null))
+            throw new ArgumentException($"{mode} uses its own survey calibration. Use --stonex-replay for this mode.");
         if (orientationFile != null)
         {
             options = options with { DiagnosticOrientations = ReadOrientations(orientationFile) };
@@ -57,7 +58,8 @@ internal static class StonexSlamChecks
                 $"Initial body gyro bias (deg/s) {rate.X:F6} {rate.Y:F6} {rate.Z:F6} from {prior.BiasObservationSeconds:F1} s."));
         }
         var result = StonexSlam.Reconstruct(survey, output, options);
-        if (options.UseTwoPass) Console.WriteLine($"TwoPass used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
+        if (options.UseVehicle) Console.WriteLine($"Vehicle applied axial gyro refinement on {result.VehicleRefinedScans} scans.");
+        if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
             $"{result.Scans} poses, {result.Points} points, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
     }
@@ -93,6 +95,7 @@ internal static class StonexSlamChecks
         CheckStationaryRotation(check);
         CheckGyroBias(check);
         CheckGravityProfile(check);
+        CheckVehicleTrajectory(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
 
@@ -143,7 +146,7 @@ internal static class StonexSlamChecks
             var messages = new List<string>();
             viewer.BackgroundMessage += messages.Add;
             string output = Path.Combine(directory, "results");
-            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass" })
+            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle" })
             {
                 messages.Clear();
                 string rejectedOutput = output + "-" + mode;
@@ -184,6 +187,39 @@ internal static class StonexSlamChecks
             check("Cancelled Stonex reconstruction publishes no output", interrupted && !Directory.Exists(abandoned), "");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void CheckVehicleTrajectory(Action<string, bool, string> check)
+    {
+        Vector3 axis = new Vector3(1, 0, 1).Normalized();
+        Quaternion roll = Quaternion.FromAxisAngle(axis, .02f);
+        Quaternion turning = Quaternion.FromAxisAngle(Vector3.UnitY, .035f);
+        Quaternion axialError = Quaternion.FromAxisAngle(axis, .012f);
+        var poses = new StonexPose[61];
+        var gyro = new Quaternion?[poses.Length];
+        var expected = new StonexPose[poses.Length];
+        poses[0] = expected[0] = new(new Vector3(7, 3, -11), Quaternion.FromAxisAngle(Vector3.UnitZ, 1));
+        for (int i = 1; i < poses.Length; i++)
+        {
+            // Reverse halfway, and omit one gyro measurement during the turn.
+            Vector3 translation = i < 30 ? axis : -axis;
+            Quaternion observed = roll * turning * axialError;
+            if (i != 17) gyro[i] = i % 2 == 0 ? roll : new Quaternion(-roll.Xyz, -roll.W);
+            poses[i] = poses[i - 1].Then(new(translation, observed));
+            expected[i] = expected[i - 1].Then(new(translation, gyro[i].HasValue ? roll * turning : observed));
+        }
+        var shortRun = poses[..12];
+        var mixed = Enumerable.Range(0, 61).Select(i => new StonexPose(
+            new Vector3((i + 1) / 2, i / 2, 0), Quaternion.Identity)).ToArray();
+        var originalMixed = mixed.ToArray();
+        int refined = StonexVehicleTrajectory.Refine(poses, gyro, default);
+        check("Vehicle preserves measured roll, transverse turns and unobserved steps while reversing",
+            refined == poses.Length - 2 && poses.Zip(expected).All(pair =>
+                (pair.First.Position - pair.Second.Position).Length < .0002f &&
+                (pair.First.Orientation.Inverted() * pair.Second.Orientation).Xyz.Length < .00002f), $"refined {refined}");
+        check("Sparse and multidirectional travel keep the original odometry",
+            StonexVehicleTrajectory.Refine(shortRun, gyro[..12], default) == 0 &&
+            StonexVehicleTrajectory.Refine(mixed, gyro, default) == 0 && mixed.SequenceEqual(originalMixed), "");
     }
 
     private static void CheckConstrainedRegistration(Action<string, bool, string> check)
@@ -432,6 +468,12 @@ internal static class StonexSlamChecks
                     Emit(anchor);
                 }
                 if (i == skip) continue;
+                if (i == 5)
+                {
+                    Emit(Frame(87, 0x5158, 4));
+                    Emit(Frame(28, 0x1659, 2));
+                    Emit(Frame(24, 0x1255, 7));
+                }
                 byte[] sample = Frame(33, 0x1b39, i);
                 BinaryPrimitives.WriteInt32LittleEndian(sample.AsSpan(5), (int)(stamp & 0xffffff));
                 BinaryPrimitives.WriteUInt32LittleEndian(sample.AsSpan(8), 0x70000000 | (unchecked((uint)-16000) & 0x0fffffff));

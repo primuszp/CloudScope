@@ -46,7 +46,7 @@ internal sealed class StonexScanSource
             _ => throw new ArgumentOutOfRangeException(nameof(options))
         } * (options.ReverseRotor ? -1 : 1);
         _phase = options.PhaseDegrees * RadiansPerDegree;
-        if (options.UseMountCalibration || options.UseTimedDeskew || options.UseTwoPass)
+        if (options.UseMountCalibration || options.UseTimedDeskew || options.UsesSurveyCalibration)
             Mount = StonexMountCalibration.ForCalibrationFile(Path.Combine(directory, "slam_calib.yaml"));
         _clockOffset = options.EncoderOffsetSeconds;
 
