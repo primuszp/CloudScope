@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from contextlib import ExitStack
 from itertools import chain
 from pathlib import Path
 import struct
@@ -12,6 +13,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from benchmark_stonex_odometry import POSE_HEADER, scans
+from stonex_normal_weights import compare_normal_updates
 
 
 LIDAR_TOPIC, IMU_TOPIC = "/points", "/imu"
@@ -32,6 +34,7 @@ class StonexInput:
         first = next(frames)
         self.frames = chain([first], frames)
         self.origin = first[0]
+        self.first_end = first[1]
         # The upstream scan end arithmetic includes float32 offsets. Use a
         # local clock so adding an offset cannot round Unix epochs to 128 s.
         self.clock = self.origin - 1
@@ -182,17 +185,16 @@ def replay(args):
     if bias is not None or series is not None:
         pin_prediction_gyro_bias(fastlio, bias, series, capture.clock)
     args.output.mkdir()
-    def run():
+    with ExitStack() as stack:
+        if args.compare_normal_weights:
+            stream = stack.enter_context((args.output / "normal-pairs.csv").open("x", encoding="utf-8", newline=""))
+            compare_normal_updates(fastlio, capture.clock, capture.first_end, args.compare_normal_weights, stream)
+        if args.trace_updates:
+            stream = stack.enter_context((args.output / "updates.csv").open("x", encoding="utf-8", newline=""))
+            trace_lidar_updates(fastlio, capture.clock, stream)
         fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
                     point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
                     num_max_init=args.imu_init_samples)
-
-    if args.trace_updates:
-        with (args.output / "updates.csv").open("x", encoding="utf-8", newline="") as stream:
-            trace_lidar_updates(fastlio, capture.clock, stream)
-            run()
-    else:
-        run()
     trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
     if len(trajectory) < 2 or trajectory.shape[1] != 8 or not np.isfinite(trajectory).all():
         raise ValueError("FAST_LIO_PY did not produce a usable trajectory")
@@ -217,6 +219,8 @@ if __name__ == "__main__":
     parser.add_argument("--lever-arm", nargs=3, type=float, default=(0, 0, 0), metavar=("X", "Y", "Z"),
                         help="LiDAR origin in the aligned IMU axes, in meters")
     parser.add_argument("--trace-updates", action="store_true", help="write IMU prediction and LiDAR update states")
+    parser.add_argument("--compare-normal-weights", nargs=2, type=float, metavar=("START", "END"),
+                        help="compare a single uniform and balanced LiDAR update, seconds from first nominal scan end")
     parser.add_argument("--prediction-gyro-bias", nargs=3, type=float, metavar=("X", "Y", "Z"),
                         help="use this fixed bias in rad/s for scan propagation and deskew")
     parser.add_argument("--prediction-gyro-bias-series", type=Path,
@@ -232,6 +236,10 @@ if __name__ == "__main__":
         parser.error("expected a finite lever arm")
     if args.prediction_gyro_bias is not None and not np.isfinite(args.prediction_gyro_bias).all():
         parser.error("expected a finite gyro bias")
+    if args.compare_normal_weights is not None:
+        start, end = args.compare_normal_weights
+        if not np.isfinite([start, end]).all() or not 0 <= start < end:
+            parser.error("expected a nonnegative, ordered normal-weight comparison window")
     try:
         replay(args)
     except (OSError, ValueError) as error:

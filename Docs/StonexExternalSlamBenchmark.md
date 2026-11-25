@@ -244,6 +244,26 @@ Az időfüggő korrekció mindkét gyári pályához közelebb hozta a végponto
 
 Az idősor ugyanennek a felvételnek a gyári utófeldolgozásából származik, ezért ez diagnosztikai visszajátszás. A mérések és a végpont felbontásai a `D:/CloudScopeCache/X200GO_SN56_IMUPOS_Study_20261125` mappában szerepelnek.
 
+## A pont–sík mérések irány szerinti súlyozása
+
+Az SN57/002 430–630 s-os szakaszát vizsgáltuk, a felvétel elejétől felépített FAST_LIO_PY térképpel. Az időt az első névleges pásztázás végétől mértük. Az SN56/003 és SN56/004 teljes visszajátszása ugyanazt a súlyozást kapta kontrollként. Minden pásztázásnál a két próba azonos IMU-előrejelzéssel, kovarianciával, pont–sík párokkal és lineárisítással indult. Mindkettő az upstream szűrő első iterációját futtatta. A két próbából csak napló készült, a következő pásztázás állapota és térképe a szokásos iterált frissítésből érkezett.
+
+A mért síknormálisokat a becsült függőlegessel vett abszolút skalárszorzat alapján három csoportba osztottuk, 1/3 és 2/3 határokkal. A kiegyensúlyozott próba minden csoport súlyát a létszámarány négyzetgyökének reciprokával skálázta, 0,5 és 2 közé korlátozta, majd a súlyok átlagát egyre normalizálta. A legkisebb négyzetek számításában a Jacobi-mátrix és a reziduum ugyanannak a súlynak a négyzetgyökét kapta. A normálisirányok kiegyensúlyozásához Rusinkiewicz és Levoy normálistérben végzett ICP-mintavételezése adta az ötletet. A jelen próba ugyanazokat a pontokat súlyozta át. [Efficient Variants of the ICP Algorithm](https://graphics.stanford.edu/papers/fasticp/)
+
+A rövid ívek kezdetén mindkét próbát az előző, szokásos FAST_LIO_PY-pózhoz kötöttük. Az ív végén a nyers giroszkóppal számított relatív forgatáshoz mértük a dőlést. A nyers giroszkóp a LiDAR-illesztéstől független, és az IMU-előrejelzés is ezt a szenzort használja. A megállásokon a gyorsulásmérőből megfigyelt függőlegest ellenőriztük, felvételenként az első igazolt álláshoz viszonyítva. A gyári elmozdulást csak a két egymást követő póz közötti íven, a kezdő testkoordinátákban mértük.
+
+| Felvétel | Páros ívek | Dőlés RMS a nyers giroszkóphoz (°), egyenletes → kiegyensúlyozott | Álló dőlés RMS (°) | Helyi elmozdulás RMS a gyárihoz (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| SN57/002, 430–630 s | 1000 | 0,11801 → 0,11736 | 2,40294 → 2,40438 (1 állás) | 16,341 → 16,362 |
+| SN56/003 | 2325 | 0,10827 → 0,10754 | 0,73316 → 0,73291 (8 állás) | 19,328 → 19,323 |
+| SN56/004 | 1571 | 0,11471 → 0,11451 | 0,80927 → 0,80895 (2 állás) | 17,843 → 17,863 |
+
+A medián ívhossz 0,200 s volt, és mindhárom normáliscsoport minden páros íven jelen volt. Az SN57 vizsgált szakaszán a csoportok arányának mediánja rendre 30,1%, 28,5% és 41,5%. A rövid ívek dőlési RMS-e az SN57 tíz 20 s-os blokkjából hatban javult. Az állások között interpolált giroszkópbias használatával is ugyanekkora volt a dőlésváltozás. Az SN57 giroszkópbias-frissítésének RMS-nagysága 0,07509-ről 0,07478 mrad/s-ra változott, és a jármű hossztengelye körüli előjeles korrekciók összege közel azonos maradt. A két kontroll biasfrissítési RMS-e nőtt.
+
+A három felvételen a dőlés rövid ívű javulása 0,001° alatti. A célablakban az álló dőlés és a gyári helyi elmozdulás kis mértékben romlott. Ez a súlyozás a vizsgált ablakban nem igazolt érdemi javulást. Az eredmények az első iteráció közvetlen hatását mutatják. A visszacsatolt szűrő viselkedéséhez és az útvonal végpontjához külön visszajátszás szükséges. A három naplózott, normál frissítésekkel számolt kontrollpálya mind a 7050 kimeneti póza numerikusan pontosan egyezik a korábban elmentett alapfutások megfelelő pózaival.
+
+A páros CSV-k, az értékelések és a kontrollpályák összevetése a `D:/CloudScopeCache/X200GO_NormalWeightStudy_20261125` mappában található.
+
 ## Megismétlés
 
 ```powershell
@@ -260,6 +280,20 @@ python scripts/benchmark_stonex_odometry.py small-gicp D:/CloudScopeCache/scan.b
 $reference = (Get-ChildItem "$survey/REAL_SLAM/*.bin").FullName
 $baseline = 'D:/CloudScopeCache/X200GO_VehicleTurn_20261125/57_002/trajectory.csv'
 python scripts/compare_stonex_benchmark.py $reference $baseline D:/CloudScopeCache/kiss.csv D:/CloudScopeCache/gicp.csv --reference-minus-utc 18
+```
+
+Az SN57/002 páros normálissúlyozási próba a korábban exportált LiDAR- és IMU-fájlokkal futtatható. Az SN56/003 és SN56/004 kontrolloknál a megfelelő helyi exportokra, a hozzájuk tartozó `VehicleTurn` naplóra és a gyári pályára kell cserélni a bemeneteket, a teljes futáshoz `--seconds` nélkül és `--compare-normal-weights 0 10000` ablakkal.
+
+```powershell
+$base = 'D:/CloudScopeCache/X200GO_ExternalSLAM_20261125'
+$vehicle = 'D:/CloudScopeCache/X200GO_VehicleTurn_20261125/57_002'
+$out = 'D:/CloudScopeCache/X200GO_NormalWeightStudy_20261125/57_002-repeat'
+$env:PYTHONPATH = "$base/fast-deps"
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$reference = 'D:/SLAM_PRJ_002/REAL_SLAM/optimised_2026-07-07_18-25-30_132.bin'
+python scripts/benchmark_stonex_fast_lio.py "$base/FAST_LIO_PY" "$base/57_002.bin" "$base/57_002.imu" $out --seconds 631 --compare-normal-weights 430 630
+python scripts/score_stonex_normal_weights.py "$out/normal-pairs.csv" "$out/trajectory.csv" "$base/57_002.imu" "$vehicle/stationary_imu.csv" "$vehicle/trajectory.csv" $reference --reference-minus-utc 18
 ```
 
 A KISS-SLAM 0.0.2 tesztjéhez a Windowsra fordított wheel, `map-closures==2.2.0` és `open3d==0.19.0` kell. A futtató neve `kiss-slam`. A CT-ICP külön fordítandó a `scripts/benchmark_stonex_ct_icp.cpp` forrásból, a `CT_ICP` CMake-célhoz linkelve. A futtató ugyanazt a bináris exportot olvassa. Argumentumai sorrendben a bemenet, a kimeneti CSV, az időtartam (0 a teljes felvételhez), a csoport mérete és a vezetési profil (`default` vagy `robust`). A Windows build javításai, a teszt wheel és a futások itt maradtak meg: `D:/CloudScopeCache/X200GO_ExternalSLAM_20261125`.
