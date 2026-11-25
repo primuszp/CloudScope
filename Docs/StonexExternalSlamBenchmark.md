@@ -52,6 +52,27 @@ A KISS-SLAM a hosszú futásban is nulla hurokzárást fogadott el. A teszt leg�
 
 A 0,2 s-os keretekkel a robusztus vezetési profil az első két illesztés egyikénél hibával állt le mind a négy vizsgált felvételen. Az alap vezetési profil ugyanezt tette az SN56/004-en. Az 1,6 s-os keretekkel az alap profil az SN56/004-en 46, az SN56/002-n 75, az SN57/002 elején 91 elfogadott keret után állt le. Az utolsó közös pózon rendre 21,198, 161,077 és 12,109 m volt az eltérés. Ezek részpályák. A robusztus profil az álló kontroll 78 keretét végigfeldolgozta, a 73 közös pózon 0,060 m RMS-t és 0,045 m végponteltérést adott. A hosszabb, sűrűbb számítású robusztus próbákat a mozgó felvételeken a mért feldolgozási sebesség miatt megszakítottuk. Az SN57-en addig a 1,41 GB-os exportból 62 MB-ot olvasott be. A megszakított futások adatai kimaradtak a pontossági táblázatokból.
 
+## A FAST-LIO2 próba folytatása
+
+A FAST_LIO_PY hosszú visszajátszásán a dőléseltérés az első közös póztól számított 300 s-nál 1,84°, 900 s-nál 7,48°, a végén 10,31°. A végponti irányszögeltérés nagysága 0,85°. Az álló IMU-szakaszokból a becsült világrendszerbe transzformált függőleges az első és az utolsó megfigyelés között 8,53°-ot változik. Az álló megfigyelés megerősíti, hogy a dőlés eltérése menet közben épül fel.
+
+A végponti eltérésből a gyári Z tengelyen −122,186 m az orientáció és −3,006 m a testkoordinátákban becsült elmozdulás hozzájárulása. Ha a kész FAST_LIO_PY pálya helyi lépéseit a gyári orientációkkal vetítjük vissza, 7,443 m a végpont és 4,810 m a pozíció RMS-eltérése. Ez diagnosztikai számítás gyári orientációval. Egy álló IMU-ablakokból utólag felépített, menetirányra merőleges dőléskorrekció a hosszú pálya végpontját 27,459 m-re javította, az SN56/002-ét 5,979 m-re rontotta. A két eredmény együtt az orientációbecslés vizsgálatát indokolja.
+
+Az IMU-inicializálás két próbája az SN57/002 első 430 másodpercén és a teljes SN56/002, SN56/004 felvételen futott. A `VehicleTurn` mindhárom felvételen elfogadta a kezdeti 4,8 s-os ablakot álló IMU-mérésként.
+
+- A `--imu-init-samples 4800` a FAST_LIO_PY saját inicializálását hosszabbítja meg, így a térkép indulása is későbbre esik. Az SN57 részlet végponteltérése 5,901-ről 5,943 m-re, az SN56/004-é 3,477-ről 3,766 m-re változott. Az SN56/002-n a futás elvesztette a követést, és csak 682 pózt adott ki a szokásos 2163 helyett.
+- A `--imu-prior-seconds 4.8` ugyanabból az álló időablakból veszi az inicializáló IMU-mintákat, az eredeti térképkezdés mellett. Az alábbi értékeket azonos időpontokon és az első közös póz szerinti igazítással mértük.
+
+| Felvétel | Eredeti RMS / végpont (m) | 4,8 s-os IMU-előzetes RMS / végpont (m) | Végső dőléseltérés előtte / utána |
+| --- | ---: | ---: | ---: |
+| SN57/002 első 430 s | 2,241 / 5,901 | 2,212 / 6,109 | 2,588° / 2,638° |
+| SN56/002 | 1,222 / 2,324 | 1,210 / 2,577 | 0,582° / 0,774° |
+| SN56/004 | 2,167 / 3,477 | 1,967 / 3,423 | 1,577° / 1,426° |
+
+Az inicializálás változtatása egyik próbában sem adott egyenletes javulást. A következő kísérlet az eredeti C++ FAST-LIO2 futás ugyanazokon a LiDAR- és IMU-exportokon. A két futásban azonos tengelyeket, pontidőket és extrinzikus paramétereket kell használni, hogy a megvalósítás hatása mérhető legyen. Külön próbában ellenőrizzük a kalibrációs fájl `pcl2imuT` mezőjének irányát és referenciapontját, majd mérjük a nullának vett karhossz hatását. [FAST-LIO bemeneti és extrinzikus követelmények](https://github.com/hku-mars/FAST_LIO) · [LiDAR–IMU kalibráció megfigyelhetősége](https://arxiv.org/abs/2205.03276)
+
+A teljes pályás mérce az SN57-en 5,269 m RMS, 10,314 m maximum és 5,070 m végpont. A 100/500 m-es szakaszhibák, az álló függőleges ismételhetősége és a rövidebb futások eredményei jelzik, hogy egy javulás több útvonalon is megmarad-e.
+
 ## Megismétlés
 
 ```powershell

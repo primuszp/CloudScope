@@ -81,10 +81,25 @@ def replay(args):
 
     capture = StonexInput(args.scans, args.imu, args.group, args.seconds)
     fastlio._try_import_rosbag = lambda: SimpleNamespace(Bag=lambda _: capture)
+    if args.imu_prior_seconds:
+        # Offline ablation: change only the initial observations. The map still
+        # starts at the same scan and process() retains the real IMU boundary.
+        first, stop = np.searchsorted(capture.imu[:, 0], [capture.origin, capture.origin + args.imu_prior_seconds])
+        prior = capture.imu[first:stop]
+        if len(prior) <= args.imu_init_samples:
+            raise ValueError("The stationary interval has too few IMU samples")
+        original_init = fastlio.ImuProcess.imu_init
+
+        def init_from_prior(processor, measurement, state):
+            seeded = dict(measurement, imu_acc=prior[:, 4:], imu_gyro=prior[:, 1:4])
+            return original_init(processor, seeded, state)
+
+        fastlio.ImuProcess.imu_init = init_from_prior
     args.output.mkdir()
     # LiDAR points and IMU axes are already rotated into the same calibrated frame.
     fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
-                point_filter_num=1, extrinsic_T=np.zeros(3), extrinsic_R=np.eye(3), extrinsic_est_en=False)
+                point_filter_num=1, extrinsic_T=np.zeros(3), extrinsic_R=np.eye(3), extrinsic_est_en=False,
+                num_max_init=args.imu_init_samples)
     trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
     if len(trajectory) < 2 or trajectory.shape[1] != 8 or not np.isfinite(trajectory).all():
         raise ValueError("FAST_LIO_PY did not produce a usable trajectory")
@@ -99,7 +114,15 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--group", type=int, default=1)
     parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--imu-init-samples", type=int, default=10,
+                        help="minimum raw IMU samples to accumulate on a stationary start")
+    parser.add_argument("--imu-prior-seconds", type=float, default=0,
+                        help="use this verified stationary prefix for offline IMU initialization")
     args = parser.parse_args()
     if args.group < 1 or args.group > 20 or not np.isfinite(args.seconds) or args.seconds < 0:
         parser.error("expected 1–20 source scans per frame and a nonnegative duration")
+    if args.imu_init_samples < 1:
+        parser.error("expected a positive IMU initialization sample count")
+    if not np.isfinite(args.imu_prior_seconds) or args.imu_prior_seconds < 0:
+        parser.error("expected a nonnegative stationary IMU prior duration")
     replay(args)
