@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 
 from benchmark_stonex_odometry import POSE_HEADER, scans
 from stonex_normal_weights import compare_normal_updates
+from stonex_stationary_update import install_stationary_update
 
 
 LIDAR_TOPIC, IMU_TOPIC = "/points", "/imu"
@@ -186,6 +187,12 @@ def replay(args):
         pin_prediction_gyro_bias(fastlio, bias, series, capture.clock)
     args.output.mkdir()
     with ExitStack() as stack:
+        applied_stationary_update = None
+        if args.stationary_update:
+            stream = stack.enter_context((args.output / "stationary-update.csv").open("x", encoding="utf-8", newline=""))
+            applied_stationary_update = install_stationary_update(
+                fastlio, capture.clock, capture.first_end, args.stationary_update, args.stationary_imu,
+                args.stationary_after, stream)
         if args.compare_normal_weights:
             stream = stack.enter_context((args.output / "normal-pairs.csv").open("x", encoding="utf-8", newline=""))
             compare_normal_updates(fastlio, capture.clock, capture.first_end, args.compare_normal_weights, stream)
@@ -195,6 +202,8 @@ def replay(args):
         fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
                     point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
                     num_max_init=args.imu_init_samples)
+        if applied_stationary_update is not None and not applied_stationary_update():
+            raise ValueError("Replay ended before the requested stationary update")
     trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
     if len(trajectory) < 2 or trajectory.shape[1] != 8 or not np.isfinite(trajectory).all():
         raise ValueError("FAST_LIO_PY did not produce a usable trajectory")
@@ -221,6 +230,10 @@ if __name__ == "__main__":
     parser.add_argument("--trace-updates", action="store_true", help="write IMU prediction and LiDAR update states")
     parser.add_argument("--compare-normal-weights", nargs=2, type=float, metavar=("START", "END"),
                         help="compare a single uniform and balanced LiDAR update, seconds from first nominal scan end")
+    parser.add_argument("--stationary-update", choices=("gravity", "bias", "gravity-align"),
+                        help="inject one stationary observation or force tilt for the positive control")
+    parser.add_argument("--stationary-imu", type=Path, help="verified VehicleTurn stationary IMU CSV")
+    parser.add_argument("--stationary-after", type=float, help="earliest eligible stop in seconds from first scan end")
     parser.add_argument("--prediction-gyro-bias", nargs=3, type=float, metavar=("X", "Y", "Z"),
                         help="use this fixed bias in rad/s for scan propagation and deskew")
     parser.add_argument("--prediction-gyro-bias-series", type=Path,
@@ -240,6 +253,12 @@ if __name__ == "__main__":
         start, end = args.compare_normal_weights
         if not np.isfinite([start, end]).all() or not 0 <= start < end:
             parser.error("expected a nonnegative, ordered normal-weight comparison window")
+    if args.stationary_update:
+        if (args.stationary_imu is None or args.stationary_after is None or
+                not np.isfinite(args.stationary_after) or args.stationary_after < 0):
+            parser.error("stationary update requires an IMU log and a nonnegative stop search time")
+    elif args.stationary_imu is not None or args.stationary_after is not None:
+        parser.error("stationary IMU log and search time require a stationary update mode")
     try:
         replay(args)
     except (OSError, ValueError) as error:

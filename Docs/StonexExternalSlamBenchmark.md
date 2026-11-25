@@ -264,6 +264,32 @@ A három felvételen a dőlés rövid ívű javulása 0,001° alatti. A célabla
 
 A páros CSV-k, az értékelések és a kontrollpályák összevetése a `D:/CloudScopeCache/X200GO_NormalWeightStudy_20261125` mappában található.
 
+## Álló helyzetben mért függőleges és giroszkópbias
+
+Az SN57/002 visszajátszásában az első 4,8 s-os igazolt megállási blokkot választottuk a 465. másodperc után. Ez a 465,4–470,2 s közötti blokk. Az SN56/003 és SN56/004 kontrollon a 60. másodperc utáni első megfelelő blokkot használtuk, rendre 62,2–67,0 és 65,4–70,2 s között. A választott blokkokat közvetlenül újabb igazolt, 4,8 s-os álló blokk követi. A frissítés a mért blokk zárása utáni első LiDAR-frissítés végén, a térkép frissítése előtt lépett életbe. A következő blokk és a későbbi megállás adatai csak az ellenőrzéshez kellettek. A világfüggőlegest a felvétel eleji első álló blokk gyorsulásirányából és az azonos időpontban becsült orientációból rögzítettük.
+
+A `gravity` próba a testben mért függőleges iránnyal és 0,3°-os mérési szórással közvetlenül a dőlést frissítette. A `bias` próba a mért álló szögsebességgel és tengelyenként 0,12 mrad/s szórással közvetlenül a giroszkóp-nullpontot frissítette. Mindkét próbában a kiválasztott állapotkomponensre korlátozott erősítéssel és a Joseph-képlettel frissítettük a kovarianciát. Dőléskorrekció esetén a kovarianciát az új orientáció érintőterébe transzformáltuk. A `gravity-align` pozitív kontroll a legkisebb szükséges forgatással a mért függőlegeshez igazította a pózt, és az eredeti bizonytalanságot az új érintőtérbe vitte át. Így a térképpel való kölcsönhatás akkor is mérhető, ha az eredeti szűrő kicsi erősítést számol a gyorsulásmérőhöz. [Solà, hibállapotú Kalman-szűrés](https://arxiv.org/abs/1711.02508) · [InertialSense, álló szögsebességmérés](https://docs.inertialsense.com/user-manual/imx/application-config/zero_motion_command/)
+
+A gyári helyi pályaablak a beavatkozás előtti utolsó közös póztól a beavatkozás utáni 160 s-ig tart. A nyers giroszkópos vizsgálat az ellenőrzésre félretett álló blokk függőlegesét szállítja tovább a mozgásban. A giroszkóp számítását a kezdeti konstans és az igazolt állások között interpolált biasszal is elvégeztük. Az interpolált változat a későbbi álló méréseket is használja. Az SN57 visszajátszása a különálló későbbi, 643,2–648,0 s közti megállásig is elér. Az SN56/004 későbbi, 308,6–313,4 s közti megállását a gyári pálya időfedésétől függetlenül ellenőriztük.
+
+| Felvétel | Teljes dőlésigazítás az alapfutáshoz képest, azonnal → öt pásztázás után (°) | Az eltérés változása az IMU-előrejelzésekben / a LiDAR-frissítésekben (°) |
+| --- | ---: | ---: |
+| SN57/002 | 2,31461 → 0,00921 | +0,00092 / −2,30632 |
+| SN56/003 | 0,56813 → 0,01043 | −0,00021 / −0,55748 |
+| SN56/004 | 0,09904 → 0,00050 | +0,00063 / −0,09917 |
+
+Az öt pásztázás 0,98–1,00 s-ot fed le, még az igazolt megállásban. A táblázat minden szűrőlépésnél a két futás által becsült testfüggőleges szögtávolságának változását összegzi. A LiDAR-frissítések mindhárom felvételen eltüntették a korrekció több mint 98%-át, miközben az IMU-előrejelzés hozzájárulása mindhárom esetben 0,001° alatti. Az SN57 félretett álló blokkjában 2,256° volt az alapfutás dőléseltérése, a teljes igazítás után 2,272°. Ez megmutatja, hogy a meglévő helyi térképhez futó illesztés visszahúzza az egyszer korrigált orientációt. A próba a dőlés fennmaradását vizsgálta. Az eredeti dőlés felhalmozódásának teljes okát egyéb mérésekkel kell ellenőrizni.
+
+| Felvétel | Alapfutás | Mért függőleges | Mért giroszkópbias | Teljes dőlésigazítás |
+| --- | ---: | ---: | ---: | ---: |
+| SN57/002 | 1,333 / 0,445 | 1,142 / 0,425 | 0,516 / 0,491 | 1,372 / 0,604 |
+| SN56/003 | 2,009 / 0,328 | 1,939 / 0,356 | 1,831 / 0,391 | 2,235 / 0,441 |
+| SN56/004 | 1,592 / 0,382 | 1,659 / 0,375 | 1,345 / 0,347 | 1,557 / 0,365 |
+
+A pályatáblázat cellái a 160 s-os ablak gyári végponteltérését és a legrosszabb 100 m-es szakasz hibáját adják méterben. Az egyszeri biasfrissítés az SN57-en 0,204 mrad/s-mal módosította a nullpontot. Az ablak végpontja mindhárom felvételen közelebb került a gyárihoz, a legrosszabb 100 m-es szakasz az SN57-en és az SN56/003-on romlott. Az SN57 következő igazolt állásában a dőlés 3,811°-ról 3,876°-ra nőtt. A véges szórású függőlegesmérés az SN57-en 0,00469°, az SN56/003-on 0,00017°, az SN56/004-en 0,00005° azonnali dőlésváltozást adott. A teljes igazítás és a biasfrissítés így egyaránt külön diagnosztikai mód maradt.
+
+Mindhárom változat ugyanazt a beavatkozásig számolt alapállapotot reprodukálta mindhárom felvételen. A pályák, a frissítés előtti és utáni naplók, valamint az `stonex-tilt-correction-retention.png` ábra a `D:/CloudScopeCache/X200GO_StopUpdateStudy_20261125` mappában találhatók.
+
 ## Megismétlés
 
 ```powershell
@@ -294,6 +320,17 @@ $env:OMP_NUM_THREADS = '1'
 $reference = 'D:/SLAM_PRJ_002/REAL_SLAM/optimised_2026-07-07_18-25-30_132.bin'
 python scripts/benchmark_stonex_fast_lio.py "$base/FAST_LIO_PY" "$base/57_002.bin" "$base/57_002.imu" $out --seconds 631 --compare-normal-weights 430 630
 python scripts/score_stonex_normal_weights.py "$out/normal-pairs.csv" "$out/trajectory.csv" "$base/57_002.imu" "$vehicle/stationary_imu.csv" "$vehicle/trajectory.csv" $reference --reference-minus-utc 18
+```
+
+Az álló IMU-próba ugyanazokat az exportokat használja. Az SN56 kontrolljaihoz az adott helyi exportot és az álló IMU-naplót, valamint a `--stationary-after 60` paramétert használjuk, időkorlát nélkül.
+
+```powershell
+$stopStudy = 'D:/CloudScopeCache/X200GO_StopUpdateStudy_20261125'
+foreach ($mode in @('gravity', 'bias', 'gravity-align')) {
+    python scripts/benchmark_stonex_fast_lio.py "$base/FAST_LIO_PY" "$base/57_002.bin" "$base/57_002.imu" "$stopStudy/57_002-$mode-repeat" --seconds 653 --trace-updates --stationary-update $mode --stationary-imu "$vehicle/stationary_imu.csv" --stationary-after 465
+    if ($LASTEXITCODE -ne 0) { throw "Stationary replay failed in mode $mode" }
+}
+python scripts/score_stonex_stationary_update.py "$base/lio_57_002_trace_v2" "$stopStudy/57_002-gravity-repeat" "$stopStudy/57_002-bias-repeat" "$vehicle/stationary_imu.csv" "$base/57_002.imu" $reference --reference-minus-utc 18 --gravity-align "$stopStudy/57_002-gravity-align-repeat"
 ```
 
 A KISS-SLAM 0.0.2 tesztjéhez a Windowsra fordított wheel, `map-closures==2.2.0` és `open3d==0.19.0` kell. A futtató neve `kiss-slam`. A CT-ICP külön fordítandó a `scripts/benchmark_stonex_ct_icp.cpp` forrásból, a `CT_ICP` CMake-célhoz linkelve. A futtató ugyanazt a bináris exportot olvassa. Argumentumai sorrendben a bemenet, a kimeneti CSV, az időtartam (0 a teljes felvételhez), a csoport mérete és a vezetési profil (`default` vagy `robust`). A Windows build javításai, a teszt wheel és a futások itt maradtak meg: `D:/CloudScopeCache/X200GO_ExternalSLAM_20261125`.
