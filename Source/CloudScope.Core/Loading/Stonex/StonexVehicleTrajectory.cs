@@ -2,7 +2,9 @@ using OpenTK.Mathematics;
 
 namespace CloudScope.Loading.Stonex;
 
-/// <summary>Use the calibrated gyro for twist about a fixed platform's measured travel axis.</summary>
+internal readonly record struct StonexVehicleGyroStep(Quaternion Rotation, double Seconds);
+
+/// <summary>Refine roll about the travel axis and optionally weight heading by the measured body rotation rate.</summary>
 internal static class StonexVehicleTrajectory
 {
     private static Vector3? TravelAxis(IReadOnlyList<StonexPose> poses, CancellationToken cancellation)
@@ -33,11 +35,15 @@ internal static class StonexVehicleTrajectory
         Vector3d Multiply(Vector3d v) => new(Vector3d.Dot(rowX, v), Vector3d.Dot(rowY, v), Vector3d.Dot(rowZ, v));
     }
 
-    public static int Refine(StonexPose[] poses, IReadOnlyList<Quaternion?> gyroSteps, CancellationToken cancellation)
+    public static int Refine(StonexPose[] poses, IReadOnlyList<StonexVehicleGyroStep?> gyroSteps,
+        CancellationToken cancellation, Vector3d? bodyUp = null)
     {
         if (gyroSteps.Count != poses.Length) throw new ArgumentException("Expected one gyro entry per scan.");
         if (!gyroSteps.Any(step => step.HasValue) || TravelAxis(poses, cancellation) is not { } axis) return 0;
         Vector3d direction = (Vector3d)axis;
+        // Only adjust heading in the plane orthogonal to roll. Keep the projected
+        // length so a poorly separated heading axis has correspondingly less effect.
+        Vector3d heading = bodyUp is { } up ? up - direction * Vector3d.Dot(up, direction) : Vector3d.Zero;
         StonexPose previous = poses[0];
         Quaterniond q = ToDouble(previous.Orientation);
         Vector3d position = (Vector3d)previous.Position;
@@ -53,10 +59,20 @@ internal static class StonexVehicleTrajectory
             {
                 // Express the innovation at the gyro midpoint. Reversing both measured
                 // rotations negates the residual rotation vector in the same body axes.
-                Quaterniond halfGyro = HalfStep(ToDouble(measured));
+                Quaterniond rotation = ToDouble(measured.Rotation);
+                Quaterniond halfGyro = HalfStep(rotation);
                 Quaterniond back = halfGyro.Inverted();
                 Quaterniond residual = ShortArc((back * step * back).Normalized());
                 Vector3d transverse = residual.Xyz - direction * Vector3d.Dot(residual.Xyz, direction);
+                if (bodyUp.HasValue)
+                {
+                    // At the motion detector's resolved angular rate, gyro and ICP
+                    // each contribute half the heading correction for orthogonal axes.
+                    double angle = 2 * Math.Atan2(rotation.Xyz.Length, Math.Abs(rotation.W));
+                    double reference = StonexSlam.ResolvedAngularRate * measured.Seconds;
+                    double weight = angle * angle / (angle * angle + reference * reference);
+                    transverse -= heading * (weight * Vector3d.Dot(transverse, heading));
+                }
                 double sine = residual.Xyz.Length, length = transverse.Length;
                 Quaterniond correction = length > 1e-12
                     ? Quaterniond.FromAxisAngle(transverse / length, 2 * Math.Atan2(sine, residual.W) * length / sine)

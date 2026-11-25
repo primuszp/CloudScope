@@ -98,9 +98,8 @@ internal sealed class StonexScanSource
         if (!readAcceleration && options.ReconstructionPacketStride is int stride) packetSpacing = stride;
         ArgumentOutOfRangeException.ThrowIfLessThan(packetSpacing, 1);
         var points = new List<StonexSample>();
-        // Preserve the Vehicle detector's calibrated point density when the mapping
-        // experiment also decodes the packets between its observations.
-        List<StonexSample>? motionPoints = options.KeepVehicleMotionSampling && packetSpacing == 5 ? [] : null;
+        // All motion checks use the same packet lattice, even when the map is denser.
+        List<StonexSample>? motionPoints = packetSpacing == 5 ? [] : null;
         double frameStart = from;
         double previousTime = from - 0.001;
         uint previousSequence = 0;

@@ -91,7 +91,7 @@ The nominal XT32M2X channel angles can be replaced with the sensor's own angle-c
 STONEXSLAM "D:\Surveys\SLAM_PRJ_002" "D:\Surveys\SLAM_PRJ_002_gyro" 100 10 Gyro
 ```
 
-The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed`, `TwoPass`, `Vehicle`, `ReverseVehicle` or `Surface`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
+The final argument selects `Lidar` (default), `Gyro`, `Calibrated`, `Timed`, `TwoPass`, `Vehicle`, `VehicleTurn`, `ReverseVehicle` or `Surface`. All gyro modes need the high-precision I2000 `.fmimr` from the same survey. CloudScope verifies frame checksums, reconstructs UTC from week and 24-bit microsecond timestamps, and integrates the three signed gyro channels between scan boundaries. A detected turn vetoes a stationary pose. In `Gyro` mode the measured angle limits scan deskew and ICP rotation. LiDAR still determines the rotation axis and translation. Scans with missing IMU coverage use LiDAR alone. The completion message reports the number of covered scans.
 
 Gyro mode also writes `gyro_deltas.csv`. Each row contains the scan's start and end Unix times and its integrated relative rotation in the IMU's own axes, in quaternion order x, y, z, w. Multiplying consecutive deltas in time order gives the relative orientation for a continuous interval. Empty quaternion fields mark an uncovered interval.
 
@@ -285,6 +285,8 @@ Transforming the body-frame displacements with the vendor attitude at each prece
 ```text
 STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\X200GO_vehicle_example" 0 0 Vehicle
 ```
+
+Select `VehicleTurn` in the same command for turn-weighted heading. It runs the same scan matching as `Vehicle` and takes the duration-weighted mean stationary acceleration as the scanner's nominal up direction. The part of up perpendicular to the travel axis defines the heading correction. For measured bias-corrected angular speed ω in rad/s, the gyro weight is ω² / (ω² + 0.06²). The scale is the existing rotation threshold in the stationary detector. Slow motion retains the LiDAR heading correction. The full three-axis rotation rate determines this weight. The algorithm estimates the trajectory and the map from the raw recording without reading the manufacturer trajectory.
 
 Use this experimental mode for a scanner fixed to a platform with a repeatable direction of travel in the scanner frame. It starts with TwoPass and measures that axis from the local scan displacements. Forward and reverse travel contribute to the same axis. The solver requires at least 25 steps of 0.18 m or more and at least 95% of the mean squared direction along one axis. For the full SN_00057 recording the measured fraction was 99.44%.
 

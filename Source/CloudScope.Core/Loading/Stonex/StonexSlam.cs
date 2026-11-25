@@ -19,17 +19,17 @@ public sealed record StonexSlamOptions
     public bool UseTimedDeskew { get; init; }
     public bool UseTwoPass { get; init; }
     public bool UseVehicle { get; init; }
+    public bool UseVehicleTurn { get; init; }
     // Replay the selected Vehicle interval from the last scan to the first.
     public bool ReverseVehicleReplay { get; init; }
     public bool UseSurfaceFusion { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
-    public bool UsesVehicleEstimator => UseVehicle || ReverseVehicleReplay;
+    public bool UsesVehicleEstimator => UseVehicle || UseVehicleTurn || ReverseVehicleReplay;
     public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion;
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
     internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
     internal StonexBiasObservations PriorBias { get; init; }
     internal int? ReconstructionPacketStride { get; init; }
-    internal bool KeepVehicleMotionSampling { get; init; }
 }
 
 public readonly record struct StonexSlamResult(int Points, int Scans, int StationaryScans, int Loops, float? WorstRms)
@@ -50,6 +50,7 @@ public static class StonexSlam
 {
     internal const float VoxelSize = 0.18f;
     internal const float GyroRefinementRadiansPerSecond = .00873f;
+    internal const double ResolvedAngularRate = .06;
     private const int LocalScans = 8;
     private const int LoopPeriodScans = 5;
     private const int ScansPerMotionCheck = 8;
@@ -133,7 +134,7 @@ public static class StonexSlam
         float initialUpUncertainty = 0;
         int gravitySegment = -1;
         int gravityConstrained = 0, surfaceRefined = 0, surfaceWithoutPlanes = 0;
-        List<Quaternion?>? vehicleGyroSteps = options.UsesVehicleEstimator && gravity is { Blocks.Count: > 0 } ? [] : null;
+        List<StonexVehicleGyroStep?>? vehicleGyroSteps = options.UsesVehicleEstimator && gravity is { Blocks.Count: > 0 } ? [] : null;
         var localMap = source.Mount == null ? null : new LocalMap();
         if (reverseScans != null)
         {
@@ -158,7 +159,15 @@ public static class StonexSlam
         if (options.DiagnosticOrientations is { } controls && (controls.Count != scans.Count || constraints.Count != 0))
             throw new InvalidDataException("Attitude diagnostic requires one orientation per scan and no pose-graph loop adjustments.");
         StonexPose[] trajectory = scans.Select(scan => scan.Pose).ToArray();
-        int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(trajectory, vehicleGyroSteps, cancellation);
+        Vector3d? bodyUp = null;
+        if (options.UseVehicleTurn && gravity is { Blocks.Count: > 0 })
+        {
+            Vector3d force = Vector3d.Zero;
+            foreach (var block in gravity.Blocks)
+                force += (Vector3d)block.Acceleration * (block.End - block.Start);
+            if (force.Length > 1e-8) bodyUp = force.Normalized();
+        }
+        int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(trajectory, vehicleGyroSteps, cancellation, bodyUp);
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
         if (reverse)
         {
@@ -309,7 +318,8 @@ public static class StonexSlam
             }
 
             scans.Add(new(scan.Start, scan.End, pose, points, travelled, scan.GyroDelta));
-            vehicleGyroSteps?.Add(synchronizedBodyStep);
+            vehicleGyroSteps?.Add(synchronizedBodyStep is { } measuredStep
+                ? new StonexVehicleGyroStep(measuredStep, scan.End - scan.Start) : null);
             localMap?.Add(pose, points);
         }
 
@@ -354,7 +364,7 @@ public static class StonexSlam
         void ProcessWindow()
         {
             // Detect rotation faster than the stationary I2000 noise floor (radians per second).
-            bool rotated = window.Any(scan => scan.GyroAngle > .06 * (scan.End - scan.Start)) ||
+            bool rotated = window.Any(scan => scan.GyroAngle > ResolvedAngularRate * (scan.End - scan.Start)) ||
                 (source.Mount != null && HasResolvedRotation(window));
             Vector3[] geometry = rotated ? [] : StationaryGeometry(window);
             if (previousGeometry == null)

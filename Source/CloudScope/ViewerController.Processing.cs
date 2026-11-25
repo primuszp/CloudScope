@@ -97,7 +97,7 @@ public sealed partial class ViewerController
                 (options.ReadGyro ? $"Gyro coverage {result.GyroCoveredScans:N0}/{result.Scans:N0} scans. " : "") +
                 DescribeBias(result) +
                 (options.UseSurfaceFusion ? $"Surface refined {result.SurfaceRefinedScans:N0} scans, {result.SurfaceScansWithoutPlanes:N0} without planar support. " : "") +
-                (options.UsesVehicleEstimator ? $"Vehicle axial gyro refinement on {result.VehicleRefinedScans} scans. " : "") +
+                (options.UsesVehicleEstimator ? $"{(options.UseVehicleTurn ? "VehicleTurn" : "Vehicle")} gyro refinement on {result.VehicleRefinedScans} scans. " : "") +
                 (options.UsesSurveyCalibration ? $"{result.GravityBlocks} stationary gravity blocks, {result.GravityConstrainedScans} gravity-constrained scans. " : "") +
                 (result.WorstRms is { } rms ? $"Worst registration RMS {rms:0.000} m. " : "") +
                 $"OPENPLY opens {Path.Combine(output, "map.ply")}."),

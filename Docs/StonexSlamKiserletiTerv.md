@@ -46,6 +46,7 @@ A külső rotor helyzetét a nyers jeladóból interpolálva az SN57 összes 159
 
 ## A sűrűbb mintavétel hatása a számított pályára
 
+Az alábbi, sűrű megállásdetektorral kapott eredmények a `d27e0d8` revízióhoz tartoznak. Azóta a sűrű módokban is az eredeti, minden tizedik csomagból vett pontokkal döntünk a megállásról. A jelenlegi `DenseVehicle` és a korábbi javított `DenseVehicleFixedMotion` ugyanazt a feldolgozást választja.
 A `DenseVehicle` és `DenseReverseVehicle` kísérletben csak a rekonstrukciós bemenet változik minden tizedikről minden ötödik LiDAR-csomagra. Az első, kalibrációs menet mindkét esetben minden tizedik csomagot használ. A két irány saját térképet épít, és minden illesztés eredményét felhasználja a következő pásztázáshoz.
 
 | Felvétel, irány | Eredeti RMS / maximum / végpont (m) | Sűrű RMS / maximum / végpont (m) |
@@ -88,8 +89,30 @@ A detektor mintavételének visszaállítása megszüntette a két téves megál
 
 **Döntés.** A hosszú út végpontjára továbbra is az eredeti `Vehicle` adja a legjobb eredményt a három vizsgált változat közül. A sűrű, javított változatban a helyi lépések végponti hozzájárulása az eredetihez képest (+0,152, −0,347, −0,296) m-rel, az orientációs hozzájárulás (−5,686, +0,004, +3,445) m-rel változott a gyári XYZ tengelyeken. A 194 m-es meghibásodás okát a beavatkozás igazolta. A megmaradó végponteltérés következő kísérlete az előjeles dőléskorrekció és a térképek szöglefedettségének vizsgálata azonos mozgásdöntések mellett. A sűrítés önmagában nem teljesíti a hosszú pályára kijelölt végpont- és maximumfeltételt.
 
-## Szakirodalom és felhasználása
+### Megállásfelismerés és irányszög forgás közben
 
+A sűrű rekonstrukció megállásdetektora most mindig ugyanazokat a csomagokat kapja, mint az eredeti detektor. A jelenlegi `DenseVehicle` móddal a nyers SN57/002 első 430 másodpercét is újrafuttattuk. A két korábban tévesen állónak minősített időablakban 3,982 és 4,507 m a becsült úthossz. A gyári végpontok távolsága ugyanitt 4,005 és 4,539 m.
+
+Az opcionális `VehicleTurn` mód az eredeti `Vehicle` pontsűrűségét használja. Megtartja az előjeles elmozdulást, a gördülés giroszkópos korrekcióját és a LiDAR sebességbecslését. A megállások gyorsulásméréseiből becsüli a járműre szerelt szenzor névleges függőlegesét. E tengelynek a haladási tengelyre merőleges része körül erősebb mért forgáskor nagyobb súlyt ad a giroszkópnak. A 0,06 rad/s súlyozási skála a mozgásfelismerő meglévő értéke. A gyári pózokat csak a kész pályák összehasonlításához olvastuk be.
+
+A pályánként azonos időpontú, mentett lépésekkel előzetesen ellenőriztük az egyszerűbb beavatkozásokat is. Az SN57/002-n a giroszkóp tengelyirányú biasának időbeli lineáris korrekciója 7,022 m-re csökkentette a végponteltérést, de 16,237 m-re növelte a maximumot. A teljes giroszkópos irányszögre áttérés 19,289 m-es végponteltérést adott. Ezért ezek a próbák nem kerültek a választható feldolgozások közé.
+
+| Teljes nyers felvétel | Vehicle RMS / maximum / végpont (m) | VehicleTurn RMS / maximum / végpont (m) |
+| --- | ---: | ---: |
+| SN57/002 | 7,721 / 11,948 / 8,362 | 5,269 / 10,314 / 5,070 |
+| SN56/002 | 4,689 / 9,766 / 9,731 | 4,600 / 9,624 / 9,579 |
+| SN56/003 | 1,405 / 2,755 / 2,704 | 1,881 / 3,870 / 3,812 |
+| SN56/004 | 1,340 / 2,502 / 1,738 | 1,143 / 2,356 / 1,451 |
+
+A teljes SN57/002 futás 11 439 pózt és 21 752 030 térképpontot adott. Az első közös póz szerinti illesztés után 11 011 időponton hasonlítottuk össze a pályákat. A végponteltérés gyári XYZ komponense (+0,544, −2,225, +4,524) m. A legnagyobb javulás az Y komponensben jelentkezett (korábban −6,674 m). A javulás szakaszfüggő. A legrosszabb 100 m-es szakasz eltérése 0,717-ről 0,759 m-re, a legrosszabb 500 m-esé 5,889-ről 6,469 m-re nőtt. Az álló SN56/001 kontrollon az elmozdulás 0,000 m, a gyári végponttól mért eltérés 0,043 m.
+
+Az önállóan újraépített 500–800 s-os térképrészleten, mindkét felhőből 300 000 pontot mintázva, a kétirányú medián legközelebbi ponttávolság 0,758 / 0,580 m-ről 0,751 / 0,572 m-re csökkent. A medián síktávolság 0,220 / 0,083 m-ről 0,231 / 0,086 m-re nőtt (1089 és 207 értékelhető minta irányonként 25 000-ből). Ezek és az SN56/003 eredménye indokolják a mód külön választhatóságát.
+
+```text
+STONEXSLAM "D:\SLAM_PRJ_002" "D:\CloudScopeCache\vehicle_turn_example" 0 0 VehicleTurn
+```
+
+## Szakirodalom és felhasználása
 - Az OpenVINS külön sebességellenőrzést javasol a megállás elfogadása előtt, mert egyenletes sebességnél a gyorsulás és a szögsebesség is kicsi lehet. Ugyanezt a döntést az X200GO-n a közelmúlt LiDAR-odometriájával és az álló, illetve mozgó illesztés összevetésével lehet ellenőrizni. [OpenVINS – Zero Velocity Update](https://docs.openvins.com/update-zerovelocity.html)
 - Tuna és munkatársai az egyes forgatási és eltolási irányokat megtámasztó geometriát mérik. A saját adaton ezt a korábbi és későbbi térképpel kapott korrekciók előjelével, az IMU-val és a megállási kontrollal lehet ellenőrizni. [X-ICP](https://arxiv.org/abs/2211.16335)
 - Bonnabel és munkatársai megmutatják, hogy pont–pont ICP-nél a rögzített pontpárokból számolt kovariancia félrevezető lehet az újrapárosítás miatt. Ez indokolja a tényleges újraillesztéseket az érzékenységi próbában. [On the Covariance of ICP-based Scan-matching Techniques](https://arxiv.org/abs/1410.7632)
