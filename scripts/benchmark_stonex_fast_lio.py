@@ -8,6 +8,7 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from benchmark_stonex_odometry import POSE_HEADER, scans
 
@@ -97,13 +98,17 @@ def replay(args):
         fastlio.ImuProcess.imu_init = init_from_prior
     args.output.mkdir()
     # LiDAR points and IMU axes are already rotated into the same calibrated frame.
+    lever_arm = np.asarray(args.lever_arm)
     fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
-                point_filter_num=1, extrinsic_T=np.zeros(3), extrinsic_R=np.eye(3), extrinsic_est_en=False,
+                point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
                 num_max_init=args.imu_init_samples)
     trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
     if len(trajectory) < 2 or trajectory.shape[1] != 8 or not np.isfinite(trajectory).all():
         raise ValueError("FAST_LIO_PY did not produce a usable trajectory")
     trajectory[:, 0] += capture.clock
+    if lever_arm.any():
+        # Score the LiDAR origin in every run, including nonzero translations.
+        trajectory[:, 1:4] += Rotation.from_quat(trajectory[:, 4:]).apply(lever_arm)
     np.savetxt(args.output / "trajectory.csv", trajectory, delimiter=",", header=POSE_HEADER,
                comments="", fmt="%.12f")
 
@@ -118,6 +123,8 @@ if __name__ == "__main__":
                         help="minimum raw IMU samples to accumulate on a stationary start")
     parser.add_argument("--imu-prior-seconds", type=float, default=0,
                         help="use this verified stationary prefix for offline IMU initialization")
+    parser.add_argument("--lever-arm", nargs=3, type=float, default=(0, 0, 0), metavar=("X", "Y", "Z"),
+                        help="LiDAR origin in the aligned IMU axes, in meters")
     args = parser.parse_args()
     if args.group < 1 or args.group > 20 or not np.isfinite(args.seconds) or args.seconds < 0:
         parser.error("expected 1–20 source scans per frame and a nonnegative duration")
@@ -125,4 +132,6 @@ if __name__ == "__main__":
         parser.error("expected a positive IMU initialization sample count")
     if not np.isfinite(args.imu_prior_seconds) or args.imu_prior_seconds < 0:
         parser.error("expected a nonnegative stationary IMU prior duration")
+    if not np.isfinite(args.lever_arm).all():
+        parser.error("expected a finite lever arm")
     replay(args)

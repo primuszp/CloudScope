@@ -69,9 +69,42 @@ Az IMU-inicializálás két próbája az SN57/002 első 430 másodpercén és a 
 | SN56/002 | 1,222 / 2,324 | 1,210 / 2,577 | 0,582° / 0,774° |
 | SN56/004 | 2,167 / 3,477 | 1,967 / 3,423 | 1,577° / 1,426° |
 
-Az inicializálás változtatása egyik próbában sem adott egyenletes javulást. A következő kísérlet az eredeti C++ FAST-LIO2 futás ugyanazokon a LiDAR- és IMU-exportokon. A két futásban azonos tengelyeket, pontidőket és extrinzikus paramétereket kell használni, hogy a megvalósítás hatása mérhető legyen. Külön próbában ellenőrizzük a kalibrációs fájl `pcl2imuT` mezőjének irányát és referenciapontját, majd mérjük a nullának vett karhossz hatását. [FAST-LIO bemeneti és extrinzikus követelmények](https://github.com/hku-mars/FAST_LIO) · [LiDAR–IMU kalibráció megfigyelhetősége](https://arxiv.org/abs/2205.03276)
+Az inicializálás változtatása egyik próbában sem adott egyenletes javulást. A teljes pályás mérce az SN57-en 5,269 m RMS, 10,314 m maximum és 5,070 m végpont. A 100/500 m-es szakaszhibák, az álló függőleges ismételhetősége és a rövidebb futások eredményei jelzik, hogy egy javulás több útvonalon is megmarad-e.
 
-A teljes pályás mérce az SN57-en 5,269 m RMS, 10,314 m maximum és 5,070 m végpont. A 100/500 m-es szakaszhibák, az álló függőleges ismételhetősége és a rövidebb futások eredményei jelzik, hogy egy javulás több útvonalon is megmarad-e.
+## Windowsos C++ FAST-LIO2 visszajátszás
+
+A különálló tesztfuttató a FAST-LIO `7cc4175` állapotából veszi át az IMU-predikciót, a pontfelhő mozgáskompenzációját, az IKFoM szűrőt, a pont–sík mérést és az ikd-Tree térképkezelését. A ROS adatátvitel helyén közvetlenül a bináris exportokat használja. A C++ és a Python futás ugyanazokat a pont- és IMU-időket, tengelyeket és fő paramétereket kapja, köztük a 0,5 m-es voxeleket, a 60 m-es térképkezelési paramétert és a három iteráció beállítását. A C++ saját 200 m oldalú térképdoboza, PCL szűrője és IMU-szinkronja megmaradt. A Windowsos háttérszálas ikd-Tree újraépítés több futásban hosszú várakozást okozott, ezért a tesztbuild az upstream szinkron újraépítési útját használja minden faméretnél. A pont–sík munkapuffereket indexelés előtt a szükséges méretre állítja. [FAST-LIO2 tanulmány](https://arxiv.org/abs/2107.06829) · [Vizsgált upstream forrás](https://github.com/hku-mars/FAST_LIO/tree/7cc4175de6f8ba2edf34bab02a42195b141027e9)
+
+A három módszert a FAST_LIO_PY azon pózidőpontjain értékeltük, amelyeket minden pálya és a gyári referencia is lefed. Az igazítás minden esetben az első közös pózhoz történt.
+
+| Felvétel | Közös pózok | C++ FAST-LIO2 RMS / végpont (m) | FAST_LIO_PY RMS / végpont (m) | VehicleTurn RMS / végpont (m) |
+| --- | ---: | ---: | ---: | ---: |
+| SN56/001 álló | 583 | 0,024 / 0,029 | 0,173 / 0,167 | 0,026 / 0,043 |
+| SN56/002 | 2132 | 2,434 / 4,098 | 1,222 / 2,324 | 4,602 / 9,589 |
+| SN56/004 | 1514 | 1,838 / 3,202 | 2,167 / 3,477 | 1,143 / 1,451 |
+| SN57/002 első 430 s | 1731 | 2,067 / 4,562 | 2,241 / 5,901 | 1,284 / 3,027 |
+| SN57/002 teljes | 11 011 | 42,503 / 86,018 | 65,261 / 126,459 | 5,270 / 5,074 |
+
+Az SN57-részletből 346 s, azaz 713 m értékelhető a gyári pálya időbeli lefedése alapján. A végső dőléseltérés a C++-nál 1,378°, a Pythonnál 2,588°, a `VehicleTurn` esetén 0,908°. Négy álló ablakban a gyári pálya látszólagos függőlegesének változása 0,554°, a C++ pályáé 0,612°, a Pythoné 0,955° az első és az utolsó álló megfigyelés között.
+
+A teljes C++ futás 11 439 LiDAR-keretet dolgozott fel, 11 436 pózt adott, és minden pozíciófrissítéshez talált illesztéseket. A közös szakasz 4609 m. A maximális pozícióeltérés 90,277 m, a legrosszabb 100 és 500 m-es szakaszhibák 0,736 és 5,142 m. Ugyanezek a szakaszhibák a `VehicleTurn` futásán 0,745 és 6,408 m. A külön futtatott 430 s-os C++ pálya bájtról bájtra egyezik a teljes futás azonos részével.
+
+A C++ pálya a végén 5,187° dőléseltérést mutat. A gyári Z irányban mért −84,702 m végponti eltérésből −83,078 m az orientáció és −1,624 m a helyi elmozdulások hozzájárulása. Ha diagnosztikai célból a saját becsült lépéseket a gyári orientációkkal vetítjük vissza, a 3D végponteltérés 8,197 m. Mindkét FAST-LIO futásban az orientáció eltérése kilométeres távon erősen összeadódik. A teljes gyári pályához a `VehicleTurn` áll közelebb.
+
+A C++ naplók, pályák és a közös időpontokon számolt CSV-eredmények a `D:/CloudScopeCache/X200GO_ExternalSLAM_20261125` könyvtárban vannak. A teljes eredmények fájlnevei `cpp_sync_57_002_full.csv`, `57_002-full-sync-cpp-metrics.csv` és `57_002-full-orientation-metrics.txt`.
+
+### A LiDAR–IMU karhossz hatása
+
+A két felvétel kalibrációs fájljában ugyanaz a `pcl2imuT` szerepel, `[0.05813, -0.00216, 0.10276]` m. A tengelyek már az exportkor a szenzorház koordinátarendszerébe kerültek. A gyári eltolás pontos tengely- és origókonvenciója nincs igazolva, ezért mindkét megvalósításban kipróbáltuk a fájlban szereplő vektort és az ellentettjét. Minden esetben a LiDAR origóját hasonlítottuk össze közös időpontokon. [A FAST-LIO extrinzikus konvenciója](https://github.com/hku-mars/FAST_LIO/tree/7cc4175de6f8ba2edf34bab02a42195b141027e9#2-prerequisites) · [LiDAR–IMU kalibráció megfigyelhetősége](https://arxiv.org/abs/2205.03276)
+
+| Megvalósítás | Felvétel | Nulla karhossz RMS / végpont (m) | YAML szerinti előjel RMS / végpont (m) | Ellentett RMS / végpont (m) |
+| --- | --- | ---: | ---: | ---: |
+| Python | SN57/002 első 430 s | 2,241 / 5,901 | 2,081 / 5,643 | 2,347 / 6,393 |
+| Python | SN56/002 | 1,222 / 2,324 | 1,703 / 2,519 | 1,748 / 2,944 |
+| C++ | SN57/002 első 430 s | 2,067 / 4,562 | 2,390 / 5,444 | 1,995 / 4,733 |
+| C++ | SN56/002 | 2,434 / 4,098 | 2,965 / 5,577 | 1,728 / 2,715 |
+
+A névleges, 11,8 cm-es karhossz egyik előjellel sem javította következetesen a végpontot. A YAML-ban szereplő vektor SN57-részleten a Pythonnál 0,26 m javulást, a C++-nál 0,88 m romlást adott. A teljes C++ referenciapróbához ezért nulla eltolást használtunk.
 
 ## Megismétlés
 
@@ -101,4 +134,23 @@ git -C FAST_LIO_PY checkout 5041be98d15344621548e2267b45f4cd5d0cd3fc
 python -m pip install numpy==1.26.4 scipy==1.13.1 PyYAML==6.0.4
 $env:PYTHONUTF8 = '1'
 python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu D:/CloudScopeCache/fast-lio
+```
+
+A C++ teszthez Visual Studio Build Tools, CMake, Python, valamint külön conda-forge környezetben PCL 1.15.1 és `pthreads-win32` kell. Az utolsó futtatási argumentum az export elejétől számított időtartam másodpercben, a `0` a teljes felvételt kéri. Megadható utána három további szám a LiDAR origójának IMU-tengelyek szerinti eltolásához.
+
+```powershell
+$cache = 'D:/CloudScopeCache/X200GO_ExternalSLAM_20261125'
+$upstream = "$cache/FAST_LIO_CPP"
+$prefix = "$cache/micromamba/pcl-env"
+micromamba create -p $prefix -c conda-forge --override-channels -y 'pcl=1.15.1' pthreads-win32
+git clone https://github.com/hku-mars/FAST_LIO $upstream
+git -C $upstream checkout 7cc4175de6f8ba2edf34bab02a42195b141027e9
+git -C $upstream submodule update --init --recursive
+$env:PATH = "$prefix/Library/bin;$env:PATH"
+$build = "$cache/fast-lio-cpp-build"
+cmake -S scripts/stonex_fast_lio_cpp -B $build -A x64 "-DFAST_LIO_SOURCE=$upstream" "-DCMAKE_PREFIX_PATH=$prefix/Library"
+cmake --build $build --config Release
+& "$build/Release/stonex_fast_lio.exe" D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/cpp-replay-430.csv" 430
+python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/py-replay-430" --seconds 430
+python scripts/compare_stonex_benchmark.py $reference $baseline "$cache/py-replay-430/trajectory.csv" "$cache/cpp-replay-430.csv" --reference-minus-utc 18 --common-epochs
 ```
