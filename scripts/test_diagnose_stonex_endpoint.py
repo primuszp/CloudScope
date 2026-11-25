@@ -3,11 +3,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation, Slerp
 
+from benchmark_stonex_fast_lio import BIAS_SERIES_HEADER, pin_prediction_gyro_bias, read_prediction_bias_series
 from diagnose_stonex_endpoint import attitude_controls, diagnose, endpoint_terms, held_position_intervals
 from diagnose_stonex_gyro import integrate, rotation_prefix, split_vertical
 from diagnose_stonex_motion_tilt import classify, tilt_degrees
@@ -17,6 +19,26 @@ from check_stonex_submaps import differences
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_prediction_bias_series_uses_scan_midpoint_and_explicit_fallback(self):
+        class Processor:
+            def process(self, measurement, state):
+                return state.bg.copy()
+
+        bias = np.array([.001, .002, .003])
+        rows = np.array([[1005, .004, .005, .006], [1007, .006, .007, .008]])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bias.csv"
+            np.savetxt(path, rows, delimiter=",", header=BIAS_SERIES_HEADER, comments="")
+            series = read_prediction_bias_series(path)
+            pin_prediction_gyro_bias(SimpleNamespace(ImuProcess=Processor), bias, series, 1000)
+            processor = Processor()
+            state = SimpleNamespace(bg=np.zeros(3))
+            assert_allclose(processor.process({"lidar_beg": 5, "lidar_end": 7}, state), [.005, .006, .007])
+            assert_allclose(processor.process({"lidar_beg": 7, "lidar_end": 8}, state), bias)
+            np.savetxt(path, rows[::-1], delimiter=",", header=BIAS_SERIES_HEADER, comments="")
+            with self.assertRaisesRegex(ValueError, "strictly ordered"):
+                read_prediction_bias_series(path)
+
     def test_gyro_integration_keeps_body_rotation_order(self):
         steps = Rotation.from_euler("xyz", [[30, 0, 0], [0, 40, 0], [0, 0, 50], [8, 9, 7]], degrees=True)
         actual = Rotation.from_quat(rotation_prefix(steps.as_quat()))

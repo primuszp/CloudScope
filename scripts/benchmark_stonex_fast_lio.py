@@ -16,6 +16,7 @@ from benchmark_stonex_odometry import POSE_HEADER, scans
 
 LIDAR_TOPIC, IMU_TOPIC = "/points", "/imu"
 POINT = np.dtype([("ns", "<u4"), ("xyz", "<f4", 3), ("metadata", "u1", 3)])
+BIAS_SERIES_HEADER = "unix_time_utc,bg_x_rad_s,bg_y_rad_s,bg_z_rad_s"
 
 
 def header(time):
@@ -125,13 +126,30 @@ def trace_lidar_updates(fastlio, utc_offset, stream):
     fastlio.update_iterated = record_update
 
 
-def pin_prediction_gyro_bias(fastlio, bias):
+def read_prediction_bias_series(path):
+    with path.open(encoding="utf-8-sig") as stream:
+        if stream.readline().strip() != BIAS_SERIES_HEADER:
+            raise ValueError("Expected UTC timestamps and three gyro biases in rad/s")
+        samples = np.loadtxt(stream, delimiter=",", ndmin=2)
+    if (len(samples) < 2 or samples.shape[1] != 4 or not np.isfinite(samples).all()
+            or np.any(np.diff(samples[:, 0]) <= 0)):
+        raise ValueError("Expected at least two finite, strictly ordered gyro-bias rows")
+    return samples
+
+
+def pin_prediction_gyro_bias(fastlio, bias, series=None, utc_offset=0):
     process = fastlio.ImuProcess.process
 
     def predict_with_bias(processor, measurement, state):
         # Keep the filter's update and covariance intact. Override only the
         # nominal bias used to propagate and deskew the next scan.
-        state.bg = bias.copy()
+        value = bias
+        if series is not None:
+            midpoint = utc_offset + .5 * (measurement["lidar_beg"] + measurement["lidar_end"])
+            if series[0, 0] <= midpoint <= series[-1, 0]:
+                value = np.array([np.interp(midpoint, series[:, 0], axis) for axis in series[:, 1:].T])
+        if value is not None:
+            state.bg = value.copy()
         return process(processor, measurement, state)
 
     fastlio.ImuProcess.process = predict_with_bias
@@ -157,11 +175,13 @@ def replay(args):
             return original_init(processor, seeded, state)
 
         fastlio.ImuProcess.imu_init = init_from_prior
-    args.output.mkdir()
     # LiDAR points and IMU axes are already rotated into the same calibrated frame.
     lever_arm = np.asarray(args.lever_arm, dtype=np.float64)
-    if args.prediction_gyro_bias is not None:
-        pin_prediction_gyro_bias(fastlio, np.asarray(args.prediction_gyro_bias))
+    bias = None if args.prediction_gyro_bias is None else np.asarray(args.prediction_gyro_bias)
+    series = None if args.prediction_gyro_bias_series is None else read_prediction_bias_series(args.prediction_gyro_bias_series)
+    if bias is not None or series is not None:
+        pin_prediction_gyro_bias(fastlio, bias, series, capture.clock)
+    args.output.mkdir()
     def run():
         fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
                     point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
@@ -199,6 +219,8 @@ if __name__ == "__main__":
     parser.add_argument("--trace-updates", action="store_true", help="write IMU prediction and LiDAR update states")
     parser.add_argument("--prediction-gyro-bias", nargs=3, type=float, metavar=("X", "Y", "Z"),
                         help="use this fixed bias in rad/s for scan propagation and deskew")
+    parser.add_argument("--prediction-gyro-bias-series", type=Path,
+                        help="interpolate an offline UTC bias CSV at scan midpoints; use fixed or estimated bias outside its range")
     args = parser.parse_args()
     if args.group < 1 or args.group > 20 or not np.isfinite(args.seconds) or args.seconds < 0:
         parser.error("expected 1–20 source scans per frame and a nonnegative duration")
@@ -210,4 +232,7 @@ if __name__ == "__main__":
         parser.error("expected a finite lever arm")
     if args.prediction_gyro_bias is not None and not np.isfinite(args.prediction_gyro_bias).all():
         parser.error("expected a finite gyro bias")
-    replay(args)
+    try:
+        replay(args)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")

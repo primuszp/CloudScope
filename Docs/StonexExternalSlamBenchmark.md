@@ -216,6 +216,34 @@ Az SN57/002 két `h265` kamerafolyamának eleje FFmpeg-gel dekódolható, 3000 �
 
 Az SN57 fedélzeti naplója nulla hurokzárást és sikertelen RTK-optimalizálást jelez, a hiányzó `oriented.txt` fájlt is megnevezve. A `H:/_STONEX/SN_00057/Ultrak_1` ugyanahhoz a nyers felvételhez tartozik, és 20 Hz-es `RTK_odometry.txt` állományt ad. Az ott elérhető GOpost-napló 64,34%-nál ér véget, és az átnézett SN57-mappákban nincs `IMUPOS.bin`. A naplóban látható `--time-offset 1` az adatkezdéshez képest egy másodperccel későbbi feldolgozási indulásnak felel meg. A nagyfrekvenciás gyári állapot és a biasra utaló oszlopok számszerű ellenőrzése ezért jelenleg az SN56/002-re épül.
 
+### Az IMUPOS biasra utaló mezőinek időbeli ellenőrzése
+
+Az `IMUPOS.bin` időpontjait és pózait ismét összevetettük a 106 603 soros `HF_odometry.txt` exporttal. A nyers giroszkópot ezután 500 Hz-es időrácson integráltuk. Azonos, átfedésmentes mozgó időablakokon a relatív forgatást a HF pályához hasonlítottuk. A mozgás kiválasztása minden korrekciónál azonos, legalább 0,025 rad/s nyers átlagos szögsebességgel. A 60 s-os eltolás körbefordul az idősor végén.
+
+| Giroszkóp-korrekció | Forgássebesség-eltérés RMS 0,1 s-os ablakokon (mrad/s) | 1 s (mrad/s) | 5 s (mrad/s) | Dőléseltérés RMS tíz megálláspár között (°) |
+| --- | ---: | ---: | ---: | ---: |
+| Korrekció nélkül | 2,582 | 1,318 | 0,987 | 2,448 |
+| Első állásban mért konstans bias | 2,401 | 0,916 | 0,275 | 0,193 |
+| Az IMUPOS-mezők konstans mediánja | 2,401 | 0,916 | 0,275 | 0,191 |
+| Az IMUPOS-mezők időben változó értéke | 2,308 | 0,730 | 0,227 | 0,144 |
+| Az IMUPOS-idősor 60 s-mal eltolva | 2,473 | 0,994 | 0,316 | 0,247 |
+| Az IMUPOS-idősor ellentétes előjellel | 3,184 | 2,213 | 1,918 | 4,794 |
+
+A helyes előjelű és időzítésű idősor a négy negyed mindegyikében javította a 100 ms-os egyezést a konstans IMUPOS-mediánhoz képest. A megálláspárok értékelése a nyers gyorsulásmérőből megfigyelt függőleges változását használja. Az előjel, az időbeli kontroll és a gyorsulásmérős ellenőrzés együtt alátámasztja a giroszkóp-bias értelmezést ezen a felvételen. A gyártói mezőleírás továbbra is hiányzik.
+
+Az SN56/002 FAST_LIO_PY futásában az idősorból képkockánként a pásztázás középső időpontjára interpoláltuk a biast. A lefedett 2132 pásztázáson ezt kapta az IMU-előrejelzés, a kívül eső 31 pásztázáson mindkét próba ugyanazt a konstans mediánt használta. A naplózott előrejelzésben az alkalmazott bias legnagyobb eltérése az ellenőrző interpolációtól 3,3 × 10⁻⁸ rad/s. A LiDAR-frissítés és a szűrő kovarianciaszámítása azonos eljárást használt. Az eredetileg mért kezdeti állás és az online szűrő változata kontrollként szerepel. A hat pálya közös időalapját a két gyári kimenet együttes lefedettsége 2129 időpontra szűkítette.
+
+| FAST_LIO_PY beállítás | Eredeti gyári RMS / végpont (m) | Ultra gyári RMS / végpont (m) |
+| --- | ---: | ---: |
+| Online biasbecslés | 1,220 / 2,319 | 1,523 / 2,584 |
+| Első állásban mért konstans bias | 1,999 / 3,246 | 1,233 / 2,357 |
+| IMUPOS konstans medián | 1,976 / 3,435 | 1,264 / 2,130 |
+| IMUPOS változó bias | 1,680 / 3,034 | 0,925 / 1,672 |
+
+Az időfüggő korrekció mindkét gyári pályához közelebb hozta a végpontot a konstans IMUPOS-mediánhoz képest. A végponti különbség felbontásában a gyári függőleges körüli irányszög Y irányú hozzájárulása az eredeti referencián +2,631-ről +1,810 m-re, az Ultrán +2,441-ről +1,622 m-re csökkent. A Z irányú dőlési hozzájárulás csak 0,047 m-rel, illetve 0,060 m-rel változott. A teljes LiDAR–IMU pálya álló gyorsulásmérőhöz viszonyított dőlési RMS-e mindkét próbán 0,366° volt. A nyers giroszkóp javulása tehát ebben a futásban főként az irányszögön keresztül érvényesült a végpontban.
+
+Az idősor ugyanennek a felvételnek a gyári utófeldolgozásából származik, ezért ez diagnosztikai visszajátszás. A mérések és a végpont felbontásai a `D:/CloudScopeCache/X200GO_SN56_IMUPOS_Study_20261125` mappában szerepelnek.
+
 ## Megismétlés
 
 ```powershell
@@ -283,4 +311,13 @@ $env:OMP_NUM_THREADS = '1'
 python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/py-trace-850" --seconds 850 --trace-updates
 python scripts/diagnose_stonex_gyro.py $reference "$cache/cpp_sync_57_002_full.csv" "$cache/py-trace-850/trajectory.csv" $baseline $stationary D:/CloudScopeCache/samples.imu --reference-minus-utc 18 --rate 500 --updates "$cache/py-trace-850/updates.csv"
 python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/py-fixed-bias-430" --seconds 430 --trace-updates --prediction-gyro-bias 0.000365976480 -0.000925453670 -0.000005714240
+```
+
+```powershell
+$sn56 = 'D:/CloudScopeCache/X200GO_SN56_LocalValidation_20261125/56_002'
+$study = 'D:/CloudScopeCache/X200GO_SN56_IMUPOS_Study_20261125'
+$ultra = 'D:/SN_00056/Ultra_teszt_leNORTK'
+$reference56 = (Get-ChildItem 'D:/SN_00056/SLAM_PRJ_002/REAL_SLAM/*.bin').FullName
+python scripts/diagnose_stonex_imupos.py "$ultra/temp/IMUPOS.bin" "$ultra/odometer/HF_odometry.txt" $reference56 "$sn56/python/trajectory.csv" "$sn56/samples.imu" "$sn56/vehicle/stationary_imu.csv" --reference-minus-utc 18 --export-candidate-bias "$study/candidate-bias-repeat.csv"
+python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY "$sn56/scans.bin" "$sn56/samples.imu" "$study/imupos-series-repeat" --trace-updates --prediction-gyro-bias 0.000398749698 -0.000834497064 0.000055742817 --prediction-gyro-bias-series "$study/candidate-bias-repeat.csv"
 ```
