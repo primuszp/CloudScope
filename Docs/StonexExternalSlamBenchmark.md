@@ -106,6 +106,27 @@ A két felvétel kalibrációs fájljában ugyanaz a `pcl2imuT` szerepel, `[0.05
 
 A névleges, 11,8 cm-es karhossz egyik előjellel sem javította következetesen a végpontot. A YAML-ban szereplő vektor SN57-részleten a Pythonnál 0,26 m javulást, a C++-nál 0,88 m romlást adott. A teljes C++ referenciapróbához ezért nulla eltolást használtunk.
 
+## Menetirány, állások és dőléseltérés
+
+A gyári és a `VehicleTurn` pálya elmozdulásait két másodperces, középre igazított ablakokban visszavetítettük a szenzor testkoordinátáiba. Felvételenként a legalább 1 m/s-os mintákból becsültük a jármű hossztengelyét, pozitívnak véve a domináns menetirányt. Előre- vagy hátramenetnek legalább 0,35 m/s hosszirányú sebességet és a sebességvektor hosszának legalább 90%-át kitevő tengelyirányú vetületet számoltunk. Legfeljebb 0,15 m/s teljes sebesség esetén állást jelöltünk. Az időpontok a `VehicleTurn` első exportált pózához viszonyítottak.
+
+Külön ellenőrzésként a nyers `Rtk.dfnav` állomány ellenőrző összeggel igazolt RMC-mintáiból vettük a GNSS-sebességet és a haladási irányt. A GNSS és a térkép vízszintes irányai között egyetlen állandó szögeltolást illesztettünk. A GNSS a mozgás irányát méri, a jármű becsült hosszirányát a pózok adják. Az SN57/002-n a `VehicleTurn` pályával 2285 GNSS-epoch fedett át, ezekből 1919-ben legalább 0,35 m/s volt a GNSS-sebesség. Az irányegyeztetés medián és 95. percentilis maradéka a legalább 1 m/s-os mintákon 1,81° és 6,76°. Egyetlen értékelhető mozgó GNSS-minta sem mutatott a hossztengellyel ellentétes haladást.
+
+| Felvétel | Közös pálya (s) | Előremenet a gyári pálya szerint (s) | Hátramenet a gyári pálya és a VehicleTurn szerint (s) | Ellentétes irányú GNSS-minta / mozgó GNSS-minta |
+| --- | ---: | ---: | ---: | ---: |
+| SN57/002 | 2201,99 | 1925,98 | 0,00 / 0,00 | 0 / 1919 |
+| SN56/002 | 426,23 | 291,60 | 0,00 / 0,00 | 0 / 293 |
+| SN56/004 | 302,59 | 276,00 | 0,00 / 0,00 | 0 / 276 |
+| SN56/001 álló | 116,42 | 0,00 | 0,00 / 0,00 | 0 / 0 |
+
+Az SN57/002-n 0,8 s-os sebességablakkal is nulla hátrameneti jelölés született. A korábbi sűrű feldolgozás 398,2–399,8 és 403,0–404,6 s közötti két téves megállásában a gyári pálya szerint átlagosan +2,51 és +2,86 m/s volt a hosszirányú sebesség. A számok a megadott ablakban és küszöb fölött felismerhető hátramenetre vonatkoznak.
+
+A C++ dőléseltérése 270,0 s-nál érte el először legalább öt másodpercre a 0,5°-ot, 405,6 s-nál az 1°-ot és 1225,0 s-nál az 5°-ot. A három legnagyobb növekedést mutató tíz másodperces ablak mindegyike teljes egészében előremeneti volt. Kettő a Pythonnál is a legerősebbek között szerepelt. Ezek 1264–1274 és 2094–2104 s közé estek. Az igazolt 20 álló IMU-szakasz 184,4 s-ot fedett le. Egy álláson belül a C++ dőléseltérése legfeljebb 0,40°-kal változott. Az álló SN56/001 kontrollon is elérte a 0,80°-ot, miközben a tájolás magassági hozzájárulása 4 mm volt.
+
+Az SN57/002 végpontján az előremeneti lépések −82,995 m-rel, az állónak jelölt lépések −0,018 m-rel járultak hozzá a C++ tájolás miatti függőleges eltéréshez. Különösen nagy volt a növekedés 1614–1824 s között, ahol ez a tag −39,88 m-rel változott. A kijelölt 30 s-os részablakok közül a négy legnagyobb negatív hozzájárulás ebbe az időszakba esett. Az adatok alapján a nagy végponteltéréshez elegendő az előremenetben fennálló hibás dőlés. A mérés az eltérés keletkezésének pontos okát nyitva hagyja.
+
+A részletes idősort a `57_002-motion-tilt.csv`, az ábrát a `57_002-motion-tilt.png` tartalmazza a benchmark gyorsítótárában. A három kontroll azonos nevű CSV-i a felvétel azonosítójával kezdődnek.
+
 ## Megismétlés
 
 ```powershell
@@ -153,4 +174,12 @@ cmake --build $build --config Release
 & "$build/Release/stonex_fast_lio.exe" D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/cpp-replay-430.csv" 430
 python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/py-replay-430" --seconds 430
 python scripts/compare_stonex_benchmark.py $reference $baseline "$cache/py-replay-430/trajectory.csv" "$cache/cpp-replay-430.csv" --reference-minus-utc 18 --common-epochs
+```
+
+A menetirányhoz és a dőlés idősorához a teljes C++ és Python benchmarkpályát használtuk.
+
+```powershell
+$stationary = Join-Path (Split-Path $baseline) 'stationary_imu.csv'
+$gnss = (Get-ChildItem "$survey/*Rtk.dfnav").FullName
+python scripts/diagnose_stonex_motion_tilt.py $reference "$cache/cpp_sync_57_002_full.csv" "$cache/lio_57_002_g1/trajectory.csv" $baseline $stationary --reference-minus-utc 18 --gnss $gnss --output "$cache/57_002-motion-tilt-repeat.csv"
 ```

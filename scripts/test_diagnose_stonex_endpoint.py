@@ -9,12 +9,30 @@ from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation, Slerp
 
 from diagnose_stonex_endpoint import attitude_controls, diagnose, endpoint_terms, held_position_intervals
+from diagnose_stonex_motion_tilt import classify, tilt_degrees
 from check_stonex_trajectory import REFERENCE, compare_stationary_up, segment_errors
 from compare_stonex_directions import compare_directions, first_sustained
 from check_stonex_submaps import differences
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_motion_sign_is_relative_to_the_rigs_dominant_body_axis(self):
+        attitude = Rotation.from_euler("xyz", [20, -30, 40], degrees=True)
+        body_velocity = np.vstack((np.tile([0, -2, 0], (12, 1)), [0, .8, 0], [0, 0, 0], [.45, .3, 0]))
+        motions, signed, axis, support = classify(attitude.apply(body_velocity), attitude)
+        self.assertEqual(motions[-3:].tolist(), ["reverse", "stop", "other"])
+        self.assertTrue(np.all(motions[:12] == "forward"))
+        assert_allclose(signed[-3:], [-.8, 0, -.3], atol=1e-12)
+        assert_allclose(axis, [0, -1, 0], atol=1e-12)
+        self.assertAlmostEqual(support, 1.)
+
+    def test_motion_tilt_ignores_yaw_and_an_arbitrary_estimator_world_frame(self):
+        ref = Rotation.from_euler("xyz", [[25, 15, 7], [25, 15, 12], [15, 25, 22]], degrees=True)
+        world = Rotation.from_euler("y", 73, degrees=True)
+        roll = Rotation.from_euler("x", [0, 0, 9], degrees=True)
+        yaw = Rotation.from_euler("z", [0, 95, 150], degrees=True)
+        assert_allclose(tilt_degrees(world * yaw * roll * ref, ref), [0, 0, 9], atol=1e-12)
+
     def test_held_positions_measure_reference_motion_over_each_complete_interval(self):
         x = np.array([0, 0, 0, 1, 2, 2])
         times = np.arange(len(x)) / 5
