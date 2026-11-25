@@ -99,9 +99,15 @@ def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stre
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(["mode", "phase", "unix_time_utc", "anchor_start_utc", "anchor_end_utc", "block_start_utc",
                      "block_end_utc", "holdout_start_utc", "holdout_end_utc", "up_x", "up_y", "up_z",
-                     "qx", "qy", "qz", "qw", "bg_x", "bg_y", "bg_z"])
+                     "qx", "qy", "qz", "qw", "bg_x", "bg_y", "bg_z", "old_map_points", "seed_points"])
     process, update = fastlio.ImuProcess.process, fastlio.update_iterated
+    rebuild_map = mode in ("submap", "submap-gravity")
+    seed_state = None
     time, world_up, applied = None, None, False
+
+    def record(phase, state, old_points="", seed_points=""):
+        writer.writerow([mode, phase, time, *initial[:2], *target[:2], *held_out[:2], *world_up,
+                         *Rotation.from_matrix(state.rot).as_quat(), *state.bg, old_points, seed_points])
 
     def record_time(processor, measurement, state):
         nonlocal time
@@ -109,7 +115,7 @@ def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stre
         return process(processor, measurement, state)
 
     def update_after_lidar(*args, **kwargs):
-        nonlocal world_up, applied
+        nonlocal world_up, applied, seed_state
         state = update(*args, **kwargs)
         if applied:
             return state
@@ -121,15 +127,35 @@ def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stre
             if time > target[1] + .3:
                 raise ValueError("No LiDAR update near the selected stationary block")
 
-            def record(phase):
-                writer.writerow([mode, phase, time, *initial[:2], *target[:2], *held_out[:2], *world_up,
-                                 *Rotation.from_matrix(state.rot).as_quat(), *state.bg])
-
-            record("before")
-            update_from_stop(state, mode, world_up, target, fastlio)
-            record("after")
-            applied = True
+            record("before", state)
+            if mode != "submap":
+                observation = "gravity-align" if mode == "submap-gravity" else mode
+                update_from_stop(state, observation, world_up, target, fastlio)
+            if rebuild_map:
+                seed_state = state
+            else:
+                record("after", state)
+                applied = True
         return state
+
+    if rebuild_map:
+        add_to_map = fastlio.map_incremental
+
+        def seed_submap(ikdtree, feats_down_world, *args, **kwargs):
+            nonlocal seed_state, applied
+            if seed_state is None:
+                return add_to_map(ikdtree, feats_down_world, *args, **kwargs)
+            if len(feats_down_world) < fastlio.NUM_MATCH_POINTS:
+                raise ValueError("Too few seed points to restart the local map")
+            old_points = ikdtree.validnum()
+            # The scan is already transformed with the new output pose. Build
+            # clears the committed tree and pending buffer in the upstream map.
+            ikdtree.Build(feats_down_world)
+            record("after", seed_state, old_points, ikdtree.validnum())
+            seed_state = None
+            applied = True
+
+        fastlio.map_incremental = seed_submap
 
     fastlio.ImuProcess.process = record_time
     fastlio.update_iterated = update_after_lidar

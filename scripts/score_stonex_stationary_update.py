@@ -1,4 +1,4 @@
-"""Measure the persistence of two isolated stationary updates on shared epochs."""
+"""Measure the persistence of stationary updates and a local-map restart."""
 
 import argparse
 import csv
@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from check_stonex_trajectory import read_estimate, read_trajectories, segment_errors
 from compare_stonex_benchmark import interpolate, overlap
 from diagnose_stonex_endpoint import endpoint_terms
-from diagnose_stonex_gyro import angle, make_gyro_tracks
+from diagnose_stonex_gyro import angle, gnss_heights, make_gyro_tracks
 from stonex_stationary_update import unit, verified_blocks
 
 
@@ -35,7 +35,7 @@ def interpolate_bias(rows, epochs):
     return np.stack([np.interp(epochs, times, rows[f"post_{field}"]) for field in BIAS_FIELDS], axis=-1)
 
 
-def report_first_updates(base, aligned, event, hold_end, up):
+def report_first_updates(base, aligned, event, hold_end, up, comparison):
     """Decompose the change in tilt separation while the platform is still stationary."""
     times = aligned["unix_time_utc"]
     start = np.searchsorted(times, event - 1e-6)
@@ -56,15 +56,79 @@ def report_first_updates(base, aligned, event, hold_end, up):
                    for rows in (base, trial)]
         distance[phase] = angle(*body_up)
     pred, post = distance["pred"][1:], distance["post"]
-    print(f"First five scans after full alignment ({times[-1]-event:.2f} s), separation vs baseline "
+    print(f"First five scans, {comparison} ({times[-1]-event:.2f} s), tilt separation "
           f"{post[0]:.5f} → {post[-1]:.5f} deg; summed IMU / LiDAR changes "
           f"{(pred-post[:-1]).sum():+.5f} / {(post[1:]-pred).sum():+.5f} deg")
+
+
+def verify_submaps(trajectories, updates, event):
+    modes = ("submap", "submap-gravity")
+    point_counts = [vector(updates[mode][1], ("old_map_points", "seed_points")) for mode in modes]
+    if not np.array_equal(*point_counts) or np.any(point_counts[0] < 5):
+        raise ValueError("Restart trials must replace an identical map with the same number of seed points")
+    print(f"Map restart: {point_counts[0][0]:.0f} previous points replaced by {point_counts[0][1]:.0f} seed points")
+    base = trajectories["baseline"]
+    for mode in modes:
+        candidate = trajectories[mode]
+        common_prefix = base[base[:, 0] <= candidate[-1, 0] + 1e-6]
+        if len(common_prefix) != len(candidate) or not np.allclose(candidate[:, 0], common_prefix[:, 0], rtol=0, atol=1e-6):
+            raise ValueError(f"{mode} has a different scan timeline from the baseline")
+        epoch = np.searchsorted(candidate[:, 0], event - 1e-6)
+        if epoch == len(candidate) or abs(candidate[epoch, 0] - event) > 1e-6:
+            raise ValueError(f"{mode} is missing the seed pose")
+        shift = np.linalg.norm(candidate[epoch, 1:4] - base[epoch, 1:4])
+        print(f"  {mode}: {len(candidate)} poses on baseline epochs; seed origin shift {1000*shift:.5f} mm")
+
+
+def report_survey_endpoint(trajectories, reference, ref_time, endpoints):
+    base = trajectories["baseline"]
+    ref_pos, ref_q = interpolate(ref_time, reference["xyz"], reference["xyzw"], endpoints)
+    pos, q = interpolate(base[:, 0], base[:, 1:4], base[:, 4:], endpoints[:1])
+    factory_from_world = ref_q[0] * q[0].inv()
+    print("Endpoint evaluated in the first common survey frame, total error / signed vertical error (m):")
+    for mode, candidate in trajectories.items():
+        last, _ = interpolate(candidate[:, 0], candidate[:, 1:4], candidate[:, 4:], endpoints[1:])
+        error = factory_from_world.apply(last[0] - pos[0]) - (ref_pos[1] - ref_pos[0])
+        print(f"  {mode}: {np.linalg.norm(error):.3f} / {error[2]:+.3f}")
+
+
+def report_signed_tilt(rotations, up, sample):
+    relative = (rotations["submap-gravity"](sample) * rotations["submap"](sample).inv()).as_rotvec()
+    axis = relative[0] - (relative[0] @ up) * up
+    if np.linalg.norm(axis) < 1e-9:
+        print("No initial tilt correction axis to track")
+        return
+    print("Signed tilt correction vs plain restart along the initial correction axis at sample epochs: " +
+          ", ".join(f"{v:+.5f} deg" for v in np.degrees(relative @ unit(axis))))
+
+
+def report_gnss_height(path, trajectories, reference, ref_time, limits, up):
+    start, stop, end = limits
+    gps = gnss_heights(path)
+    gps = gps[(gps[:, 0] >= start) & (gps[:, 0] <= end)]
+    first, last = gps[:, 0] <= stop, gps[:, 0] >= end - 5
+    if first.sum() < 3 or last.sum() < 3 or stop >= end - 5:
+        raise ValueError("Expected several GNSS heights at the held-out stop and at the end of the comparison")
+    quality, count = np.unique(gps[:, 2].astype(int), return_counts=True)
+    print("Raw GGA altitude, quality counts " + ", ".join(f"{q}={n}" for q, n in zip(quality, count)))
+
+    def report(name, heights):
+        difference = np.median(heights[last]) - np.median(heights[first])
+        print(f"  {name}: {difference:+.3f} m")
+
+    print(f"Height change from held-out stop to the last 5 s, {first.sum()} / {last.sum()} GNSS epochs:")
+    report("raw GNSS", gps[:, 1])
+    report("factory", np.interp(gps[:, 0], ref_time, reference["xyz"][:, 2]))
+    for name, pose in trajectories.items():
+        report(name, np.interp(gps[:, 0], pose[:, 0], pose[:, 1:4] @ up))
 
 
 def run(args):
     dirs = {"baseline": args.baseline, "gravity": args.gravity, "bias": args.bias}
     if args.gravity_align is not None:
         dirs["gravity-align"] = args.gravity_align
+    if args.submaps is not None:
+        dirs["submap"], dirs["submap-gravity"] = args.submaps
     trajectories = {name: read_estimate(path / "trajectory.csv") for name, path in dirs.items()}
     sensor_end = min(poses[-1, 0] for poses in trajectories.values())
     updates = {name: read_update(path / "stationary-update.csv") for name, path in dirs.items() if name != "baseline"}
@@ -154,7 +218,16 @@ def run(args):
     bias_difference = 1000 * np.linalg.norm(interpolate_bias(traces["bias"], sample) - baseline_bias, axis=1)
     print("Bias trial deviation from baseline at the same epochs: " + ", ".join(f"{v:.5f} mrad/s" for v in bias_difference))
     if "gravity-align" in traces:
-        report_first_updates(traces["baseline"], traces["gravity-align"], event, hold_end, up)
+        report_first_updates(traces["baseline"], traces["gravity-align"], event, hold_end, up,
+                             "gravity alignment in the original map vs baseline")
+    if args.submaps is not None:
+        verify_submaps(trajectories, updates, event)
+        report_survey_endpoint(trajectories, reference, rt, np.array([times[0], window[-1]]))
+        report_first_updates(traces["submap"], traces["submap-gravity"], event, hold_end, up,
+                             "gravity-aligned vs plain map restart")
+        report_signed_tilt(rotations, up, sample)
+    if args.gnss is not None:
+        report_gnss_height(args.gnss, trajectories, reference, rt, (hold_start, hold_end, end), up)
 
 
 def rms(values):
@@ -166,6 +239,9 @@ if __name__ == "__main__":
     for name in ("baseline", "gravity", "bias", "stationary", "imu", "reference"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--gravity-align", type=Path, help="optional full tilt correction replay directory")
+    parser.add_argument("--submaps", type=Path, nargs=2, metavar=("PLAIN", "GRAVITY"),
+                        help="paired plain and gravity-aligned local map restart replay directories")
+    parser.add_argument("--gnss", type=Path, help="compare height changes with matching raw GGA fixes")
     parser.add_argument("--reference-minus-utc", type=float, required=True)
     parser.add_argument("--follow-seconds", type=float, default=160.)
     args = parser.parse_args()

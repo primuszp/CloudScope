@@ -230,8 +230,8 @@ if __name__ == "__main__":
     parser.add_argument("--trace-updates", action="store_true", help="write IMU prediction and LiDAR update states")
     parser.add_argument("--compare-normal-weights", nargs=2, type=float, metavar=("START", "END"),
                         help="compare a single uniform and balanced LiDAR update, seconds from first nominal scan end")
-    parser.add_argument("--stationary-update", choices=("gravity", "bias", "gravity-align"),
-                        help="inject one stationary observation or force tilt for the positive control")
+    parser.add_argument("--stationary-update", choices=("gravity", "bias", "gravity-align", "submap", "submap-gravity"),
+                        help="inject a stationary observation or restart the local map with optional gravity alignment")
     parser.add_argument("--stationary-imu", type=Path, help="verified VehicleTurn stationary IMU CSV")
     parser.add_argument("--stationary-after", type=float, help="earliest eligible stop in seconds from first scan end")
     parser.add_argument("--prediction-gyro-bias", nargs=3, type=float, metavar=("X", "Y", "Z"),

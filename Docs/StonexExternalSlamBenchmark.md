@@ -290,6 +290,32 @@ A pályatáblázat cellái a 160 s-os ablak gyári végponteltérését és a le
 
 Mindhárom változat ugyanazt a beavatkozásig számolt alapállapotot reprodukálta mindhárom felvételen. A pályák, a frissítés előtti és utáni naplók, valamint az `stonex-tilt-correction-retention.png` ábra a `D:/CloudScopeCache/X200GO_StopUpdateStudy_20261125` mappában találhatók.
 
+## Új helyi térkép indítása az igazolt megállásnál
+
+A kiválasztott álló blokk után két visszajátszás ugyanabban a pásztázásban indította újra a helyi illesztési térképet. A `submap` a szokásos pózt adta tovább. A `submap-gravity` az előző kísérlet teljes, gyorsulásmérős dőléskorrekcióját alkalmazta a pózra, mielőtt a helyi térképet újraépítette. A szűrő pozícióját, sebességét és giroszkópbiasát a beavatkozás egyik ága sem módosította közvetlenül. A térképet a megálláskor megfigyelt egyetlen, mozgáskompenzált és ritkított LiDAR-pásztázásból építettük újra. A következő pásztázások már ehhez illeszkedtek. A két futás így elkülöníti a térképcsere és a dőlésigazítás hatását. A lokális illesztés alkalmazására példa a gördülő helyi térképet használó LIO-SAM. [Shan és mtsai., LIO-SAM](https://arxiv.org/abs/2007.00258)
+
+A vizsgálat két gyári pályaigazítást használ. A helyi 160 s-os ablak az új térkép előtti utolsó pózhoz igazodik. A felvétel első közös pózához rögzített második mérés azt mutatja, mennyit módosult az addig felhalmozott eltérés. A dőlés fennmaradásának mértéke a két új térképes pálya orientációkülönbségének vetülete az induló korrekció irányára. A félretett álló blokkok függőlegese ettől független ellenőrzés.
+
+| Felvétel | A régi és az új térkép pontszáma | Dőlés a következő igazolt állásban, alapfutás / új térkép / függőlegeshez igazított új térkép (°) |
+| --- | ---: | ---: |
+| SN57/002 | 245 582 → 2 768 | 3,811 / 3,576 / 1,566 |
+| SN56/003 | 328 752 → 4 687 | 0,525 / 0,492 / 0,809 |
+| SN56/004 | 325 080 → 2 976 | 1,149 / 0,617 / 0,537 |
+
+Az SN57-en ugyanaz a 2,315°-os korrekció a régi térképen öt pásztázás után 0,009°-ra csökkent. A két új térképes futás között öt pásztázás után 1,838° maradt. Körülbelül 160 s után az induló irányra vetített korrekció 2,160°, az induló érték 93%-a volt. A közvetlenül félretett álló blokkban a gyorsulásmérőhöz mért dőlés 2,256°-ról 0,412°-ra csökkent. A két új térképes futás a beavatkozás pontján pozícióugrás nélkül, az alapfutás pályaepochjaival egyező időpontokon folytatódott mindhárom felvételen.
+
+| Felvétel | Alapfutás | Új térkép | Függőlegeshez igazított új térkép |
+| --- | ---: | ---: | ---: |
+| SN57/002 | 1,333 / 0,445 | 1,813 / 0,443 | 4,307 / 0,927 |
+| SN56/003 | 2,009 / 0,328 | 2,388 / 0,634 | 3,841 / 0,682 |
+| SN56/004 | 1,592 / 0,382 | 1,701 / 0,496 | 2,074 / 0,605 |
+
+A cellák a gyári helyi végpont és a legrosszabb 100 m-es szakasz eltérését adják méterben. A függőlegeshez igazított változat mindhárom felvételen növelte mindkét gyári eltérést. Az SN57-en a felvétel kezdetéhez rögzített összevetésben is nőtt az ablak végi eltérés, 12,103 m-ről 15,521 m-re. Az új térképes két SN57-futás között a helyi végpont Z irányú eltérésében az orientációhoz tartozó tag +3,100 m-rel, a testkoordinátás elmozdulások tagja +0,038 m-rel változott. Az egyszeri indítás így megtartotta a korrekciót, és az SN57 álló dőlése javult, de a gyári útszakasz-eredmények nem javultak.
+
+Az SN57 nyers GGA-magasságai eltérnek a gyári magasságváltozástól ezen a szakaszon. A félretett állás négy mintájának és az ablak utolsó öt másodperce öt mintájának mediánjai között a nyers GNSS −13,74 m-t, a gyári pálya −4,91 m-t, az alapfutás −17,50 m-t, a sima térképcsere −17,87 m-t, a függőlegeshez igazított változat −14,76 m-t ad. A GNSS mind a 160 közös mintája 1-es minőségkódú. A különbség független jelzés, a GNSS magassági pontossága és az antennaeltolás hatása nincs meghatározva.
+
+A naplók és az `stonex-submap-restart-sn57.png` ábra a `D:/CloudScopeCache/X200GO_SubmapRestartStudy_20261125` mappában találhatók.
+
 ## Megismétlés
 
 ```powershell
@@ -331,6 +357,17 @@ foreach ($mode in @('gravity', 'bias', 'gravity-align')) {
     if ($LASTEXITCODE -ne 0) { throw "Stationary replay failed in mode $mode" }
 }
 python scripts/score_stonex_stationary_update.py "$base/lio_57_002_trace_v2" "$stopStudy/57_002-gravity-repeat" "$stopStudy/57_002-bias-repeat" "$vehicle/stationary_imu.csv" "$base/57_002.imu" $reference --reference-minus-utc 18 --gravity-align "$stopStudy/57_002-gravity-align-repeat"
+```
+
+Az új térképes próba ugyanazt a kiválasztási időt és álló IMU-naplót használja. A pontosságmérés az előző próba eredményeivel közös pózidőpontokon fut.
+
+```powershell
+$restart = 'D:/CloudScopeCache/X200GO_SubmapRestartStudy_20261125'
+foreach ($mode in @('submap', 'submap-gravity')) {
+    python scripts/benchmark_stonex_fast_lio.py "$base/FAST_LIO_PY" "$base/57_002.bin" "$base/57_002.imu" "$restart/57_002-$mode-repeat" --seconds 653 --trace-updates --stationary-update $mode --stationary-imu "$vehicle/stationary_imu.csv" --stationary-after 465
+    if ($LASTEXITCODE -ne 0) { throw "Map restart replay failed in mode $mode" }
+}
+python scripts/score_stonex_stationary_update.py "$base/lio_57_002_trace_v2" "$stopStudy/57_002-gravity-repeat" "$stopStudy/57_002-bias-repeat" "$vehicle/stationary_imu.csv" "$base/57_002.imu" $reference --reference-minus-utc 18 --gravity-align "$stopStudy/57_002-gravity-align-repeat" --submaps "$restart/57_002-submap-repeat" "$restart/57_002-submap-gravity-repeat" --gnss 'D:/SLAM_PRJ_002/20260707-174626_Rtk.dfnav'
 ```
 
 A KISS-SLAM 0.0.2 tesztjéhez a Windowsra fordított wheel, `map-closures==2.2.0` és `open3d==0.19.0` kell. A futtató neve `kiss-slam`. A CT-ICP külön fordítandó a `scripts/benchmark_stonex_ct_icp.cpp` forrásból, a `CT_ICP` CMake-célhoz linkelve. A futtató ugyanazt a bináris exportot olvassa. Argumentumai sorrendben a bemenet, a kimeneti CSV, az időtartam (0 a teljes felvételhez), a csoport mérete és a vezetési profil (`default` vagy `robust`). A Windows build javításai, a teszt wheel és a futások itt maradtak meg: `D:/CloudScopeCache/X200GO_ExternalSLAM_20261125`.
