@@ -202,6 +202,20 @@ Ezen a közös időablakon maguknak a gyári pályáknak a végpontjai 4,220 m-r
 
 A teljes futások naplói a `D:/CloudScopeCache/X200GO_SN56_LocalValidation_20261125` mappában vannak. A `summary.csv` a négy felvételt összesíti, az `56_002/ultra-reference-comparison.csv` a két gyári pályán végzett közös összevetést tartalmazza.
 
+## További gyári adatok a felvételek mellett
+
+Az SN56/002 GOpost-projekt `Ultra_teszt_leNORTK/temp/IMUPOS.bin` állománya 106 603 darab 176 bájtos rekordot tartalmaz. Egy rekord 22 little-endian `float64` értékből áll. A medián mintaköz 4 ms. A rekord első mezője a hét másodperce, az 1–3. index a `yaw, pitch, roll` radiánban, a 4–6. index a térképrendszerbeli sebesség, a 7–9. index a pozíció. A sebességet 100 ms-on differenciált pozícióval ellenőriztük, tengelyenként 0,005–0,009 m/s RMS-eltéréssel. A gyártó kézikönyve az `HF_odometry.txt` állományt nagyfrekvenciás odometriaként, az `optimised_odometry.txt` állományt optimalizált odometriaként írja le. [GOpost kézikönyv](H:/_STONEX/X200GO_szoftverek/GOpost_UserGuide.pdf)
+
+Az `IMUPOS.bin` és az `HF_odometry.txt` időpontjai pontosan egyeznek. A pozíciók eltérése legfeljebb 0,5 mm tengelyenként, ami megfelel a szöveges export kerekítésének. A bináris Euler-szögek ugyanazt a forgatást adják, mint a szöveges fájl `w,x,y,z` kvaterniója. Az Ultra végső pályája és a nagyfrekvenciás állomány a 469 közös gyári időponton az eredeti világkoordinátákban 1,14 mm pozíció- és 0,044° orientációs RMS-eltérést adott. A nagyfrekvenciás állomány így az Ultra pálya sűrű orientációs és sebességi ellenőrzésére használható.
+
+A 10–12. index giroszkópbiasra utal. Az értéküket levonva a nyers, testkoordinátás giroszkópjelből 1785 mozgó, 100 ms-os ablakban a gyári forgássebességhez mért Y tengelyű medián abszolút eltérés 0,000949-ről 0,000475 rad/s-ra csökkent. A Python állapotnapló 2132 közös időpontján a három gyári mező mediánja `[+0.000398, -0.000834, +0.000056]`, a Python giroszkópbiasáé `[+0.000445, -0.000848, +0.000007]` rad/s. Ez a három mező lehetséges szerepét támasztja alá. A teljes belső fájlséma és a 13–21. index jelentése továbbra is tisztázandó.
+
+Az öt nyers felvétel `slam_calib.yaml` fájlja bájtra azonos. A kamera transzformációi és a LiDAR–IMU eltolás mellett egy 3268 bájtos kódolt kalibrációs blokkot tartalmaz. Az Ultra naplója ezt V2-es kódként ismeri fel. A jelenlegi CloudScope-olvasó a fájl ujjlenyomatához választja a mért szenzorprofilt. A V2 blokk mezőinek kiosztása ismeretlen.
+
+Az SN57/002 két `h265` kamerafolyamának eleje FFmpeg-gel dekódolható, 3000 × 3000 képponttal és névlegesen 15 képkocka/s sebességgel. Mindkét `.ts` állomány 34 416 szöveges képidőt tartalmaz. Az időpontok páronként legfeljebb 0,48 ms-ra térnek el. Mindkettőben egy azonos helyen ismétlődő időbélyeg van. A képek idő szerinti párosításánál ezt kezelni kell. A `pano_calib.yaml` tartalmazza a kamera belső paramétereit és az IMU–kamera transzformációkat. [Stonex X200GO termékoldal](https://www.stonex.it/product/x200go-slam-laser-scanner/)
+
+Az SN57 fedélzeti naplója nulla hurokzárást és sikertelen RTK-optimalizálást jelez, a hiányzó `oriented.txt` fájlt is megnevezve. A `H:/_STONEX/SN_00057/Ultrak_1` ugyanahhoz a nyers felvételhez tartozik, és 20 Hz-es `RTK_odometry.txt` állományt ad. Az ott elérhető GOpost-napló 64,34%-nál ér véget, és az átnézett SN57-mappákban nincs `IMUPOS.bin`. A naplóban látható `--time-offset 1` az adatkezdéshez képest egy másodperccel későbbi feldolgozási indulásnak felel meg. A nagyfrekvenciás gyári állapot és a biasra utaló oszlopok számszerű ellenőrzése ezért jelenleg az SN56/002-re épül.
+
 ## Megismétlés
 
 ```powershell
