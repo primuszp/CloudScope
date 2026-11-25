@@ -78,11 +78,11 @@ internal sealed class StonexScanSource
     }
 
     public void Read(StonexSlamOptions options, Action<StonexScan> accept, Action<int>? progress, CancellationToken cancellation,
-        bool readAcceleration = false)
+        bool readAcceleration = false, bool readGyro = true)
     {
         using var lidar = new StonexLidarRecording(_lidarPath);
         double origin = lidar.Read(0).UnixTime;
-        using var gyro = options.ReadGyro ? StonexGyroRecording.Open(Path.GetDirectoryName(_lidarPath)!, origin, readAcceleration) : null;
+        using var gyro = readGyro && options.ReadGyro ? StonexGyroRecording.Open(Path.GetDirectoryName(_lidarPath)!, origin, readAcceleration) : null;
         using var encoder = new StonexEncoderRecording(_encoderPath, origin);
         double from = Math.Max(origin + options.StartSeconds, encoder.Read(0).Time - _clockOffset + 0.001);
         double until = Math.Min(lidar.Read(lidar.Count - 1).UnixTime, encoder.Read(encoder.Count - 1).Time - _clockOffset - 0.001);

@@ -1,0 +1,105 @@
+"""Adapt the X200GO export to the offline FAST_LIO_PY inputs."""
+
+import argparse
+from itertools import chain
+from pathlib import Path
+import struct
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+
+from benchmark_stonex_odometry import POSE_HEADER, scans
+
+
+LIDAR_TOPIC, IMU_TOPIC = "/points", "/imu"
+POINT = np.dtype([("ns", "<u4"), ("xyz", "<f4", 3), ("metadata", "u1", 3)])
+
+
+def header(time):
+    ns = round(time * 1e9)
+    seconds, remainder = divmod(ns, 10**9)
+    return struct.pack("<IIII", 0, seconds, remainder, 0), ns
+
+
+class StonexInput:
+    def __init__(self, lidar, imu, group, duration):
+        self.group = group
+        frames = scans(lidar, group)
+        first = next(frames)
+        self.frames = chain([first], frames)
+        self.origin = first[0]
+        # The upstream scan end arithmetic includes float32 offsets. Use a
+        # local clock so adding an offset cannot round Unix epochs to 128 s.
+        self.clock = self.origin - 1
+        self.duration = duration
+        if imu.stat().st_size % (7 * 8):
+            raise ValueError("Truncated X200GO IMU export")
+        self.imu = np.memmap(imu, dtype="<f8", mode="r").reshape(-1, 7)
+        if not np.isfinite(self.imu).all() or np.any(np.diff(self.imu[:, 0]) <= 0):
+            raise ValueError("Invalid IMU samples")
+        self.first_imu = np.searchsorted(self.imu[:, 0], self.origin - .005)
+        last = self.origin + duration + .01 if duration else self.imu[-1, 0]
+        self.last_imu = min(len(self.imu), np.searchsorted(self.imu[:, 0], last, side="right"))
+
+    def read_messages(self, **_):
+        index = self.first_imu
+        imu_message = np.zeros(37, dtype="<f8")
+        imu_message[4] = -1  # Input supplies angular rate and specific force.
+        for start, end, points in self.frames:
+            if self.duration and end - self.origin > self.duration + 1e-6:
+                break
+            points = points[np.argsort(points[:, 3], kind="stable")]
+            # Preserve measured timing, including firings just outside a nominal boundary.
+            beginning = start + float(points[0, 3])
+            stamp, ns = header(beginning - self.clock)
+            payload = np.zeros(len(points), dtype=POINT)
+            payload["xyz"] = points[:, :3]
+            payload["ns"] = np.rint((points[:, 3].astype(np.float64) - points[0, 3]) * 1e9).astype("<u4")
+            metadata = struct.pack("<QIB3xI", ns, len(points), 0, len(points))
+            yield LIDAR_TOPIC, (None, stamp + metadata + payload.tobytes()), None
+            last_firing = beginning + float(payload["ns"][-1]) / 1e9
+            bound = min(self.last_imu, np.searchsorted(self.imu[:, 0], last_firing, side="right") + 1)
+            for time, *channels in self.imu[index:bound]:
+                stamp, _ = header(time - self.clock)
+                imu_message[13:16] = channels[:3]
+                imu_message[25:28] = channels[3:]
+                yield IMU_TOPIC, (None, stamp + imu_message.tobytes()), None
+            index = bound
+
+    def get_message_count(self, **_):
+        # Progress denominator. IMU messages dominate at approximately 1 kHz.
+        return max(1, self.last_imu - self.first_imu)
+
+    def close(self):
+        pass
+
+
+def replay(args):
+    sys.path.insert(0, str(args.upstream.resolve()))
+    import fastlio
+
+    capture = StonexInput(args.scans, args.imu, args.group, args.seconds)
+    fastlio._try_import_rosbag = lambda: SimpleNamespace(Bag=lambda _: capture)
+    args.output.mkdir()
+    # LiDAR points and IMU axes are already rotated into the same calibrated frame.
+    fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
+                point_filter_num=1, extrinsic_T=np.zeros(3), extrinsic_R=np.eye(3), extrinsic_est_en=False)
+    trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
+    if len(trajectory) < 2 or trajectory.shape[1] != 8 or not np.isfinite(trajectory).all():
+        raise ValueError("FAST_LIO_PY did not produce a usable trajectory")
+    trajectory[:, 0] += capture.clock
+    np.savetxt(args.output / "trajectory.csv", trajectory, delimiter=",", header=POSE_HEADER,
+               comments="", fmt="%.12f")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("upstream", "scans", "imu", "output"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--group", type=int, default=1)
+    parser.add_argument("--seconds", type=float, default=0)
+    args = parser.parse_args()
+    if args.group < 1 or args.group > 20 or not np.isfinite(args.seconds) or args.seconds < 0:
+        parser.error("expected 1–20 source scans per frame and a nonnegative duration")
+    replay(args)

@@ -115,6 +115,18 @@ internal sealed class StonexGyroRecording : IDisposable
         _right = Next(cancellation);
     }
 
+    // Start from a freshly opened reader to export the original samples in clock order.
+    internal void ReadSamples(Action<double, Vector3d, Vector3d> accept, CancellationToken cancellation)
+    {
+        double previous = double.NegativeInfinity;
+        while (Next(cancellation) is { } sample)
+        {
+            if (sample.Time <= previous) throw new InvalidDataException("Disordered I2000 sample timestamps.");
+            accept(sample.Time, sample.Rate, sample.Acceleration);
+            previous = sample.Time;
+        }
+    }
+
     private Sample? Next(CancellationToken cancellation)
     {
         while (!_finished)

@@ -39,6 +39,24 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-export-scans" or "--stonex-export-imu", ..])
+{
+    bool imu = args[0] == "--stonex-export-imu";
+    if (args.Length != (imu ? 3 : 5))
+    {
+        Console.Error.WriteLine(imu ? "--stonex-export-imu <survey> <output.imu>" :
+            "--stonex-export-scans <survey> <output.bin> <duration seconds, 0 = full> <packet stride>");
+        return 2;
+    }
+    try
+    {
+        if (imu) StonexScanExport.ExportImu(args[1], args[2]);
+        else StonexScanExport.Run(args[1], args[2], args[3], args[4]);
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-submap-study", ..])
 {
     if (args.Length is < 5 or > 6 || args.Length == 6 && args[5] is not ("5" or "10"))

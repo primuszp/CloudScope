@@ -1,0 +1,83 @@
+# Külső LiDAR SLAM próbák a Stonex X200GO adataival
+
+A bemenet exportálása a meglévő Feima-dekódert és a műszer mért rotor- és IMU-kalibrációját használja. A könyvtárak a kísérleti Python-futtatókban indulnak. A gyári `REAL_SLAM` pályát csak a kiértékelő olvassa be.
+
+Minden tizedik LiDAR-csomagot exportáltunk. A pontok a rotorforgás kompenzálása után a szenzorhoz rögzített koordináta-rendszerben vannak, eredeti pontidővel. A jármű mozgásának kompenzálását a vizsgált algoritmus vagy a futtató végzi. Egy képkocka alapból 0,2 s. A második próba nyolc szomszédos képkockát csoportosít. Az eredmények a gyári pálya és a `VehicleTurn` közös időtartományán belüli ténylegesen kiadott pózokon készülnek. A kiértékelő a `VehicleTurn` pályát ugyanazokra az időpontokra interpolálja, az első közös póznál igazít, és kiírja a lefedettséget, az RMS-t, a maximumot és a végponteltérést.
+
+## Jelöltek
+
+| Könyvtár | Vizsgált megvalósítás és előfeltétel |
+| --- | --- |
+| [KISS-ICP](https://github.com/PRBonn/kiss-icp) | 1.3.0, hivatalos Windows Python-csomag. LiDAR-odometria, adaptív egyezési küszöb, pontonkénti mozgáskompenzálás. |
+| [small_gicp](https://github.com/koide3/small_gicp) | 1.0.1, hivatalos Windows Python-csomag. Önálló regisztrációs könyvtár. A kísérleti futtató állandó sebességű előrejelzést és gördülő Gauss-voxel térképet ad hozzá. |
+| [FAST_LIO_PY](https://github.com/HViktorTsoi/FAST_LIO_PY) | A FAST-LIO2 független Python-újraimplementálása, `5041be98d15344621548e2267b45f4cd5d0cd3fc`. Valódi, időbélyegzett I2000 gyorsulást és szögsebességet kap. Az IMU tengelyeit az export a LiDAR testkoordinátáihoz forgatja. Ebben a kísérletben a két origó egybeesését feltételeztük. |
+| [KISS-SLAM](https://github.com/PRBonn/kiss-slam) | KISS-ICP, helyi térképek és hurokzárás, a `3d4d1fab` revízió Windowsra fordított 0.0.2 csomagjával. A külső forráskönyvtárban a CMake-csomagolási kulcsok és az MSVC figyelmeztetéseinek kezelése változott. |
+| [CT-ICP](https://github.com/jedeschaud/ct_icp) | Folytonos idejű LiDAR-odometria, `d4678131`. Az upstream Windows-fordításhoz a külső tesztkönyvtárban CMake-, fejléc- és fájlútvonal-javítások kellettek. |
+| [LIO-SAM](https://github.com/TixiaoShan/LIO-SAM) | Az eredeti bemenet pontidőt, gyűrűazonosítót és külső orientációt szolgáltató IMU-t vár. A Stonex külső rotora miatt külön ellenőrizendő, hogy a nyers lézercsatorna alapján képzett tartománykép a várt geometriát adja-e. |
+| [FAST-LIVO2](https://github.com/hku-mars/FAST-LIVO2), [R3LIVE](https://github.com/hku-mars/r3live) | A fotón szereplő vizuális LiDAR–IMU rendszerek. A teszthez ellenőrzött kameraképek és közös pont–kép időalap szükséges. A FAST-LIVO2 kamera nélkül is választható LIO módja külön ROS-os jelölt. |
+
+## Lefutott rövid kontrollok
+
+Cellánként RMS / maximum / végpont, méterben. Az itt megadott 0,2 s-os `VehicleTurn` kontroll a LiDAR-odometriai képkockák időpontjait használja. A FAST_LIO_PY pontideje néhány ezredmásodperccel eltérhet a névleges képkockavégtől. A kiértékelő minden futáshoz a saját közös időpontjain újraszámolja a kontrollt.
+
+| Futás 0,2 s-os képkockákkal | SN56/002 | SN56/003 | SN56/004 |
+| --- | ---: | ---: | ---: |
+| VehicleTurn | 4,600 / 9,624 / 9,579 | 1,881 / 3,870 / 3,812 | 1,143 / 2,356 / 1,451 |
+| KISS-ICP | 3,416 / 5,565 / 5,005 | 2,355 / 4,182 / 4,132 | 3,235 / 6,484 / 6,266 |
+| KISS-SLAM | 3,298 / 5,416 / 4,499 | 2,281 / 4,001 / 3,967 | 3,191 / 6,392 / 6,170 |
+| small_gicp | Kevés kezdő átfedés | — | 5,024 / 9,437 / 9,424 |
+| FAST_LIO_PY | 1,222 / 2,344 / 2,324 | 2,274 / 5,059 / 5,011 | 2,167 / 3,653 / 3,477 |
+
+A KISS-SLAM a négy teljes SN56 futásban nulla hurokzárást fogadott el. A FAST_LIO_PY az SN56/002 saját időpontjain a `VehicleTurn` 9,589 m-es végponteltérését 2,324 m-re csökkentette. Az álló kontrollon a gyári végponthoz képest 0,043 m a `VehicleTurn`, 0,077 m a KISS-ICP és a KISS-SLAM, 0,167 m a FAST_LIO_PY eltérése. A small_gicp az első illesztésnél a 20%-os átfedési küszöb alatt maradt az álló kontrollon és az SN56/002-n.
+
+Az 1,6 s-os keretek javították az álló KISS-ICP kontrollt (0,028 m-es végponteltérés). Mozgás közben az átfedés javulása mellett megnőtt a képkockán belül becsülendő elmozdulás. Az SN56/002 és az SN56/004 végponteltérése KISS-ICP-vel 17,247 és 19,218 m-re, small_gicp-vel 374,141 és 194,719 m-re nőtt. Az SN56/004-en a FAST_LIO_PY ezen a beállításon 152 pózt adott ki 197 bemeneti keretből, és a közösen lefedett 236,8 s végén már 2357 m volt az eltérés.
+
+## Teljes SN57/002, 4,609 km
+
+| Futás | Közös pózok | RMS / maximum / végpont (m) | Legrosszabb 100 / 500 m-es szakasz (m) |
+| --- | ---: | ---: | ---: |
+| VehicleTurn, 0,2 s | 11 011 | **5,269 / 10,314 / 5,070** | 0,759 / 6,469 |
+| FAST_LIO_PY, 0,2 s | 11 011 | 65,261 / 135,759 / 126,459 | **0,669 / 6,334** |
+| KISS-ICP, 0,2 s | 11 011 | 90,404 / 195,266 / 185,480 | 1,079 / 9,721 |
+| KISS-SLAM, 0,2 s | 11 011 | 90,285 / 194,595 / 184,839 | 1,062 / 9,682 |
+| small_gicp, 0,2 s | 11 011 | 111,982 / 180,597 / 159,172 | 1,886 / 13,839 |
+| KISS-ICP, 1,6 s | 1376 | 218,291 / 430,937 / 423,557 | 8,560 / 14,332 |
+| small_gicp, 1,6 s | 1376 | 1585,862 / 2409,690 / 2409,433 | 111,074 / 490,329 |
+
+A FAST_LIO_PY saját időpontjain a `VehicleTurn` legrosszabb 100 és 500 m-es hibája 0,745 és 6,408 m, a végpontja 5,074 m. A FAST_LIO_PY teljes gyári egyezése ennek ellenére gyenge. A gyári pályára utólag illesztett diagnosztikai merev transzformáció az RMS-t 65,261-ről 12,448 m-re csökkentette 9,466° forgatással. Az orientáció és az első közös póz ezért fontos a hosszú eltérés értelmezéséhez. Az elfogadási mérésekhez az első közös póz szerinti igazítást használtuk.
+
+A KISS-SLAM a hosszú futásban is nulla hurokzárást fogadott el. A teszt legígéretesebb külső jelöltje a FAST-LIO2-vonal, főleg az SN56/002 javulása és a hosszú út helyi szakaszhibái alapján. A teljes pályák közül a `VehicleTurn` egyezett a legjobban a gyártó rekonstrukciójával.
+
+## CT-ICP követési próba
+
+A 0,2 s-os keretekkel a robusztus vezetési profil az első két illesztés egyikénél hibával állt le mind a négy vizsgált felvételen. Az alap vezetési profil ugyanezt tette az SN56/004-en. Az 1,6 s-os keretekkel az alap profil az SN56/004-en 46, az SN56/002-n 75, az SN57/002 elején 91 elfogadott keret után állt le. Az utolsó közös pózon rendre 21,198, 161,077 és 12,109 m volt az eltérés. Ezek részpályák. A robusztus profil az álló kontroll 78 keretét végigfeldolgozta, a 73 közös pózon 0,060 m RMS-t és 0,045 m végponteltérést adott. A hosszabb, sűrűbb számítású robusztus próbákat a mozgó felvételeken a mért feldolgozási sebesség miatt megszakítottuk. Az SN57-en addig a 1,41 GB-os exportból 62 MB-ot olvasott be. A megszakított futások adatai kimaradtak a pontossági táblázatokból.
+
+## Megismétlés
+
+```powershell
+dotnet build Source/CloudScope.CommandChecks -c Release
+$checks = 'Source/CloudScope.CommandChecks/bin/Release/net10.0/CloudScope.CommandChecks.dll'
+$survey = 'D:/SLAM_PRJ_002'
+dotnet $checks --stonex-export-scans $survey D:/CloudScopeCache/scan.bin 0 10
+dotnet $checks --stonex-export-imu $survey D:/CloudScopeCache/samples.imu
+
+python -m pip install kiss-icp==1.3.0 small-gicp==1.0.1 scipy
+python scripts/benchmark_stonex_odometry.py kiss-icp D:/CloudScopeCache/scan.bin D:/CloudScopeCache/kiss.csv
+python scripts/benchmark_stonex_odometry.py small-gicp D:/CloudScopeCache/scan.bin D:/CloudScopeCache/gicp.csv --group 8
+
+$reference = (Get-ChildItem "$survey/REAL_SLAM/*.bin").FullName
+$baseline = 'D:/CloudScopeCache/X200GO_VehicleTurn_20261125/57_002/trajectory.csv'
+python scripts/compare_stonex_benchmark.py $reference $baseline D:/CloudScopeCache/kiss.csv D:/CloudScopeCache/gicp.csv --reference-minus-utc 18
+```
+
+A KISS-SLAM 0.0.2 tesztjéhez a Windowsra fordított wheel, `map-closures==2.2.0` és `open3d==0.19.0` kell. A futtató neve `kiss-slam`. A CT-ICP külön fordítandó a `scripts/benchmark_stonex_ct_icp.cpp` forrásból, a `CT_ICP` CMake-célhoz linkelve. A futtató ugyanazt a bináris exportot olvassa. Argumentumai sorrendben a bemenet, a kimeneti CSV, az időtartam (0 a teljes felvételhez), a csoport mérete és a vezetési profil (`default` vagy `robust`). A Windows build javításai, a teszt wheel és a futások itt maradtak meg: `D:/CloudScopeCache/X200GO_ExternalSLAM_20261125`.
+
+A FAST_LIO_PY-hoz külön Python 3.12 környezetben a `numpy==1.26.4`, `scipy==1.13.1`, `PyYAML==6.0.4` verziókat használtuk. A NumPy 2 eltérő kötegelt lineáris egyenletmegoldása az upstream kódban hibát adott. Windows alatt az upstream napló Unicode karaktereihez szükséges a UTF-8 mód. A futtató a pontokat és az IMU mintáit közös helyi időalapon adja át, hogy az upstream egyszeres pontosságú pontidői mellett is megmaradjon az időfelbontás. A kész pálya visszakapja az eredeti UTC-időalapot.
+
+```powershell
+git clone https://github.com/HViktorTsoi/FAST_LIO_PY
+git -C FAST_LIO_PY checkout 5041be98d15344621548e2267b45f4cd5d0cd3fc
+python -m pip install numpy==1.26.4 scipy==1.13.1 PyYAML==6.0.4
+$env:PYTHONUTF8 = '1'
+python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu D:/CloudScopeCache/fast-lio
+```
