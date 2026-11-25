@@ -170,6 +170,38 @@ A rögzített biasú SN57-próbában az előrejelzés nettó dőlési hozzájár
 
 Az SN57 naplói `57_002-gyro-500hz-gnss.txt`, `57_002-gyro-trace-budget.txt` és `57_002-prefix430-pin-bias-metrics.csv` néven szerepelnek a gyorsítótárban. A két független szenzorral készült összevetést a `57_002-gyro-gnss.png` ábra mutatja.
 
+## Az SN56 helyi visszajátszása
+
+A `D:/SN_00056` négy nyers felvételét közvetlenül a helyi példányból dolgoztuk fel. Mindegyik LiDAR- és IMU-export bájtról bájtra egyezett a korábbi `H:` meghajtóról készült exporttal. A négy új `VehicleTurn` pálya és álló IMU-napló is pontosan reprodukálta a korábbi futást. A Python-futtatások időpontjai egyeztek, a legnagyobb pozíciókülönbség egy tengelyen 5,1 nanométer alatt maradt. A `003` felvételen ebben a körben futott először a natív C++ FAST-LIO2 és a rögzített biasú Python-változat.
+
+A teljes futások pályáit az eredeti, `REAL_SLAM` mappában lévő gyári referenciához mértük. Az értékelés minden algoritmusnál ugyanazt a közös pózidősort és az első közös póz szerinti igazítást használja.
+
+| Felvétel | Közös pózok | VehicleTurn RMS / végpont (m) | FAST-LIO2 C++ RMS / végpont (m) | FAST_LIO_PY RMS / végpont (m) | Rögzített biasú Python RMS / végpont (m) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SN56/001 álló | 583 | 0,026 / 0,043 | 0,024 / 0,029 | 0,173 / 0,167 | 0,090 / 0,093 |
+| SN56/002 | 2132 | 4,602 / 9,589 | 2,434 / 4,098 | 1,222 / 2,324 | 2,001 / 3,250 |
+| SN56/003 | 2167 | 2,009 / 4,038 | 1,421 / 2,881 | 2,274 / 5,011 | 2,110 / 4,560 |
+| SN56/004 | 1514 | 1,143 / 1,451 | 1,838 / 3,202 | 2,167 / 3,477 | 1,709 / 2,721 |
+
+A C++ változat a `003` felvételen mind RMS-ben, mind végpontban jobb egyezést adott a gyári pályával a VehicleTurnnél. A VehicleTurn legrosszabb 100 m-es szakaszhibája itt 0,529 m, a C++-é 0,715 m. A legrosszabb 500 m-es szakaszra 2,271 m és 1,386 m adódott.
+
+A `003` alap Python-futás dőléseltérésének nettó irányában az IMU-előrejelzés +2,751°, a közvetlen LiDAR-frissítés −1,432° hozzájárulást adott. Az előrejelzés és a kezdeti biasú nyers giroszkóp különbségéből a naplózott bias +2,038°-ot magyarázott. A rögzített biasú futás saját nettó irányában az előrejelzés +0,641°, a LiDAR-frissítés +0,719°-ot adott. Így a bias rögzítése után a két lépés hozzájárulása átrendeződött, és a nettó dőléseltérés 1,319°-ról 1,359°-ra változott. A pozíció végponteltérése ugyanitt 5,011-ről 4,560 m-re csökkent. Az eltérés két összetevőjét mindkét futásban a saját nettó változás irányára vetítettük.
+
+### Két gyári rekonstrukció ugyanarról a 002 felvételről
+
+Az `Ultra_teszt_leNORTK.sprj` ugyanazokra a `SLAM_PRJ_002` nyers LiDAR- és IMU-fájlokra mutat. A projekt `optimised_odometry.txt` exportjában a kvaternió sorrendje `w,x,y,z`. Az átrendezést a fájlban szereplő XYZ Euler-szögekkel ellenőriztük, a legnagyobb forgatási eltérés 0,000051° alatt maradt. A négy algoritmust a két gyári pálya által egyaránt lefedett 2129 Python-pózidőponton, az első közös pózhoz igazítva értékeltük.
+
+| Algoritmus | Eredeti gyári RMS / végpont (m) | Ultra gyári RMS / végpont (m) |
+| --- | ---: | ---: |
+| VehicleTurn | 4,591 / 9,585 | 2,432 / 5,411 |
+| FAST-LIO2 C++ | 2,431 / 4,112 | 0,609 / 1,229 |
+| FAST_LIO_PY | 1,220 / 2,319 | 1,523 / 2,584 |
+| FAST_LIO_PY rögzített biasszal | 1,999 / 3,246 | 1,233 / 2,357 |
+
+Ezen a közös időablakon maguknak a gyári pályáknak a végpontjai 4,220 m-re vannak egymástól. Az Ultra pálya végponteltéréséből a gyári Z tengelyen +3,831 m az orientáció és +0,384 m a helyi elmozdulások hozzájárulása. A választott gyári pályától függ, melyik FAST-LIO-változat egyezik a legjobban, és az is, hogy a rögzített bias javításnak látszik-e a `002` felvételen. Az Ultra második gyári feldolgozás ugyanarról a felvételről. Az abszolút pontosság értékeléséhez független referencia szükséges.
+
+A teljes futások naplói a `D:/CloudScopeCache/X200GO_SN56_LocalValidation_20261125` mappában vannak. A `summary.csv` a négy felvételt összesíti, az `56_002/ultra-reference-comparison.csv` a két gyári pályán végzett közös összevetést tartalmazza.
+
 ## Megismétlés
 
 ```powershell
