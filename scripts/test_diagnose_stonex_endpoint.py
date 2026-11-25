@@ -9,6 +9,7 @@ from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation, Slerp
 
 from diagnose_stonex_endpoint import attitude_controls, diagnose, endpoint_terms, held_position_intervals
+from diagnose_stonex_gyro import integrate, rotation_prefix, split_vertical
 from diagnose_stonex_motion_tilt import classify, tilt_degrees
 from check_stonex_trajectory import REFERENCE, compare_stationary_up, segment_errors
 from compare_stonex_directions import compare_directions, first_sustained
@@ -16,6 +17,25 @@ from check_stonex_submaps import differences
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_gyro_integration_keeps_body_rotation_order(self):
+        steps = Rotation.from_euler("xyz", [[30, 0, 0], [0, 40, 0], [0, 0, 50], [8, 9, 7]], degrees=True)
+        actual = Rotation.from_quat(rotation_prefix(steps.as_quat()))
+        expected = [steps[0]]
+        for step in steps[1:]:
+            expected.append(expected[-1] * step)
+        assert_allclose((actual.inv() * Rotation.concatenate(expected)).magnitude(), 0, atol=1e-12)
+        integrated = integrate(np.arange(6.), np.tile([0, .2, 0], (6, 1)))
+        assert_allclose(integrated([2.5, 5]).as_rotvec(), [[0, .5, 0], [0, 1, 0]], atol=1e-12)
+
+    def test_constant_inherited_tilt_is_charged_to_the_start_of_a_window(self):
+        t = np.arange(4.)
+        att = Rotation.from_euler("y", [0., 10., 10., 10.], degrees=True)
+        body_steps = np.tile([1., 0., 0.], (3, 1))
+        xyz = np.vstack(([0, 0, 0], np.cumsum(att[:-1].apply(body_steps), axis=0)))
+        poses = np.column_stack((t, xyz, att.as_quat()))
+        reference = {"xyz": np.column_stack((t, np.zeros((4, 2)))), "xyzw": Rotation.identity(4).as_quat()}
+        assert_allclose(split_vertical(t, poses, reference, t, 1, 3), [-2*np.sin(np.radians(10)), 0], atol=1e-12)
+
     def test_motion_sign_is_relative_to_the_rigs_dominant_body_axis(self):
         attitude = Rotation.from_euler("xyz", [20, -30, 40], degrees=True)
         body_velocity = np.vstack((np.tile([0, -2, 0], (12, 1)), [0, .8, 0], [0, 0, 0], [.45, .3, 0]))

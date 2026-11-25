@@ -127,6 +127,49 @@ Az SN57/002 végpontján az előremeneti lépések −82,995 m-rel, az állónak
 
 A részletes idősort a `57_002-motion-tilt.csv`, az ábrát a `57_002-motion-tilt.png` tartalmazza a benchmark gyorsítótárában. A három kontroll azonos nevű CSV-i a felvétel azonosítójával kezdődnek.
 
+## A dőlés ellenőrzése a nyers IMU-val és GNSS-szel
+
+A nyers giroszkópot testkoordinátákban integráltuk. Az SN57 közös időszakában a legnagyobb mintaköz 1,02 ms. A 200 és 500 Hz-re újramintavételezett integrációt az első igazolt állásban mért állandó biasszal és az állások közé interpolált biasszal is lefuttattuk. A dőlést minden vizsgált ablak kezdetén közös orientációhoz kötöttük, így a táblázat a helyi dőlésváltozás eltérését méri. A szűrő IMU-előrejelzést és iterált LiDAR-frissítést végez. A két lépés állapotát a FAST_LIO_PY külön naplózza. [FAST-LIO2, az állapotbecslés leírása](https://arxiv.org/abs/2107.06829)
+
+| SN57/002 időablak (s) | C++ eltérése a gyáritól | C++ eltérése az állásokból becsült biasú giroszkóptól, 500 Hz | Gyári eltérés ugyanettől a giroszkóptól |
+| --- | ---: | ---: | ---: |
+| 1124–1134 | 0,904° | 0,273° | 0,676° |
+| 1264–1273,8 | 1,001° | 0,100° | 0,902° |
+| 1614–1824 | 0,896° | 1,352° | 1,630° |
+| 2093,8–2104 | 1,020° | 0,137° | 0,956° |
+
+A két korábban kiemelt rövid dőlésváltozásnál a C++ és a `VehicleTurn` követte szorosabban a nyers giroszkópot. A ±250 ms-os érzékenységi próbában az 1264 s-nál kezdődő gyári eltérés +240 ms giroszkóp-időeltolásnál volt legkisebb, a 2093,8 s-nál kezdődő eltérés −155 ms-nál. Mindkét kiugrás magyarázatához további információ kell a gyári pózok időzítéséről és simításáról.
+
+A 1614–1824 s között keletkezett −39,875 m-es orientációs magassági tagból −37,707 m a kezdőponton már meglévő tájolási eltérésből származik. A szakaszon belüli tájolásváltozás további −2,169 m-t adott hozzá. A 19 egymást követő álláspárnál az álló gyorsulásmérőből becsült függőlegessel szemben a fix kezdeti biasú giroszkóp RMS-eltérése 0,589°, az interpolált biasúé 1,067°. Ebben az adatsorban az egyszerű interpoláció növelte a hibát.
+
+A nyers GNSS 2201 közös, 1-es minőségkódú GGA-magasságot adott. A pályák függőlegesét az első közös állás gyorsulásméréséhez igazítottuk, és az 1614, illetve 1824 s körüli ±5 s-os ablakok magasságmediánjainak különbségét számoltuk. A gyári pálya −13,32 m-t, a VehicleTurn −19,27 m-t, a nyers GNSS −34,81 m-t, a C++ −53,13 m-t és a Python −81,51 m-t adott. Az első három állásból számolt függőlegessel is ugyanez a sorrend. A nyers GNSS önálló megoldásának pontosságát itt nem igazoltuk, ezért a nagy eltérés irányának és nagyságrendjének ellenőrzésére használjuk. Egy hibás formátumú GGA-rekord kimaradt.
+
+### Az előrejelzés és a LiDAR-frissítés szétbontása
+
+Az SN57/002 első 850 s-os Python-futásában 3831 közös pózhoz mentettük a LiDAR-frissítés előtti és utáni állapotot. A naplózott végső orientáció egyezett a kimeneti pályával, és a pálya a korábbi teljes futás azonos részével is egyezett a közös időpontokon számolt mutatók szerint. A dőléseltérés két előjeles komponensét a teljes változás irányára vetítettük, hogy a tagok összeadhatók legyenek.
+
+| A 83,8–849,8 s közötti nettó dőléseltérés összetevője | Szög |
+| --- | ---: |
+| Az első állás biasával korrigált nyers giroszkóp, képkockánként az előző szűrt pózból indítva | +1,126° |
+| A naplózott szűrőbias többlethatása ugyanazon giroszkóplépéseken | +6,549° |
+| Az IMU-előrejelzés fennmaradó tagja | −0,109° |
+| A közvetlen LiDAR-pózfrissítések nettó hatása | −0,234° |
+| Nettó változás | 7,331° |
+
+A bias többlethatását a naplózott és az első állásból becsült bias különbségével számoltuk. Minden giroszkóplépés két oldalán a fél időlépés korrekcióját alkalmaztuk. Az előrejelzés közvetlenül ezt a biast használja, miközben a bias értékét a korábbi LiDAR-frissítések is alakítják. A számítás a hiba felhalmozódásának útját mutatja a Python-változatban. Annak oka még nyitott, hogy a szűrő miért ilyen biasértéket becsül.
+
+Külön ellenpróbában minden IMU-előrejelzéshez az első összefüggő állás giroszkópbiasának mediánját adtuk meg. A LiDAR-frissítés és a kovariancia számítása a szűrő eredeti eljárását követte. A gyári pályához mért eredmények a két futás közös időpontjain, az első közös póz szerinti igazítás után készültek.
+
+| Felvétel | Eredeti RMS / végpont (m) | Rögzített előrejelzési bias RMS / végpont (m) |
+| --- | ---: | ---: |
+| SN57/002 első 430 s | 2,241 / 5,901 | 2,579 / 6,819 |
+| SN56/002 | 1,222 / 2,324 | 2,001 / 3,250 |
+| SN56/004 | 2,167 / 3,477 | 1,709 / 2,721 |
+
+A rögzített biasú SN57-próbában az előrejelzés nettó dőlési hozzájárulása +0,444°, a közvetlen LiDAR-pózfrissítéseké +2,465° volt a 83,8–429,8 s közötti közös pályán. A kettő együtt 2,910° a kerekítés előtt. A szűrő új állapota és az abból épített térkép is változott, így a frissítések átvették a dőléseltérés nagyobb részét. A rögzített bias az egyik rövid felvételen javított, a másik két próbán nőtt a végponteltérés. Az új adatsoron külön ellenőrizhető, hogy a becsült bias és a LiDAR-frissítés közti visszacsatolás ismét előáll-e.
+
+Az SN57 naplói `57_002-gyro-500hz-gnss.txt`, `57_002-gyro-trace-budget.txt` és `57_002-prefix430-pin-bias-metrics.csv` néven szerepelnek a gyorsítótárban. A két független szenzorral készült összevetést a `57_002-gyro-gnss.png` ábra mutatja.
+
 ## Megismétlés
 
 ```powershell
@@ -182,4 +225,16 @@ A menetirányhoz és a dőlés idősorához a teljes C++ és Python benchmarkpá
 $stationary = Join-Path (Split-Path $baseline) 'stationary_imu.csv'
 $gnss = (Get-ChildItem "$survey/*Rtk.dfnav").FullName
 python scripts/diagnose_stonex_motion_tilt.py $reference "$cache/cpp_sync_57_002_full.csv" "$cache/lio_57_002_g1/trajectory.csv" $baseline $stationary --reference-minus-utc 18 --gnss $gnss --output "$cache/57_002-motion-tilt-repeat.csv"
+```
+
+```powershell
+python scripts/diagnose_stonex_gyro.py $reference "$cache/cpp_sync_57_002_full.csv" "$cache/lio_57_002_g1/trajectory.csv" $baseline $stationary "$cache/57_002.imu" --reference-minus-utc 18 --rate 500 --gnss $gnss --window 1264 1273.8 --window 1614 1824 --window 2093.8 2104
+```
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/py-trace-850" --seconds 850 --trace-updates
+python scripts/diagnose_stonex_gyro.py $reference "$cache/cpp_sync_57_002_full.csv" "$cache/py-trace-850/trajectory.csv" $baseline $stationary D:/CloudScopeCache/samples.imu --reference-minus-utc 18 --rate 500 --updates "$cache/py-trace-850/updates.csv"
+python scripts/benchmark_stonex_fast_lio.py FAST_LIO_PY D:/CloudScopeCache/scan.bin D:/CloudScopeCache/samples.imu "$cache/py-fixed-bias-430" --seconds 430 --trace-updates --prediction-gyro-bias 0.000365976480 -0.000925453670 -0.000005714240
 ```

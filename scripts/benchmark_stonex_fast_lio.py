@@ -1,6 +1,7 @@
 """Adapt the X200GO export to the offline FAST_LIO_PY inputs."""
 
 import argparse
+import csv
 from itertools import chain
 from pathlib import Path
 import struct
@@ -76,6 +77,66 @@ class StonexInput:
         pass
 
 
+def trace_lidar_updates(fastlio, utc_offset, stream):
+    """Record the states on either side of the unmodified LiDAR update."""
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(["unix_time_utc", "matches", "rotation_info_ratio",
+                     *(f"{phase}_{field}" for phase in ("pred", "post") for field in
+                       ("qx", "qy", "qz", "qw", "bg_x", "bg_y", "bg_z", "ba_x", "ba_y", "ba_z",
+                        "gravity_x", "gravity_y", "gravity_z"))])
+    process = fastlio.ImuProcess.process
+    update = fastlio.update_iterated
+    time = None
+
+    def record_time(processor, measurement, state):
+        nonlocal time
+        time = measurement["lidar_end"] + utc_offset
+        return process(processor, measurement, state)
+
+    def state_row(state):
+        return [*Rotation.from_matrix(state.rot).as_quat(), *state.bg, *state.ba, *state.grav]
+
+    def record_update(state, propagated, measure, *args, **kwargs):
+        predicted = state_row(propagated)
+        jacobian = None
+
+        def record_measurement(state, converge):
+            nonlocal jacobian
+            h, residual, valid = measure(state, converge)
+            if valid:
+                jacobian = h
+            return h, residual, valid
+
+        result = update(state, propagated, record_measurement, *args, **kwargs)
+        ratio = np.nan
+        matches = 0 if jacobian is None else len(jacobian)
+        if matches:
+            # Remove translation from the point-to-plane angular information.
+            information = jacobian[:, :6].T @ jacobian[:, :6]
+            cross = information[:3, 3:]
+            angular = information[3:, 3:] - cross.T @ np.linalg.pinv(information[:3, :3]) @ cross
+            eigen = np.linalg.eigvalsh(angular)
+            if eigen[-1] > 0:
+                ratio = max(0., eigen[0]) / eigen[-1]
+        writer.writerow([time, matches, ratio, *predicted, *state_row(result)])
+        return result
+
+    fastlio.ImuProcess.process = record_time
+    fastlio.update_iterated = record_update
+
+
+def pin_prediction_gyro_bias(fastlio, bias):
+    process = fastlio.ImuProcess.process
+
+    def predict_with_bias(processor, measurement, state):
+        # Keep the filter's update and covariance intact. Override only the
+        # nominal bias used to propagate and deskew the next scan.
+        state.bg = bias.copy()
+        return process(processor, measurement, state)
+
+    fastlio.ImuProcess.process = predict_with_bias
+
+
 def replay(args):
     sys.path.insert(0, str(args.upstream.resolve()))
     import fastlio
@@ -98,10 +159,20 @@ def replay(args):
         fastlio.ImuProcess.imu_init = init_from_prior
     args.output.mkdir()
     # LiDAR points and IMU axes are already rotated into the same calibrated frame.
-    lever_arm = np.asarray(args.lever_arm)
-    fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
-                point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
-                num_max_init=args.imu_init_samples)
+    lever_arm = np.asarray(args.lever_arm, dtype=np.float64)
+    if args.prediction_gyro_bias is not None:
+        pin_prediction_gyro_bias(fastlio, np.asarray(args.prediction_gyro_bias))
+    def run():
+        fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
+                    point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
+                    num_max_init=args.imu_init_samples)
+
+    if args.trace_updates:
+        with (args.output / "updates.csv").open("x", encoding="utf-8", newline="") as stream:
+            trace_lidar_updates(fastlio, capture.clock, stream)
+            run()
+    else:
+        run()
     trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
     if len(trajectory) < 2 or trajectory.shape[1] != 8 or not np.isfinite(trajectory).all():
         raise ValueError("FAST_LIO_PY did not produce a usable trajectory")
@@ -125,6 +196,9 @@ if __name__ == "__main__":
                         help="use this verified stationary prefix for offline IMU initialization")
     parser.add_argument("--lever-arm", nargs=3, type=float, default=(0, 0, 0), metavar=("X", "Y", "Z"),
                         help="LiDAR origin in the aligned IMU axes, in meters")
+    parser.add_argument("--trace-updates", action="store_true", help="write IMU prediction and LiDAR update states")
+    parser.add_argument("--prediction-gyro-bias", nargs=3, type=float, metavar=("X", "Y", "Z"),
+                        help="use this fixed bias in rad/s for scan propagation and deskew")
     args = parser.parse_args()
     if args.group < 1 or args.group > 20 or not np.isfinite(args.seconds) or args.seconds < 0:
         parser.error("expected 1–20 source scans per frame and a nonnegative duration")
@@ -134,4 +208,6 @@ if __name__ == "__main__":
         parser.error("expected a nonnegative stationary IMU prior duration")
     if not np.isfinite(args.lever_arm).all():
         parser.error("expected a finite lever arm")
+    if args.prediction_gyro_bias is not None and not np.isfinite(args.prediction_gyro_bias).all():
+        parser.error("expected a finite gyro bias")
     replay(args)
