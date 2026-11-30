@@ -94,20 +94,36 @@ def update_from_stop(state, mode, world_up, block, fastlio):
         apply_measurement(state, ATTITUDE, h, observed - predicted, TILT_SIGMA, fastlio.A_matrix, tangent)
 
 
-def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stream):
+def overlap_points(ikdtree, old_rotation, state, radius):
+    """Move the previous scan neighbourhood with the restart pose."""
+    # Upstream FAST_LIO_PY keeps recent map insertions outside the committed tree.
+    ikdtree._commit_pending()
+    old_origin = state.pos + old_rotation @ state.offset_T
+    relative = ikdtree._pts - old_origin
+    near = relative[np.einsum("ij,ij->i", relative, relative) <= radius**2]
+    if not len(near):
+        raise ValueError("No previous map points inside the requested overlap radius")
+    new_origin = state.pos + state.rot @ state.offset_T
+    return near @ (state.rot @ old_rotation.T).T + new_origin
+
+
+def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stream, overlap_radius=0):
     initial, target, held_out = select_blocks(verified_blocks(imu_log), origin + after)
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(["mode", "phase", "unix_time_utc", "anchor_start_utc", "anchor_end_utc", "block_start_utc",
                      "block_end_utc", "holdout_start_utc", "holdout_end_utc", "up_x", "up_y", "up_z",
-                     "qx", "qy", "qz", "qw", "bg_x", "bg_y", "bg_z", "old_map_points", "seed_points"])
+                     "qx", "qy", "qz", "qw", "bg_x", "bg_y", "bg_z", "old_map_points", "seed_points",
+                     "overlap_radius_m", "transferred_points"])
     process, update = fastlio.ImuProcess.process, fastlio.update_iterated
     rebuild_map = mode in ("submap", "submap-gravity")
     seed_state = None
+    old_rotation = None
     time, world_up, applied = None, None, False
 
-    def record(phase, state, old_points="", seed_points=""):
+    def record(phase, state, old_points="", seed_points="", transferred=""):
         writer.writerow([mode, phase, time, *initial[:2], *target[:2], *held_out[:2], *world_up,
-                         *Rotation.from_matrix(state.rot).as_quat(), *state.bg, old_points, seed_points])
+                         *Rotation.from_matrix(state.rot).as_quat(), *state.bg, old_points, seed_points,
+                         overlap_radius, transferred])
 
     def record_time(processor, measurement, state):
         nonlocal time
@@ -115,7 +131,7 @@ def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stre
         return process(processor, measurement, state)
 
     def update_after_lidar(*args, **kwargs):
-        nonlocal world_up, applied, seed_state
+        nonlocal world_up, applied, seed_state, old_rotation
         state = update(*args, **kwargs)
         if applied:
             return state
@@ -128,6 +144,8 @@ def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stre
                 raise ValueError("No LiDAR update near the selected stationary block")
 
             record("before", state)
+            if overlap_radius:
+                old_rotation = state.rot.copy()
             if mode != "submap":
                 observation = "gravity-align" if mode == "submap-gravity" else mode
                 update_from_stop(state, observation, world_up, target, fastlio)
@@ -150,8 +168,14 @@ def install_stationary_update(fastlio, clock, origin, mode, imu_log, after, stre
             old_points = ikdtree.validnum()
             # The scan is already transformed with the new output pose. Build
             # clears the committed tree and pending buffer in the upstream map.
-            ikdtree.Build(feats_down_world)
-            record("after", seed_state, old_points, ikdtree.validnum())
+            seed = feats_down_world
+            transferred = 0
+            if overlap_radius:
+                nearby = overlap_points(ikdtree, old_rotation, seed_state, overlap_radius)
+                transferred = len(nearby)
+                seed = np.vstack((nearby, feats_down_world))
+            ikdtree.Build(seed)
+            record("after", seed_state, old_points, ikdtree.validnum(), transferred)
             seed_state = None
             applied = True
 

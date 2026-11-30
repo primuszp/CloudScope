@@ -316,6 +316,56 @@ Az SN57 nyers GGA-magasságai eltérnek a gyári magasságváltozástól ezen a 
 
 A naplók és az `stonex-submap-restart-sn57.png` ábra a `D:/CloudScopeCache/X200GO_SubmapRestartStudy_20261125` mappában találhatók.
 
+## Átfedéses térképcsere az SN57/002 és az SN56/003–004 felvételeken
+
+A FAST_LIO_PY korábbi megállási próbáját felvételenként két új visszajátszással egészítettük ki. A beavatkozás pillanatában a LiDAR origója körüli 30 m sugarú gömbből átvittük a régi térkép pontjait, beleértve a keresőfába még be nem illesztett pontokat is. A sima ágon az eredeti pózban használtuk őket. A dőléskorrigált ágon ugyanazokat a pontokat a régi LiDAR-pózból az újba transzformáltuk. Mindkét térképhez hozzáadtuk az aktuális mozgáskompenzált pásztázást. A 30 m-es sugarat a három pálya kiértékelése előtt választottuk.
+
+A pályahibát a térképcsere előtti utolsó közös pózhoz igazítva, mintegy 160 s-on mértük. A megmaradó korrekció a korrigált és a sima ág orientációkülönbségének vetülete az induló dőléskorrekció tengelyére. A 100% feletti értéknél a két pálya orientációja ezen a tengelyen tovább távolodott egymástól. A tényleges dőléshibáról külön információt ad a szűrőfrissítéshez fel nem használt álló IMU-blokk és a következő igazolt megállás.
+
+| Felvétel | Átvitt pont + aktuális pásztázás | Induló → megmaradó korrekció kb. 160 s-nál | Dőléshiba a félretett blokkban, alap / átfedés korrigálva | Dőléshiba a következő állásban, alap / átfedés korrigálva |
+| --- | ---: | ---: | ---: | ---: |
+| SN57/002 | 82 765 + 2 768 | 2,315° → 2,450° (105,9%) | 2,256° / 0,429° | 3,811° / 1,634° |
+| SN56/003 | 153 557 + 4 687 | 0,568° → 0,682° (120,0%) | 0,314° / 0,201° | 0,525° / 0,690° |
+| SN56/004 | 110 065 + 2 976 | 0,099° → 0,060° (60,3%) | 0,269° / 0,309° | 1,149° / 1,096° |
+
+Az SN57 első öt pásztázása után 2,153° volt a két átfedéses ág közötti dőléskülönbség. Az egypásztázásos új térképnél ugyanez 1,838°, a régi térképhez visszaillesztve 0,009° volt. A következő állás közepe az SN57-en 175,4 s, az SN56/003-on 74,2 s, az SN56/004-en 240,6 s után következett. Az SN57-en az alapfutáshoz képest mindkét álló ellenőrzés számottevő javulást mutatott. A korábbi egypásztázásos, korrigált futás dőléshibái (0,412° és 1,566°) valamivel kisebbek voltak az átfedéssel mérteknél.
+
+A cellák a gyári pályától mért **helyi végponteltérést / legrosszabb 100 m-es szakaszhibát** adják méterben.
+
+| Felvétel | Alapfutás | Egy pásztázás, sima | Egy pásztázás, korrigált | 30 m átfedés, sima | 30 m átfedés, korrigált |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SN57/002 | 1,333 / 0,445 | 1,813 / 0,443 | 4,307 / 0,927 | 1,281 / 0,503 | 2,718 / 0,561 |
+| SN56/003 | 2,009 / 0,328 | 2,388 / 0,634 | 3,841 / 0,682 | 1,908 / 0,429 | 3,499 / 0,595 |
+| SN56/004 | 1,592 / 0,382 | 1,701 / 0,496 | 2,074 / 0,605 | 1,714 / 0,369 | 1,829 / 0,440 |
+
+Az átfedés mindhárom korrigált futásban csökkentette a végponteltérést és a legrosszabb 100 m-es hibát az egypásztázásos indításhoz képest. A térképcsere nélküli FAST_LIO_PY-alapfutás mindhárom felvételen kisebb értéket adott mindkét mutatónál. Az SN57-en a dőléskorrekció bekapcsolása azonos átfedés mellett 1,281 m-ről 2,718 m-re növelte a végponteltérést. Az SN57 nyers GGA-magasságváltozása −13,737 m, a gyári pályáé −4,912 m, az átfedéses sima és korrigált futásé −18,088 m és −15,203 m volt. A 160 közös GGA-minta minőségkódja 1 volt. A függőleges pontosság megítélését továbbra is korlátozza a független magassági referencia hiánya.
+
+Mind a hat új pálya egyezett a saját alapfutásával a beavatkozás előtt, azonos pózidőpontokon folytatódott, és a térképcserénél 0,000 mm pozícióugrást adott a napló felbontásán. Az SN57-ből az első 653 s-ot, az SN56-kontrollokból a teljes felvételt játszottuk vissza. Az SN57 4,61 km-es teljes útvonalának végponteltérését ez a próba nem mérte. Naplók, pályák és az idősorokat bemutató `Stonex_atfedes_30m.png` ábra: `artifacts/X200GO_SubmapOverlap_20261130/`.
+
+### Miért nő a helyi végponteltérés, ha a függőleges javul?
+
+A meglévő átfedéses párokat bontottuk fel, új visszajátszás nélkül. A végponteltérést a gyári térkép tengelyein vízszintes normára és előjeles függőleges részre osztottuk. A sima és a korrigált ág közötti különbséget pontosan két tagra bontottuk: ugyanazon testkoordinátás lépések eltérő orientációval vetítve, illetve maguknak a LiDAR-ból becsült testkoordinátás lépéseknek a változása. A két tag sorrendjét felcserélve legfeljebb 3 mm különbség adódott.
+
+| Felvétel | Végpont sima → korrigált (vízsz. / függ.) | Különbség | Vetítés | Lépésváltozás |
+| --- | ---: | ---: | ---: | ---: |
+| SN57/002 | 0,945 / −0,864 → 1,832 / +2,008 | 3,011 | 3,004 (függ. +2,864) | 0,036 |
+| SN56/003 | 0,661 / +1,790 → 0,809 / +3,404 | 1,641 | 1,638 (függ. +1,616) | 0,029 |
+| SN56/004 | 0,895 / −1,461 → 0,859 / −1,615 | 0,159 | 0,170 (függ. −0,154) | 0,043 |
+
+A sima és a korrigált ág testkoordinátás lépései szinte azonosak. Az SN57 421,8 m-es útján a lépések összegzett eltérése 4,4 cm, lépésenkénti RMS-e 12,8 mm. **A növekmény lényegében teljes egészében az orientáció különbségéből adódik.** Az SN57-en a két ág között végig 2,32–2,45° a dőléskülönbség, ennek nagyobb része azonban a haladási irány körüli forgatás. A 418 m-es vízszintes húron csak 0,39°-os hosszirányú lejtésként jelenik meg, ez +2,86 m függőleges eltérést okoz.
+
+A helyi mérőszám a csere előtti utolsó pózban a becslő orientációját a gyári orientációhoz igazítja. Az SN57-en ez az igazítás a becslő saját függőlegesét 2,49°-kal, a húr irányában 1,70°-kal forgatja el a gyári +Z felé. Egy vízszintes, 418 m-es húron ez +12,38 m függőleges eltolásnak felel meg. A mérőszám tehát a gyári pálya csere előtti dőlését tekinti helyesnek, és minden ettől eltérő későbbi dőlésjavítást hibaként számol. A gyári orientáció nem vízszintes az igazolt megállásokban. Felvételenként egy állandó test–gyári tengelyforgatást illesztettünk a gyorsulásmérő álló függőlegeséhez. Ennek maradéka az SN57 19 megállásában 1,31° RMS, 0,96° medián, legfeljebb 2,62°. A félretett blokkban a gyári pálya 0,96°, a sima ág 2,30°, a korrigált ág 0,12° dőléshibát mutatott. A következő megállásban ugyanez 0,59°, 4,14° és 1,78° volt. Az SN56/003 8 megállásában a gyári maradék 0,31° RMS. Az SN56/004-ben csak két megállás van, ott ezt nem lehetett meghatározni.
+
+A saját függőlegesben mért magasságváltozást a csere előtti megállástól az ablak utolsó 5 s-áig mértük. A két forrás eltérését külön mutatjuk.
+
+| Felvétel | Nyers GNSS − gyári | Sima − GNSS | Korrigált − GNSS | Sima − gyári | Korrigált − gyári |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SN57/002 | −8,825 (1,21° a 418 m-es húron) | −4,351 | −1,466 | −13,176 | −10,291 |
+| SN56/003 | −1,506 (0,49° a 176 m-es húron) | +0,058 | +1,614 | −1,449 | +0,107 |
+| SN56/004 | −3,079 (0,52° a 339 m-es húron) | −0,110 | −0,282 | −3,189 | −3,361 |
+
+**Következtetés.** Az SN57-en a 1,281 → 2,718 m-es növekedés nem a LiDAR-odometria romlásából fakad. A korrekció ugyanazt a becsült mozgást a gyorsulásmérő szerinti függőlegeshez közelebb vetíti. Ez a nyers GNSS-magasságváltozáshoz képest 4,35 m-ről 1,47 m-re csökkenti az eltérést. A gyári pálya dőlésétől viszont eltávolít, ami a helyi mérőszámban hibaként jelenik meg. A gyári pálya magasságváltozása 8,8 m-rel tér el a nyers GNSS-étől, és álló helyzetben sem vízszintes. Az SN57-en ezért a gyári pályához mért helyi végponteltérés nem alkalmas a dőléskorrekció megítélésére. Az SN56/003 ellenpélda. Ott a sima ág egyezett a GNSS-magassággal (+0,06 m), a korrigált ág 1,61 m-rel eltávolodott tőle, és a következő megállásban a dőléshiba is nőtt. Az SN56/004-en a hatás 0,2 m alatti. A GNSS-magasság minőségkódja mindenhol 1, a pontossága nincs igazolva. A felbontás alapján a további változatokat a helyi végponteltérés mellett a saját függőlegesben mért magasságváltozással és a félretett álló dőlésellenőrzéssel együtt kell értékelni. A vízszintes és függőleges komponenst külön kell közölni. Az eredmények: `artifacts/X200GO_SubmapOverlap_20261130/*-pair-diagnosis.txt`.
+
 ## Megismétlés
 
 ```powershell
@@ -369,6 +419,55 @@ foreach ($mode in @('submap', 'submap-gravity')) {
 }
 python scripts/score_stonex_stationary_update.py "$base/lio_57_002_trace_v2" "$stopStudy/57_002-gravity-repeat" "$stopStudy/57_002-bias-repeat" "$vehicle/stationary_imu.csv" "$base/57_002.imu" $reference --reference-minus-utc 18 --gravity-align "$stopStudy/57_002-gravity-align-repeat" --submaps "$restart/57_002-submap-repeat" "$restart/57_002-submap-gravity-repeat" --gnss 'D:/SLAM_PRJ_002/20260707-174626_Rtk.dfnav'
 ```
+
+A 30 m-es átfedéses próba megismétléséhez a repó gyökeréből indítsuk az alábbi parancsokat. A kiértékelőnek az előbbi álló IMU-próba és az egypásztázásos térképcsere eredményeire is szüksége van. A kimenethez új mappát adjunk meg.
+
+```powershell
+$cacheRoot = 'D:/CloudScopeCache'
+$base = "$cacheRoot/X200GO_ExternalSLAM_20261125"
+$stopStudy = "$cacheRoot/X200GO_StopUpdateStudy_20261125"
+$restart = "$cacheRoot/X200GO_SubmapRestartStudy_20261125"
+$out = 'artifacts/X200GO_SubmapOverlap_repeat'
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+$env:PYTHONPATH = "$base/fast-deps"
+$env:PYTHONUTF8 = '1'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+foreach ($id in @('57_002', '56_003', '56_004')) {
+    $extraScore = @()
+    $duration = @()
+    if ($id -eq '57_002') {
+        $survey = 'D:/SLAM_PRJ_002'
+        $scan = "$base/57_002.bin"
+        $imu = "$base/57_002.imu"
+        $stationary = "$cacheRoot/X200GO_VehicleTurn_20261125/57_002/stationary_imu.csv"
+        $baselineDir = "$base/lio_57_002_trace_v2"
+        $after = 465
+        $duration = @('--seconds', 653)
+        $extraScore = @('--gnss', (Get-Item "$survey/*Rtk.dfnav").FullName)
+    } else {
+        $survey = 'D:/SN_00056/SLAM_PRJ_' + $id.Substring(3)
+        $local = "$cacheRoot/X200GO_SN56_LocalValidation_20261125/$id"
+        $scan = "$local/scans.bin"
+        $imu = "$local/samples.imu"
+        $stationary = "$local/vehicle/stationary_imu.csv"
+        $baselineDir = "$local/python"
+        $after = 60
+    }
+    foreach ($mode in @('submap', 'submap-gravity')) {
+        python scripts/benchmark_stonex_fast_lio.py "$base/FAST_LIO_PY" $scan $imu "$out/$id-$mode" @duration --trace-updates --stationary-update $mode --stationary-imu $stationary --stationary-after $after --submap-overlap-radius 30
+        if ($LASTEXITCODE -ne 0) { throw "Overlap replay failed for $id $mode" }
+    }
+    $reference = (Get-Item "$survey/REAL_SLAM/*.bin").FullName
+    python scripts/score_stonex_stationary_update.py $baselineDir "$stopStudy/$id-gravity" "$stopStudy/$id-bias" $stationary $imu $reference --reference-minus-utc 18 --submaps "$restart/$id-submap" "$restart/$id-submap-gravity" --overlap-submaps "$out/$id-submap" "$out/$id-submap-gravity" @extraScore > "$out/$id-score.txt"
+    if ($LASTEXITCODE -ne 0) { throw "Overlap scoring failed for $id" }
+    $gnss = (Get-Item "$survey/*Rtk.dfnav").FullName
+    python scripts/diagnose_stonex_overlap_pair.py "$out/$id-submap" "$out/$id-submap-gravity" $stationary $reference --gnss $gnss --reference-minus-utc 18 > "$out/$id-pair-diagnosis.txt"
+    if ($LASTEXITCODE -ne 0) { throw "Overlap pair diagnosis failed for $id" }
+}
+```
+
+A párbontás a kész átfedéses futásokon önállóan is lefut. Ehhez a fenti ciklusban csak az utolsó három sor kell, `$out` helyén `artifacts/X200GO_SubmapOverlap_20261130` mappával.
 
 A KISS-SLAM 0.0.2 tesztjéhez a Windowsra fordított wheel, `map-closures==2.2.0` és `open3d==0.19.0` kell. A futtató neve `kiss-slam`. A CT-ICP külön fordítandó a `scripts/benchmark_stonex_ct_icp.cpp` forrásból, a `CT_ICP` CMake-célhoz linkelve. A futtató ugyanazt a bináris exportot olvassa. Argumentumai sorrendben a bemenet, a kimeneti CSV, az időtartam (0 a teljes felvételhez), a csoport mérete és a vezetési profil (`default` vagy `robust`). A Windows build javításai, a teszt wheel és a futások itt maradtak meg: `D:/CloudScopeCache/X200GO_ExternalSLAM_20261125`.
 

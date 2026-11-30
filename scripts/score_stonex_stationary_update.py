@@ -61,12 +61,11 @@ def report_first_updates(base, aligned, event, hold_end, up, comparison):
           f"{(pred-post[:-1]).sum():+.5f} / {(post[1:]-pred).sum():+.5f} deg")
 
 
-def verify_submaps(trajectories, updates, event):
-    modes = ("submap", "submap-gravity")
+def verify_submaps(trajectories, updates, event, modes):
     point_counts = [vector(updates[mode][1], ("old_map_points", "seed_points")) for mode in modes]
     if not np.array_equal(*point_counts) or np.any(point_counts[0] < 5):
         raise ValueError("Restart trials must replace an identical map with the same number of seed points")
-    print(f"Map restart: {point_counts[0][0]:.0f} previous points replaced by {point_counts[0][1]:.0f} seed points")
+    print(f"{modes[0]} restart: {point_counts[0][0]:.0f} previous points replaced by {point_counts[0][1]:.0f} seed points")
     base = trajectories["baseline"]
     for mode in modes:
         candidate = trajectories[mode]
@@ -78,6 +77,21 @@ def verify_submaps(trajectories, updates, event):
             raise ValueError(f"{mode} is missing the seed pose")
         shift = np.linalg.norm(candidate[epoch, 1:4] - base[epoch, 1:4])
         print(f"  {mode}: {len(candidate)} poses on baseline epochs; seed origin shift {1000*shift:.5f} mm")
+
+
+def verify_overlap(updates):
+    for scan, overlap_mode in (("submap", "overlap"), ("submap-gravity", "overlap-gravity")):
+        single, combined = updates[scan][1], updates[overlap_mode][1]
+        transferred = int(combined["transferred_points"])
+        radius = float(combined["overlap_radius_m"])
+        if (not np.isfinite(radius) or radius <= 0 or not 0 < transferred <= int(single["old_map_points"])
+                or single["old_map_points"] != combined["old_map_points"]
+                or int(combined["seed_points"]) != transferred + int(single["seed_points"])
+                or not np.array_equal(vector(single, Q_FIELDS), vector(combined, Q_FIELDS))):
+            raise ValueError(f"{overlap_mode} must add nearby points to the same scan at the same restart pose")
+    if updates["overlap"][1]["overlap_radius_m"] != updates["overlap-gravity"][1]["overlap_radius_m"]:
+        raise ValueError("Paired overlap trials must use the same radius")
+    print(f"Transferred {transferred} previous points within {radius:g} m in both overlap trials")
 
 
 def report_survey_endpoint(trajectories, reference, ref_time, endpoints):
@@ -92,14 +106,16 @@ def report_survey_endpoint(trajectories, reference, ref_time, endpoints):
         print(f"  {mode}: {np.linalg.norm(error):.3f} / {error[2]:+.3f}")
 
 
-def report_signed_tilt(rotations, up, sample):
-    relative = (rotations["submap-gravity"](sample) * rotations["submap"](sample).inv()).as_rotvec()
+def report_signed_tilt(rotations, up, sample, modes):
+    plain, aligned = modes
+    relative = (rotations[aligned](sample) * rotations[plain](sample).inv()).as_rotvec()
     axis = relative[0] - (relative[0] @ up) * up
     if np.linalg.norm(axis) < 1e-9:
         print("No initial tilt correction axis to track")
         return
-    print("Signed tilt correction vs plain restart along the initial correction axis at sample epochs: " +
-          ", ".join(f"{v:+.5f} deg" for v in np.degrees(relative @ unit(axis))))
+    projected = np.degrees(relative @ unit(axis))
+    print(f"Signed tilt correction vs {plain} along the initial correction axis at sample epochs: " +
+          ", ".join(f"{v:+.5f} deg" for v in projected) + f" (final/initial {100*projected[-1]/projected[0]:.1f}%)")
 
 
 def report_gnss_height(path, trajectories, reference, ref_time, limits, up):
@@ -129,6 +145,8 @@ def run(args):
         dirs["gravity-align"] = args.gravity_align
     if args.submaps is not None:
         dirs["submap"], dirs["submap-gravity"] = args.submaps
+    if args.overlap_submaps is not None:
+        dirs["overlap"], dirs["overlap-gravity"] = args.overlap_submaps
     trajectories = {name: read_estimate(path / "trajectory.csv") for name, path in dirs.items()}
     sensor_end = min(poses[-1, 0] for poses in trajectories.values())
     updates = {name: read_update(path / "stationary-update.csv") for name, path in dirs.items() if name != "baseline"}
@@ -221,11 +239,14 @@ def run(args):
         report_first_updates(traces["baseline"], traces["gravity-align"], event, hold_end, up,
                              "gravity alignment in the original map vs baseline")
     if args.submaps is not None:
-        verify_submaps(trajectories, updates, event)
         report_survey_endpoint(trajectories, reference, rt, np.array([times[0], window[-1]]))
-        report_first_updates(traces["submap"], traces["submap-gravity"], event, hold_end, up,
-                             "gravity-aligned vs plain map restart")
-        report_signed_tilt(rotations, up, sample)
+        if args.overlap_submaps is not None:
+            verify_overlap(updates)
+        for plain, aligned in (("submap", "submap-gravity"), ("overlap", "overlap-gravity")):
+            if plain in dirs:
+                verify_submaps(trajectories, updates, event, (plain, aligned))
+                report_first_updates(traces[plain], traces[aligned], event, hold_end, up, f"{aligned} vs {plain}")
+                report_signed_tilt(rotations, up, sample, (plain, aligned))
     if args.gnss is not None:
         report_gnss_height(args.gnss, trajectories, reference, rt, (hold_start, hold_end, end), up)
 
@@ -241,10 +262,14 @@ if __name__ == "__main__":
     parser.add_argument("--gravity-align", type=Path, help="optional full tilt correction replay directory")
     parser.add_argument("--submaps", type=Path, nargs=2, metavar=("PLAIN", "GRAVITY"),
                         help="paired plain and gravity-aligned local map restart replay directories")
+    parser.add_argument("--overlap-submaps", type=Path, nargs=2, metavar=("PLAIN", "GRAVITY"),
+                        help="compare transferred-map replays against the single-scan --submaps pair")
     parser.add_argument("--gnss", type=Path, help="compare height changes with matching raw GGA fixes")
     parser.add_argument("--reference-minus-utc", type=float, required=True)
     parser.add_argument("--follow-seconds", type=float, default=160.)
     args = parser.parse_args()
+    if args.overlap_submaps and not args.submaps:
+        parser.error("--overlap-submaps requires the single-scan --submaps controls")
     if not np.isfinite(args.follow_seconds) or args.follow_seconds <= 0:
         parser.error("expected a positive follow-up in seconds")
     try:

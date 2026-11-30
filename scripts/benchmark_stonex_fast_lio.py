@@ -192,7 +192,7 @@ def replay(args):
             stream = stack.enter_context((args.output / "stationary-update.csv").open("x", encoding="utf-8", newline=""))
             applied_stationary_update = install_stationary_update(
                 fastlio, capture.clock, capture.first_end, args.stationary_update, args.stationary_imu,
-                args.stationary_after, stream)
+                args.stationary_after, stream, args.submap_overlap_radius)
         if args.compare_normal_weights:
             stream = stack.enter_context((args.output / "normal-pairs.csv").open("x", encoding="utf-8", newline=""))
             compare_normal_updates(fastlio, capture.clock, capture.first_end, args.compare_normal_weights, stream)
@@ -234,6 +234,8 @@ if __name__ == "__main__":
                         help="inject a stationary observation or restart the local map with optional gravity alignment")
     parser.add_argument("--stationary-imu", type=Path, help="verified VehicleTurn stationary IMU CSV")
     parser.add_argument("--stationary-after", type=float, help="earliest eligible stop in seconds from first scan end")
+    parser.add_argument("--submap-overlap-radius", type=float, default=0, metavar="METERS",
+                        help="transfer previous map points within this LiDAR radius into the restart pose frame")
     parser.add_argument("--prediction-gyro-bias", nargs=3, type=float, metavar=("X", "Y", "Z"),
                         help="use this fixed bias in rad/s for scan propagation and deskew")
     parser.add_argument("--prediction-gyro-bias-series", type=Path,
@@ -259,6 +261,10 @@ if __name__ == "__main__":
             parser.error("stationary update requires an IMU log and a nonnegative stop search time")
     elif args.stationary_imu is not None or args.stationary_after is not None:
         parser.error("stationary IMU log and search time require a stationary update mode")
+    if not np.isfinite(args.submap_overlap_radius) or args.submap_overlap_radius < 0:
+        parser.error("expected a finite nonnegative map overlap radius")
+    if args.submap_overlap_radius and args.stationary_update not in ("submap", "submap-gravity"):
+        parser.error("map overlap requires a submap restart")
     try:
         replay(args)
     except (OSError, ValueError) as error:
