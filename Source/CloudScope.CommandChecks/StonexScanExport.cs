@@ -26,6 +26,39 @@ internal static class StonexScanExport
         }
     }
 
+    // Head-frame returns with their rotor angle, for fitting the mounting profile to a reference cloud.
+    public static void ExportHead(string survey, string file, string start, string duration)
+    {
+        var options = new StonexSlamOptions
+        {
+            UseMountCalibration = true,
+            StartSeconds = double.Parse(start, CultureInfo.InvariantCulture),
+            DurationSeconds = double.Parse(duration, CultureInfo.InvariantCulture),
+            ReconstructionPacketStride = 1
+        };
+        if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
+            !double.IsFinite(options.DurationSeconds) || options.DurationSeconds <= 0)
+            throw new ArgumentException("Expected a nonnegative start and a positive duration in seconds.");
+        using var output = new BinaryWriter(File.Open(file, FileMode.CreateNew));
+        output.Write("X200HEAD"u8);
+        long count = 0;
+        var source = new StonexScanSource(survey, options)
+        {
+            HeadSampleObserver = (time, head, angle) =>
+            {
+                output.Write(time);
+                output.Write(head.X);
+                output.Write(head.Y);
+                output.Write(head.Z);
+                output.Write(angle);
+                count++;
+            }
+        };
+        source.Read(options, _ => { }, null, default, readGyro: false);
+        if (count == 0) throw new InvalidDataException("No LiDAR returns exported.");
+        Console.WriteLine($"Exported {count} head-frame returns.");
+    }
+
     public static void Run(string survey, string file, string duration, string stride)
     {
         double seconds = double.Parse(duration, CultureInfo.InvariantCulture);

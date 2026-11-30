@@ -19,6 +19,7 @@ internal static class StonexSlamChecks
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "VEHICLETURN" => new StonexSlamOptions { UseVehicleTurn = true },
+            "VEHICLETURNGRAVITY" => new StonexSlamOptions { UseVehicleTurn = true, UseStopGravity = true },
             "REVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true },
             "DENSEVEHICLE" or "DENSEVEHICLEFIXEDMOTION" => new StonexSlamOptions { UseVehicle = true, ReconstructionPacketStride = 5 },
             "DENSEREVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true, ReconstructionPacketStride = 5 },
@@ -65,6 +66,7 @@ internal static class StonexSlamChecks
         var result = StonexSlam.Reconstruct(survey, output, options);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied gyro refinement on {result.VehicleRefinedScans} scans.");
+        if (options.UseStopGravity) Console.WriteLine($"Stop gravity levelling used {result.StopGravityObservations} pose observations.");
         if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
             $"{result.Scans} poses, {result.Points} points, {result.Loops} loop constraints, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
@@ -102,6 +104,7 @@ internal static class StonexSlamChecks
         CheckGyroBias(check);
         CheckGravityProfile(check);
         CheckVehicleTrajectory(check);
+        CheckStopGravity(check);
         CheckReverseDeskew(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
@@ -269,6 +272,46 @@ internal static class StonexSlamChecks
 
         static StonexPose MidpointStep(Vector3 displacement, Quaternion step) =>
             new(Vector3.Transform(displacement, Quaternion.Slerp(Quaternion.Identity, step, .5f)), step);
+    }
+
+    private static void CheckStopGravity(Action<string, bool, string> check)
+    {
+        // A level drive whose estimate rolls 0.01 degrees per 0.2 s scan. Three stops
+        // measure the true body up vector (+Z), the first one before any drift.
+        const int count = 200;
+        var times = Enumerable.Range(0, count).Select(i => i * .2).ToArray();
+        var heading = Quaternion.FromAxisAngle(Vector3.UnitZ, .3f);
+        var poses = new StonexPose[count];
+        bool Stopped(double t) => t <= 4 || t is >= 20 and <= 24 || t >= 35.6;
+        float drift = 0;
+        for (int i = 0; i < count; i++)
+        {
+            // Registration holds the attitude while the vehicle stands, so roll accrues only in motion.
+            if (i > 0 && !Stopped(times[i])) drift += .01f;
+            var roll = Quaternion.FromAxisAngle(Vector3.UnitX, MathHelper.DegreesToRadians(drift));
+            poses[i] = new(new Vector3(i * .5f, 0, 0), (roll * heading).Normalized());
+        }
+        // Positions follow the drifting estimate: each body step is half a metre forward.
+        for (int i = 1; i < count; i++)
+            poses[i] = poses[i] with { Position = poses[i - 1].Position + Vector3.Transform(Vector3.UnitX * .5f, poses[i - 1].Orientation) };
+        var original = poses.ToArray();
+        StonexStationaryBlock Block(double start) => new(start, start + 4, new Vector3(0, 0, 9.81f), Vector3.Zero);
+        int used = StonexStopGravity.Level(poses, times, [Block(0), Block(20), Block(35.6)], default);
+
+        static float Angle(Vector3 a, Vector3 b) => MathF.Acos(Math.Clamp(Vector3.Dot(a.Normalized(), b.Normalized()), -1f, 1f));
+        float StopTilt(int i) => Angle(Vector3.Transform(Vector3.UnitZ, poses[i].Orientation), Vector3.UnitZ);
+        float worstStop = new[] { 10, 100, 110, 178, 197 }.Max(StopTilt);
+        float stepChange = Enumerable.Range(1, count - 1).Max(i =>
+            (poses[i].RelativeTo(poses[i - 1]).Position - original[i].RelativeTo(original[i - 1]).Position).Length);
+        float headingChange = Angle(Vector3.Transform(Vector3.UnitX, poses[0].Orientation),
+            Vector3.Transform(Vector3.UnitX, original[0].Orientation));
+        float midway = StopTilt(150);
+        check("Stop gravity levelling removes accumulated roll at stops and keeps body-frame steps and initial heading",
+            used == 63 && worstStop < MathHelper.DegreesToRadians(.02f) && stepChange < 1e-4f && headingChange < 1e-5f &&
+            midway < MathHelper.DegreesToRadians(.5f),
+            string.Create(CultureInfo.InvariantCulture, $"observations {used}, stop tilt {MathHelper.RadiansToDegrees(worstStop):F4} deg, between stops {MathHelper.RadiansToDegrees(midway):F3} deg, step change {stepChange:E2} m, heading {headingChange:E2} rad"));
+        check("Stop gravity levelling leaves a trajectory without stops unchanged",
+            StonexStopGravity.Level(original.ToArray(), times, [], default) == 0, "");
     }
 
     private static void CheckReverseDeskew(Action<string, bool, string> check)

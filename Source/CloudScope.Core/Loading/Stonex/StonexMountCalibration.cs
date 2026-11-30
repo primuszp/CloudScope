@@ -6,10 +6,13 @@ namespace CloudScope.Loading.Stonex;
 /// <summary>Empirical rigid transforms in the vendor trajectory body frame, fitted to paired X200GO returns.</summary>
 internal sealed record StonexMountCalibration(Quaternion HeadAtZero, Vector3 RotorAxis, Vector3 Offset, Quaternion ImuToBody)
 {
+    // Head, rotor axis and offset refined by point-to-plane fitting of every return at three
+    // verified stops (84, 298 and 466 s) to the vendor LAS. A fit on the first stop alone
+    // reduced the held-out median residual from 12.4 to 9.4 mm and from 10.0 to 7.3 mm.
     internal static StonexMountCalibration X200Go2601217 { get; } = new(
-        new Quaternion(.33390723f, -.62858212f, .62062056f, .32896899f).Normalized(),
-        new Vector3(.96554003f, -.00345341f, .26023167f).Normalized(),
-        new(.05630823f, -.01010981f, .10252504f),
+        new Quaternion(.33210925f, -.63000216f, .61975238f, .32970853f).Normalized(),
+        new Vector3(.96527386f, -.00593144f, .26117274f).Normalized(),
+        new(.06062923f, -.00118092f, .10515433f),
         new Quaternion(.98918350f, -.00419304f, -.14599624f, -.01354720f).Normalized());
 
     public static StonexMountCalibration ForCalibrationFile(string path)

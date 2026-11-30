@@ -39,6 +39,12 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-export-head", var headSurvey, var headOutput, var headStart, var headDuration])
+{
+    try { StonexScanExport.ExportHead(headSurvey, headOutput, headStart, headDuration); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-export-scans" or "--stonex-export-imu", ..])
 {
     bool imu = args[0] == "--stonex-export-imu";
@@ -79,7 +85,7 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     };
     if (args.Length != count)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
         Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}");
         return 2;
     }

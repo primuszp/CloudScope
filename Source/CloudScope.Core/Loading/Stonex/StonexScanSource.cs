@@ -29,6 +29,9 @@ internal sealed class StonexScanSource
     private readonly float[] _azimuthCorrection = new float[StonexLidarPacket.Channels];
     private readonly float[] _firingDelay = new float[StonexLidarPacket.Channels];
 
+    /// <summary>Diagnostic hook: firing time, unprojected head point and rotor angle of every accepted return.</summary>
+    internal Action<double, Vector3, float>? HeadSampleObserver { get; init; }
+
     public StonexScanSource(string directory, StonexSlamOptions options)
     {
         _lidarPath = FindOne(directory, ".fmlidar");
@@ -175,6 +178,7 @@ internal sealed class StonexScanSource
                     while (segment + 2 < timeline.Count && timeline[segment + 1].Time < encoderTime) segment++;
                     while (segment > 0 && timeline[segment].Time > encoderTime) segment--;
                     float angle = (float)timeline[segment].AngleAt(timeline[segment + 1], encoderTime, encoder.TicksPerTurn);
+                    HeadSampleObserver?.Invoke(time + firingOffset, local, angle);
                     var sample = new StonexSample(Project(local, angle), packet.Reflectivity(strongest, channel), time + firingOffset);
                     points.Add(sample);
                     detectorSamples?.Add(sample);

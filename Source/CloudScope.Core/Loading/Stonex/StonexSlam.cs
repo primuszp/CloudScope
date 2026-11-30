@@ -23,6 +23,8 @@ public sealed record StonexSlamOptions
     // Replay the selected Vehicle interval from the last scan to the first.
     public bool ReverseVehicleReplay { get; init; }
     public bool UseSurfaceFusion { get; init; }
+    // Level the finished trajectory with the accelerometer vertical at every verified stop.
+    public bool UseStopGravity { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
     public bool UsesVehicleEstimator => UseVehicle || UseVehicleTurn || ReverseVehicleReplay;
     public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion;
@@ -40,6 +42,7 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public int SurfaceRefinedScans { get; init; }
     public int SurfaceScansWithoutPlanes { get; init; }
     public int VehicleRefinedScans { get; init; }
+    public int StopGravityObservations { get; init; }
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
     internal StonexBiasObservations BiasObservations { get; init; }
@@ -101,6 +104,8 @@ public static class StonexSlam
         cancellation.ThrowIfCancellationRequested();
         if (options.UsesVehicleEstimator && options.UseSurfaceFusion)
             throw new ArgumentException("Select one Stonex rotation estimator: Vehicle or Surface.", nameof(options));
+        if (options.UseStopGravity && (!options.UsesSurveyCalibration || options.ReverseVehicleReplay))
+            throw new ArgumentException("Stop gravity levelling requires a forward survey-calibrated replay.", nameof(options));
         string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
             throw new IOException("Choose a new or empty Stonex SLAM output directory.");
@@ -169,6 +174,9 @@ public static class StonexSlam
         }
         int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(trajectory, vehicleGyroSteps, cancellation, bodyUp);
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
+        int stopGravity = options.UseStopGravity && gravity is { Blocks.Count: > 0 }
+            ? StonexStopGravity.Level(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks, cancellation)
+            : 0;
         if (reverse)
         {
             scans.Reverse();
@@ -203,6 +211,7 @@ public static class StonexSlam
             GravityBlocks = gravity?.Blocks.Count ?? 0,
             GravityConstrainedScans = gravityConstrained,
             VehicleRefinedScans = vehicleRefined,
+            StopGravityObservations = stopGravity,
             SurfaceRefinedScans = surfaceRefined,
             SurfaceScansWithoutPlanes = surfaceWithoutPlanes,
             BiasObservationSeconds = gyroBias.ObservationSeconds,

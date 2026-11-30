@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 
 from benchmark_stonex_odometry import POSE_HEADER, scans
 from stonex_normal_weights import compare_normal_updates
+from stonex_relevel import install_relevel
 from stonex_stationary_update import install_stationary_update
 
 
@@ -159,6 +160,50 @@ def pin_prediction_gyro_bias(fastlio, bias, series=None, utc_offset=0):
     fastlio.ImuProcess.process = predict_with_bias
 
 
+GRAVITY = slice(21, 23)
+FROZEN_GRAVITY_VARIANCE = 1e-10  # rad^2 on the S2 tangent
+
+
+def freeze_gravity(fastlio):
+    """Hold the initialized world gravity fixed in every later predict and update.
+
+    Upstream estimates gravity as a free S2 state. LiDAR then pins the attitude
+    to the local map, and the tilting map is absorbed by a rotating gravity
+    estimate. Clearing its covariance makes its gain negligible, so a tilt error must be
+    explained by the attitude instead.
+    """
+    process, update = fastlio.ImuProcess.process, fastlio.update_iterated
+    fixed = None
+
+    def hold(state):
+        nonlocal fixed
+        if getattr(state, "P", None) is None or len(state.P) <= GRAVITY.start:
+            return
+        if fixed is None:
+            fixed = state.grav.copy()
+        state.grav = fixed.copy()
+        state.P[GRAVITY, :] = 0
+        state.P[:, GRAVITY] = 0
+        # Upstream inverts P in the update, so keep a negligible variance.
+        state.P[GRAVITY, GRAVITY] = FROZEN_GRAVITY_VARIANCE * np.eye(2)
+
+    def predict(processor, measurement, state):
+        result = process(processor, measurement, state)
+        if not processor.imu_need_init_:
+            hold(state)
+        return result
+
+    def correct(state, propagated, *args, **kwargs):
+        hold(state)
+        hold(propagated)
+        result = update(state, propagated, *args, **kwargs)
+        hold(result)
+        return result
+
+    fastlio.ImuProcess.process = predict
+    fastlio.update_iterated = correct
+
+
 def replay(args):
     sys.path.insert(0, str(args.upstream.resolve()))
     import fastlio
@@ -185,9 +230,17 @@ def replay(args):
     series = None if args.prediction_gyro_bias_series is None else read_prediction_bias_series(args.prediction_gyro_bias_series)
     if bias is not None or series is not None:
         pin_prediction_gyro_bias(fastlio, bias, series, capture.clock)
+    if args.freeze_gravity:
+        # Innermost hook: traces and stationary updates see the held gravity.
+        freeze_gravity(fastlio)
     args.output.mkdir()
     with ExitStack() as stack:
         applied_stationary_update = None
+        if args.relevel_stops or args.stop_gyro_bias:
+            stream = stack.enter_context((args.output / "relevel.csv").open("x", encoding="utf-8", newline=""))
+            install_relevel(fastlio, capture.clock, capture.first_end, args.stationary_imu,
+                            args.stationary_after or 0, stream, use_filter_gravity=args.freeze_gravity,
+                            tilt=args.relevel_stops, bias=args.stop_gyro_bias)
         if args.stationary_update:
             stream = stack.enter_context((args.output / "stationary-update.csv").open("x", encoding="utf-8", newline=""))
             applied_stationary_update = install_stationary_update(
@@ -201,7 +254,7 @@ def replay(args):
             trace_lidar_updates(fastlio, capture.clock, stream)
         fastlio.run(str(args.scans), LIDAR_TOPIC, IMU_TOPIC, str(args.output), det_range=60,
                     point_filter_num=1, extrinsic_T=lever_arm, extrinsic_R=np.eye(3), extrinsic_est_en=False,
-                    num_max_init=args.imu_init_samples)
+                    num_max_init=args.imu_init_samples, b_acc_cov=args.acc_bias_walk)
         if applied_stationary_update is not None and not applied_stationary_update():
             raise ValueError("Replay ended before the requested stationary update")
     trajectory = np.loadtxt(args.output / "Log/trajectory_py_tum.txt", ndmin=2)
@@ -228,6 +281,14 @@ if __name__ == "__main__":
     parser.add_argument("--lever-arm", nargs=3, type=float, default=(0, 0, 0), metavar=("X", "Y", "Z"),
                         help="LiDAR origin in the aligned IMU axes, in meters")
     parser.add_argument("--trace-updates", action="store_true", help="write IMU prediction and LiDAR update states")
+    parser.add_argument("--freeze-gravity", action="store_true",
+                        help="keep the initialized world gravity fixed instead of estimating it")
+    parser.add_argument("--acc-bias-walk", type=float, default=1e-4, metavar="VARIANCE",
+                        help="accelerometer bias random-walk variance passed to FAST_LIO_PY (upstream 1e-4)")
+    parser.add_argument("--stop-gyro-bias", action="store_true",
+                        help="update the gyro bias from the measured angular rate at every later verified stop")
+    parser.add_argument("--relevel-stops", action="store_true",
+                        help="rotate attitude and local map to the verified stop up vector at every later stop")
     parser.add_argument("--compare-normal-weights", nargs=2, type=float, metavar=("START", "END"),
                         help="compare a single uniform and balanced LiDAR update, seconds from first nominal scan end")
     parser.add_argument("--stationary-update", choices=("gravity", "bias", "gravity-align", "submap", "submap-gravity"),
@@ -247,6 +308,8 @@ if __name__ == "__main__":
         parser.error("expected a positive IMU initialization sample count")
     if not np.isfinite(args.imu_prior_seconds) or args.imu_prior_seconds < 0:
         parser.error("expected a nonnegative stationary IMU prior duration")
+    if not np.isfinite(args.acc_bias_walk) or args.acc_bias_walk <= 0:
+        parser.error("expected a positive accelerometer bias random-walk variance")
     if not np.isfinite(args.lever_arm).all():
         parser.error("expected a finite lever arm")
     if args.prediction_gyro_bias is not None and not np.isfinite(args.prediction_gyro_bias).all():
@@ -255,11 +318,14 @@ if __name__ == "__main__":
         start, end = args.compare_normal_weights
         if not np.isfinite([start, end]).all() or not 0 <= start < end:
             parser.error("expected a nonnegative, ordered normal-weight comparison window")
+    stop_updates = args.relevel_stops or args.stop_gyro_bias
+    if stop_updates and (args.stationary_imu is None or args.stationary_update):
+        parser.error("stop re-levelling requires --stationary-imu and excludes --stationary-update")
     if args.stationary_update:
         if (args.stationary_imu is None or args.stationary_after is None or
                 not np.isfinite(args.stationary_after) or args.stationary_after < 0):
             parser.error("stationary update requires an IMU log and a nonnegative stop search time")
-    elif args.stationary_imu is not None or args.stationary_after is not None:
+    elif not stop_updates and (args.stationary_imu is not None or args.stationary_after is not None):
         parser.error("stationary IMU log and search time require a stationary update mode")
     if not np.isfinite(args.submap_overlap_radius) or args.submap_overlap_radius < 0:
         parser.error("expected a finite nonnegative map overlap radius")
