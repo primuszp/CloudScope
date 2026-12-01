@@ -9,6 +9,15 @@ public enum StonexRotorAxis { X, Y, Z }
 public sealed record StonexSlamOptions
 {
     public double StartSeconds { get; init; }
+    public double FrameSeconds { get; init; } = .2;
+    internal bool TrajectoryOnly { get; init; }
+    internal bool TraceRotations { get; init; }
+    internal bool HalveVehicleIcpCorrection { get; init; }
+    public bool UseGnssCourse { get; private init; }
+    public StonexSlamOptions WithDenseGnssCourse() => this with
+    {
+        UseVehicleTurn = true, UseGnssCourse = true, FrameSeconds = .1, ReconstructionPacketStride = 1
+    };
     public double DurationSeconds { get; init; } = 30;
     public StonexRotorAxis Axis { get; init; } = StonexRotorAxis.Y;
     public bool ReverseRotor { get; init; } = true;
@@ -42,6 +51,8 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public int SurfaceRefinedScans { get; init; }
     public int SurfaceScansWithoutPlanes { get; init; }
     public int VehicleRefinedScans { get; init; }
+    internal StonexCourseFit CourseFit { get; init; }
+    public double GnssDriftDegreesPer1000Seconds => CourseFit.Rate * 180000 / Math.PI;
     public int StopGravityObservations { get; init; }
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
@@ -106,6 +117,8 @@ public static class StonexSlam
             throw new ArgumentException("Select one Stonex rotation estimator: Vehicle or Surface.", nameof(options));
         if (options.UseStopGravity && (!options.UsesSurveyCalibration || options.ReverseVehicleReplay))
             throw new ArgumentException("Stop gravity levelling requires a forward survey-calibrated replay.", nameof(options));
+        if (options.UseGnssCourse && (!options.UseVehicleTurn || options.ReverseVehicleReplay))
+            throw new ArgumentException("GNSS course refinement requires forward VehicleTurn replay.", nameof(options));
         string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
             throw new IOException("Choose a new or empty Stonex SLAM output directory.");
@@ -117,6 +130,9 @@ public static class StonexSlam
         int gyroCoveredScans = 0;
         var source = new StonexScanSource(rawDirectory, options);
         bool reverse = options.ReverseVehicleReplay;
+        if (options.TraceRotations && (!options.UseVehicleTurn || reverse))
+            throw new ArgumentException("Rotation tracing requires forward VehicleTurn replay.");
+        List<(bool Stationary, Quaternion? Prediction)>? rotationTrace = options.TraceRotations ? [] : null;
         Stack<(StonexScan Scan, bool Stationary)>? reverseScans = reverse ? new() : null;
         bool bufferWholeSurvey = reverse && options.StartSeconds == 0 && options.DurationSeconds == 0 &&
             options.ReconstructionPacketStride == null;
@@ -172,7 +188,12 @@ public static class StonexSlam
                 force += (Vector3d)block.Acceleration * (block.End - block.Start);
             if (force.Length > 1e-8) bodyUp = force.Normalized();
         }
-        int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(trajectory, vehicleGyroSteps, cancellation, bodyUp);
+        int vehicleRefined = vehicleGyroSteps == null ? 0 : StonexVehicleTrajectory.Refine(
+            trajectory, vehicleGyroSteps, cancellation, bodyUp, options.HalveVehicleIcpCorrection);
+        var courseFit = options.UseGnssCourse && gravity is { Blocks.Count: > 0 }
+            ? StonexGnssCourse.Refine(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks,
+                StonexGnssCourse.ReadFixes(rawDirectory, cancellation), cancellation)
+            : default;
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
         int stopGravity = options.UseStopGravity && gravity is { Blocks.Count: > 0 }
             ? StonexStopGravity.Level(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks, cancellation)
@@ -186,7 +207,7 @@ public static class StonexSlam
         }
         progress?.Report(85);
         var map = new Dictionary<Voxel, (Vector3 Position, byte Reflectivity)>();
-        for (int i = 0; i < scans.Count; i++)
+        for (int i = 0; !options.TrajectoryOnly && i < scans.Count; i++)
         {
             cancellation.ThrowIfCancellationRequested();
             foreach (StonexSample point in scans[i].Points)
@@ -202,8 +223,8 @@ public static class StonexSlam
             cancellation.ThrowIfCancellationRequested();
             builder.Add(point.Position.X, point.Position.Y, point.Position.Z, 0, 0, 0, (ushort)(point.Reflectivity * 257));
         }
-        LoadedPointCloud cloud = builder.Build(cancellation);
-        WriteOutput(output, cloud.ToDataset(), scans, trajectory, options.ReadGyro, reverse, gravity?.Blocks, cancellation);
+        var dataset = options.TrajectoryOnly ? null : builder.Build(cancellation).ToDataset();
+        WriteOutput(output, dataset, scans, trajectory, options.ReadGyro, reverse, gravity?.Blocks, rotationTrace, cancellation);
         progress?.Report(100);
         return new(builder.Count, scans.Count, stationaryScans, constraints.Count, worstRms)
         {
@@ -211,6 +232,7 @@ public static class StonexSlam
             GravityBlocks = gravity?.Blocks.Count ?? 0,
             GravityConstrainedScans = gravityConstrained,
             VehicleRefinedScans = vehicleRefined,
+            CourseFit = courseFit,
             StopGravityObservations = stopGravity,
             SurfaceRefinedScans = surfaceRefined,
             SurfaceScansWithoutPlanes = surfaceWithoutPlanes,
@@ -300,12 +322,13 @@ public static class StonexSlam
                 var index = localMap?.GetIndex(pose.Position, cancellation) ?? RecentIndex(scans, cancellation);
                 Vector3[] localPoints = points.Select(point => point.Position).ToArray();
                 float radius = .65f;
-                StonexAlignment fit = StonexRegistration.Align(localPoints, index, pose.Then(delta), radius, cancellation, bound);
+                bool parallelSearch = options.ReconstructionPacketStride == 1;
+                StonexAlignment fit = StonexRegistration.Align(localPoints, index, pose.Then(delta), radius, cancellation, bound, parallelSearch);
                 if (!Usable(fit))
                 {
                     if (localMap != null) index = localMap.GetIndex(pose.Position, cancellation, refresh: true);
                     radius = 1.2f;
-                    fit = StonexRegistration.Align(localPoints, index, pose, radius, cancellation, bound);
+                    fit = StonexRegistration.Align(localPoints, index, pose, radius, cancellation, bound, parallelSearch);
                 }
                 if (!Usable(fit))
                     throw new InvalidDataException($"Stonex odometry lost tracking near scan {scans.Count + 1:N0} (overlap {fit.Overlap:P0}, RMS {fit.Rms:0.000} m).");
@@ -326,7 +349,9 @@ public static class StonexSlam
                     DetectLoop(localPoints, pose, travelled);
             }
 
-            scans.Add(new(scan.Start, scan.End, pose, points, travelled, scan.GyroDelta));
+            bool retainPoints = !options.TrajectoryOnly || localMap == null || scans.Count % LoopPeriodScans == 0;
+            rotationTrace?.Add((stationary, synchronizedBodyStep.HasValue ? bound?.Origin : null));
+            scans.Add(new(scan.Start, scan.End, pose, retainPoints ? points : [], travelled, scan.GyroDelta));
             vehicleGyroSteps?.Add(synchronizedBodyStep is { } measuredStep
                 ? new StonexVehicleGyroStep(measuredStep, scan.End - scan.Start) : null);
             localMap?.Add(pose, points);
@@ -356,7 +381,8 @@ public static class StonexSlam
     private static void ReadClassified(StonexScanSource source, StonexSlamOptions options, Action<StonexScan, bool> addScan,
         Action<int> progress, CancellationToken cancellation, bool readAcceleration = false)
     {
-        var window = new List<StonexScan>(ScansPerMotionCheck);
+        int windowSize = readAcceleration ? ScansPerMotionCheck : Math.Max(1, (int)Math.Round(1.6 / options.FrameSeconds));
+        var window = new List<StonexScan>(windowSize);
         StonexScan[]? pendingFirst = null;
         Vector3[]? previousGeometry = null;
         bool lastWindowWasStationary = false;
@@ -364,7 +390,7 @@ public static class StonexSlam
         source.Read(options, scan =>
         {
             window.Add(scan);
-            if (window.Count == ScansPerMotionCheck) ProcessWindow();
+            if (window.Count == windowSize) ProcessWindow();
         }, progress, cancellation, readAcceleration);
         if (window.Count > 0) ProcessWindow();
         if (pendingFirst != null)
@@ -382,7 +408,7 @@ public static class StonexSlam
             }
             else
             {
-                bool fullWindow = window.Count == ScansPerMotionCheck;
+                bool fullWindow = window.Count == windowSize;
                 bool stationary = !rotated && !previousWindowRotated && (fullWindow || lastWindowWasStationary) && SimilarWithoutMotion(geometry, previousGeometry) &&
                     (!fullWindow || SimilarWithoutMotion(previousGeometry, geometry));
                 if (pendingFirst != null)
@@ -478,8 +504,9 @@ public static class StonexSlam
         return voxels.Values.ToArray();
     }
 
-    private static void WriteOutput(string output, PointCloudDataset data, List<LocatedScan> scans, StonexPose[] trajectory,
-        bool writeGyro, bool reverse, IReadOnlyList<StonexStationaryBlock>? blocks, CancellationToken cancellation)
+    private static void WriteOutput(string output, PointCloudDataset? data, List<LocatedScan> scans, StonexPose[] trajectory,
+        bool writeGyro, bool reverse, IReadOnlyList<StonexStationaryBlock>? blocks,
+        List<(bool Stationary, Quaternion? Prediction)>? rotationTrace, CancellationToken cancellation)
     {
         string parent = Path.GetDirectoryName(output) ?? throw new IOException("Choose a directory below a volume root.");
         Directory.CreateDirectory(parent);
@@ -487,8 +514,11 @@ public static class StonexSlam
         Directory.CreateDirectory(staging);
         try
         {
-            using (FileStream map = File.Create(Path.Combine(staging, "map.ply")))
+            if (data != null)
+            {
+                using FileStream map = File.Create(Path.Combine(staging, "map.ply"));
                 PointCloudExporter.Write(map, data, PointCloudExportFormat.PlyBinary, cancellation: cancellation);
+            }
             using (var poses = new StreamWriter(Path.Combine(staging, "trajectory.csv")))
             {
                 poses.WriteLine("unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw");
@@ -499,6 +529,23 @@ public static class StonexSlam
                     Quaternion q = trajectory[i].Orientation;
                     poses.WriteLine(string.Create(CultureInfo.InvariantCulture,
                         $"{(reverse ? scans[i].Start : scans[i].End):F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+                }
+            }
+            if (rotationTrace != null)
+            {
+                using var trace = new StreamWriter(Path.Combine(staging, "rotation_trace.csv"));
+                trace.WriteLine("start_unix_time_utc,end_unix_time_utc,stationary,pred_qx,pred_qy,pred_qz,pred_qw,icp_qx,icp_qy,icp_qz,icp_qw");
+                for (int i = 0; i < scans.Count; i++)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var scan = scans[i];
+                    var (stationary, prediction) = rotationTrace[i];
+                    // Prediction starts at the preceding accepted ICP pose. Scan.Pose
+                    // precedes vehicle refinement and pose graph optimization.
+                    string predicted = prediction is { } p
+                        ? FormattableString.Invariant($"{p.X:R},{p.Y:R},{p.Z:R},{p.W:R}") : ",,,";
+                    var q = scan.Pose.Orientation;
+                    trace.WriteLine(FormattableString.Invariant($"{scan.Start:F6},{scan.End:F6},{(stationary ? 1 : 0)},{predicted},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
                 }
             }
             if (blocks != null)

@@ -45,7 +45,7 @@ def integrate(times, rates):
     return Slerp(times, Rotation.from_quat(np.vstack((Rotation.identity().as_quat(), rotation_prefix(increments)))))
 
 
-def make_gyro_tracks(imu_file, stationary_file, times, rate):
+def read_raw_gyro(imu_file, times):
     if not imu_file.stat().st_size or imu_file.stat().st_size % (7 * 8):
         raise ValueError("Expected a complete X200GO IMU export")
     data = np.memmap(imu_file, dtype="<f8", mode="r").reshape(-1, 7)
@@ -57,7 +57,10 @@ def make_gyro_tracks(imu_file, stationary_file, times, rate):
     print(f"Raw IMU largest sample gap in common interval: {1000*largest_gap:.2f} ms")
     if largest_gap > .02:
         raise ValueError("More than 20 ms between raw IMU samples in common interval")
+    return data
 
+
+def stop_bias_knots(stationary_file):
     samples = np.genfromtxt(stationary_file, names=True, delimiter=",", encoding="utf-8-sig", ndmin=1)
     if not all(c in (samples.dtype.names or ()) for c in BIAS_COLUMNS):
         raise ValueError("Expected gyro bias observations in stationary_imu.csv")
@@ -74,7 +77,13 @@ def make_gyro_tracks(imu_file, stationary_file, times, rate):
     bias = np.array([np.median(bias[g], axis=0) for g in groups])
     print("Initial measured bias (rad/s) " + " ".join(f"{v:+.6f}" for v in bias[0]))
     print("Stop bias peak-to-peak (rad/s) " + " ".join(f"{v:.6f}" for v in np.ptp(bias, axis=0)))
+    return knots, bias
 
+
+def make_gyro_tracks(imu_file, stationary_file, times, rate):
+    data = read_raw_gyro(imu_file, times)
+    utc = data[:, 0]
+    knots, bias = stop_bias_knots(stationary_file)
     origin = times[0]
     grid = np.linspace(0, times[-1]-origin, 1 + int(np.ceil((times[-1]-origin)*rate)))
     rates = np.column_stack([np.interp(grid, utc-origin, col) for col in data[:, 1:4].T])

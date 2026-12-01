@@ -11,14 +11,115 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from benchmark_stonex_fast_lio import BIAS_SERIES_HEADER, pin_prediction_gyro_bias, read_prediction_bias_series
 from diagnose_stonex_endpoint import attitude_controls, diagnose, endpoint_terms, held_position_intervals
+from diagnose_stonex_factory_attitude import native_gyro, yaw_control
 from diagnose_stonex_gyro import integrate, rotation_prefix, split_vertical
 from diagnose_stonex_motion_tilt import classify, tilt_degrees
-from check_stonex_trajectory import REFERENCE, compare_stationary_up, segment_errors
+from check_stonex_trajectory import REFERENCE, compare_stationary_up, read_estimate, read_trajectories, segment_errors
+from stonex_factory_trajectory import Replay
+from stonex_gnss_heading import correct as correct_gnss_heading, estimate_rate
+from diagnose_stonex_rotation_stages import gyro_steps
+from stonex_stationary_update import STATIONARY_COLUMNS
 from compare_stonex_directions import compare_directions, first_sustained
 from check_stonex_submaps import differences
 
 
 class EndpointDiagnosticsTests(unittest.TestCase):
+    def test_gnss_drift_removal_uses_gravity_axis_and_preserves_a_stop(self):
+        t = np.arange(601.)
+        motion = (t[1:] >= 15) & ((t[1:] < 200) | (t[1:] > 230))
+        active = np.r_[0., np.cumsum(motion)]
+        drift = .00055 * active
+        frame = Rotation.from_euler("xy", [12, -9], degrees=True)
+        q = frame * Rotation.from_rotvec(np.column_stack((0*t, 0*t, drift)))
+        half = (drift[1:] + drift[:-1]) / 2
+        displacement = frame.apply(np.column_stack((np.cos(half), np.sin(half), 0*half))) * (3*motion[:, None])
+        xyz = np.vstack(([0, 0, 0], np.cumsum(displacement, axis=0)))
+        poses = np.column_stack((t, xyz, q.as_quat()))
+        # A constant course offset is arbitrary. This one crosses the angular branch cut.
+        gps = np.column_stack((t, np.r_[0, 3*motion], np.full(len(t), 265.)))
+        blocks = np.array([[0, 5, 0, 0, 9.81, 0, 0, 0]])
+        out, result = correct_gnss_heading(poses, gps, blocks)
+        self.assertEqual(result["decision"], "accepted")
+        self.assertEqual(result["omissions_supporting_drift"], result["omissions_tested"])
+        assert_allclose(result["fitted_deg_per_1000s"], np.degrees(.55), atol=1e-8)
+        expected = frame.apply(np.column_stack((3*active, 0*t, 0*t)))
+        assert_allclose(out[:, 1:4], expected, atol=1e-8)
+        assert_allclose((frame.inv() * Rotation.from_quat(out[:, 4:])).magnitude(), 0, atol=1e-10)
+        fallback, report = correct_gnss_heading(poses, gps[:2], blocks)
+        self.assertIn("insufficient", report["decision"])
+        self.assertTrue(np.array_equal(poses, fallback))
+
+    def test_gnss_drift_must_predict_later_bearings(self):
+        t = np.arange(10.)
+        train = t < 5
+        # A spurious first-half trend goes away in the second half.
+        rate, report = estimate_rate(t, np.where(train, t*.01, .02), train)
+        self.assertEqual(report["decision"], "constant preferred")
+        self.assertEqual(rate, 0)
+
+    def test_trace_prediction_starts_from_previous_icp_and_stationary_pose_holds(self):
+        icp = Rotation.from_euler("xyz", [[20, 10, 30], [15, 25, 30], [15, 25, 30]], degrees=True)
+        gyro = Rotation.from_rotvec([.01, -.02, .03])
+        predicted = np.full((3, 4), np.nan)
+        predicted[1] = (icp[0] * gyro).as_quat()
+        t = np.arange(3.)
+        poses = np.column_stack((t, np.zeros((3, 3)), icp.as_quat()))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rotation_trace.csv"
+            rows = np.column_stack((t-1, t, [0, 0, 1], predicted, icp.as_quat()))
+            np.savetxt(path, rows, delimiter=",", header="scan rotation trace")
+            step = icp[:-1].inv() * icp[1:]
+            recovered, accepted, moving = gyro_steps(path.parent, poses, step)
+            assert_allclose((recovered[0].inv() * gyro).magnitude(), 0, atol=1e-12)
+            assert_allclose(recovered[1].magnitude(), 0)
+            assert_allclose((accepted.inv() * icp).magnitude(), 0, atol=1e-12)
+            self.assertEqual(list(moving), [True, False])
+            rows[2, 0] += .1
+            np.savetxt(path, rows, delimiter=",", header="scan rotation trace")
+            with self.assertRaisesRegex(ValueError, "consecutive"):
+                gyro_steps(path.parent, poses, step)
+
+    def test_gopost_text_uses_scalar_first_quaternion_and_week_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            utc = np.arange(2.) - 4 * 86400
+            xyz = np.array([[1, 2, 3], [4, 5, 6]])
+            q = Rotation.from_euler("zyx", [[45, 10, 5], [48, 12, 4]], degrees=True).as_quat()
+            estimate = folder / "trajectory.csv"
+            np.savetxt(estimate, np.column_stack((utc, xyz, q)), delimiter=",", comments="",
+                       header="unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw")
+            text = folder / "optimised_odometry.txt"
+            np.savetxt(text, np.column_stack(([1, 2], [18, 19], xyz, np.zeros((2, 3)), q[:, [3, 0, 1, 2]])))
+            poses, times, _ = read_trajectories(text, estimate, 18)
+            assert_allclose(times, utc)
+            assert_allclose(poses["xyz"], xyz)
+            assert_allclose(poses["xyzw"], q)
+
+    def test_factory_replay_keeps_held_pose_with_noisy_gyro_but_allows_turn_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            t = np.arange(15.)
+            x = np.maximum(0, t - 2)
+            q = Rotation.from_euler("z", np.where(t >= 2, .01, 0)[:, None]).as_quat()
+            q[1] *= -1
+            np.savetxt(folder / "trajectory.csv", np.column_stack((t, x, 0*t, 0*t, q)),
+                       delimiter=",", comments="", header="unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw")
+            raw = Rotation.from_rotvec(np.tile([.01, .01, .01], (len(t), 1))).as_quat()
+            np.savetxt(folder / "gyro_deltas.csv", np.column_stack((t-1, t, raw)), delimiter=",",
+                       comments="", header="start,end,qx,qy,qz,qw")
+            intervals = np.arange(3)
+            np.savetxt(folder / "stationary_imu.csv",
+                       np.column_stack((intervals-3, intervals-2, np.tile([0, 0, 9.81, 0, 0, 0], (3, 1)))),
+                       delimiter=",", comments="", header=",".join(STATIONARY_COLUMNS))
+            replay = Replay(folder)
+            replay.apply(np.ones(6), folder / "output.csv")
+            out = read_estimate(folder / "output.csv")
+            delta = Rotation.from_quat(out[:-1, 4:]).inv() * Rotation.from_quat(out[1:, 4:])
+            assert_allclose(out[1, 1:4], out[0, 1:4])
+            self.assertLess(delta[0].magnitude(), 1e-12)
+            self.assertGreater(delta[1].magnitude(), .001)
+            self.assertGreater(replay.bias_time[1], 0)
+
     def test_prediction_bias_series_uses_scan_midpoint_and_explicit_fallback(self):
         class Processor:
             def process(self, measurement, state):
@@ -51,7 +152,7 @@ class EndpointDiagnosticsTests(unittest.TestCase):
 
     def test_constant_inherited_tilt_is_charged_to_the_start_of_a_window(self):
         t = np.arange(4.)
-        att = Rotation.from_euler("y", [0., 10., 10., 10.], degrees=True)
+        att = Rotation.from_euler("y", [[0.], [10.], [10.], [10.]], degrees=True)
         body_steps = np.tile([1., 0., 0.], (3, 1))
         xyz = np.vstack(([0, 0, 0], np.cumsum(att[:-1].apply(body_steps), axis=0)))
         poses = np.column_stack((t, xyz, att.as_quat()))
@@ -71,9 +172,21 @@ class EndpointDiagnosticsTests(unittest.TestCase):
     def test_motion_tilt_ignores_yaw_and_an_arbitrary_estimator_world_frame(self):
         ref = Rotation.from_euler("xyz", [[25, 15, 7], [25, 15, 12], [15, 25, 22]], degrees=True)
         world = Rotation.from_euler("y", 73, degrees=True)
-        roll = Rotation.from_euler("x", [0, 0, 9], degrees=True)
-        yaw = Rotation.from_euler("z", [0, 95, 150], degrees=True)
+        roll = Rotation.from_euler("x", [[0], [0], [9]], degrees=True)
+        yaw = Rotation.from_euler("z", [[0], [95], [150]], degrees=True)
         assert_allclose(tilt_degrees(world * yaw * roll * ref, ref), [0, 0, 9], atol=1e-12)
+
+    def test_native_gyro_carries_attitude_across_off_grid_chunk_ends(self):
+        clock = np.arange(501)*.01
+        epochs = .023 + np.arange(80)*.061
+        samples = np.column_stack((clock, np.tile([0., 0., .3], (len(clock), 1))))
+        poses = native_gyro(samples, epochs, [0.], np.array([[0., 0., .1]]))
+        assert_allclose(poses.as_rotvec()[:, 2], .2*(epochs-epochs[0]), atol=1e-12)
+        # A horizontal tilt of the target must have no effect on yaw-only steps.
+        target = Rotation.from_rotvec([.2, 0., 0.]) * poses
+        steps = np.tile([0., 1., .1], (len(epochs)-1, 1))
+        xyz = np.vstack((np.zeros(3), np.cumsum(steps, axis=0)))
+        assert_allclose(yaw_control(epochs, epochs, target, poses, steps, xyz), 0., atol=1e-12)
 
     def test_held_positions_measure_reference_motion_over_each_complete_interval(self):
         x = np.array([0, 0, 0, 1, 2, 2])

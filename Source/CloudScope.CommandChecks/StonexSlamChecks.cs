@@ -12,13 +12,19 @@ internal static class StonexSlamChecks
 {
     // Replays the same core reconstruction used by STONEXSLAM for reference comparisons.
     public static void Replay(string survey, string output, string start, string duration, string mode,
-        string? orientationFile, (string Start, string Duration)? warmup)
+        string? orientationFile, (string Start, string Duration)? warmup, bool traceRotations = false)
     {
         var options = mode.ToUpperInvariant() switch
         {
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "VEHICLETURN" => new StonexSlamOptions { UseVehicleTurn = true },
+            "VEHICLETURNDENSEGNSS" => new StonexSlamOptions { TrajectoryOnly = true }.WithDenseGnssCourse(),
+            "VEHICLETURNDENSE" or "VEHICLETURNDENSEHALF" => new StonexSlamOptions
+            {
+                UseVehicleTurn = true, FrameSeconds = .1, ReconstructionPacketStride = 1, TrajectoryOnly = true,
+                HalveVehicleIcpCorrection = mode.Equals("VehicleTurnDenseHalf", StringComparison.OrdinalIgnoreCase)
+            },
             "VEHICLETURNGRAVITY" => new StonexSlamOptions { UseVehicleTurn = true, UseStopGravity = true },
             "REVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true },
             "DENSEVEHICLE" or "DENSEVEHICLEFIXEDMOTION" => new StonexSlamOptions { UseVehicle = true, ReconstructionPacketStride = 5 },
@@ -30,6 +36,7 @@ internal static class StonexSlamChecks
         };
         options = options with
         {
+            TraceRotations = traceRotations,
             StartSeconds = double.Parse(start, NumberStyles.Float, CultureInfo.InvariantCulture),
             DurationSeconds = double.Parse(duration, NumberStyles.Float, CultureInfo.InvariantCulture)
         };
@@ -64,12 +71,62 @@ internal static class StonexSlamChecks
                 $"Initial body gyro bias (deg/s) {rate.X:F6} {rate.Y:F6} {rate.Z:F6} from {prior.BiasObservationSeconds:F1} s."));
         }
         var result = StonexSlam.Reconstruct(survey, output, options);
+        if (options.UseGnssCourse) ReportCourse(result.CourseFit);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied gyro refinement on {result.VehicleRefinedScans} scans.");
         if (options.UseStopGravity) Console.WriteLine($"Stop gravity levelling used {result.StopGravityObservations} pose observations.");
         if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
             $"{result.Scans} poses, {result.Points} points, {result.Loops} loop constraints, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
+    }
+
+    private static void ReportCourse(StonexCourseFit fit) => Console.WriteLine(FormattableString.Invariant(
+        $"Applied GNSS course drift {fit.Rate * 180000 / Math.PI:F6} deg/1000 moving seconds; {fit.TrainingBins} training, {fit.ValidationBins} validation windows, {fit.SupportingFolds} supporting omissions."));
+
+    public static void RefineSavedCourse(string survey, string replay, string output)
+    {
+        static IEnumerable<double[]> Rows(string file, string header)
+        {
+            using var reader = File.OpenText(file);
+            if (reader.ReadLine() != header) throw new InvalidDataException($"Unexpected header in {file}");
+            while (reader.ReadLine() is { } line)
+            {
+                var row = line.Split(',').Select(s => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+                if (row.Length != 8 || !row.All(double.IsFinite)) throw new InvalidDataException($"Invalid row in {file}");
+                yield return row;
+            }
+        }
+
+        const string header = "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw";
+        var poses = new List<StonexPose>();
+        var times = new List<double>();
+        foreach (var r in Rows(Path.Combine(replay, "trajectory.csv"), header))
+        {
+            var q = new Quaternion((float)r[4], (float)r[5], (float)r[6], (float)r[7]);
+            if (Math.Abs(q.LengthSquared-1) > .0001 || times.Count > 0 && r[0] <= times[^1])
+                throw new InvalidDataException("Invalid trajectory quaternion or timestamp.");
+            times.Add(r[0]);
+            poses.Add(new(new((float)r[1], (float)r[2], (float)r[3]), q));
+        }
+        if (poses.Count < 2) throw new InvalidDataException("Expected at least two poses.");
+        var blocks = new List<StonexStationaryBlock>();
+        foreach (var r in Rows(Path.Combine(replay, "stationary_imu.csv"),
+                     "start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2,body_wx_rad_s,body_wy_rad_s,body_wz_rad_s"))
+        {
+            if (r[1] <= r[0] || blocks.Count > 0 && r[0] < blocks[^1].End-.0001)
+                throw new InvalidDataException("Invalid stationary block interval.");
+            blocks.Add(new(r[0], r[1], new((float)r[2], (float)r[3], (float)r[4]), new((float)r[5], (float)r[6], (float)r[7])));
+        }
+        var track = poses.ToArray();
+        var fit = StonexGnssCourse.Refine(track, times.ToArray(), blocks, StonexGnssCourse.ReadFixes(survey, default), default);
+        using var writer = new StreamWriter(File.Open(output, FileMode.CreateNew));
+        writer.WriteLine(header);
+        for (int i = 0; i < track.Length; i++)
+        {
+            var (p,q) = track[i];
+            writer.WriteLine(FormattableString.Invariant($"{times[i]:F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+        }
+        ReportCourse(fit);
     }
 
     private static List<(double, Quaternion)> ReadOrientations(string path)
@@ -104,6 +161,7 @@ internal static class StonexSlamChecks
         CheckGyroBias(check);
         CheckGravityProfile(check);
         CheckVehicleTrajectory(check);
+        CheckGnssCourse(check);
         CheckStopGravity(check);
         CheckReverseDeskew(check);
         CheckLocalMap(check);
@@ -158,7 +216,7 @@ internal static class StonexSlamChecks
             var messages = new List<string>();
             viewer.BackgroundMessage += messages.Add;
             string output = Path.Combine(directory, "results");
-            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle", "VehicleTurn", "ReverseVehicle", "Surface" })
+            foreach (string mode in new[] { "Calibrated", "Timed", "TwoPass", "Vehicle", "VehicleTurn", "VehicleTurnDenseGnss", "ReverseVehicle", "Surface" })
             {
                 messages.Clear();
                 string rejectedOutput = output + "-" + mode;
@@ -216,6 +274,57 @@ internal static class StonexSlamChecks
                 pair.Second.MotionPoints is { } motion && motion.SequenceEqual(pair.First.Points)), "");
     }
 
+    private static void CheckGnssCourse(Action<string, bool, string> check)
+    {
+        var directory = Directory.CreateTempSubdirectory("cloudscope-rmc-");
+        try
+        {
+            string data = "GNRMC,120000.50,A,4730,N,01600,E,10.0,90,070726,,,A";
+            static string Valid(string payload) => "$" + payload + $"*{payload.Aggregate(0, (v, c) => v ^ c):X2}";
+            File.WriteAllText(Path.Combine(directory.FullName, "test_Rtk.dfnav"),
+                "prefix" + Valid(data) + "\r\n" + Valid(data) + "\r\n" +
+                Valid(data).Replace("120000", "120001") + "\r\n" + Valid(data.Replace("120000.50,A,", "120002.50,V,")));
+            var read = StonexGnssCourse.ReadFixes(directory.FullName, default);
+            check("Stonex RMC decoding checks validity, time, speed, bearing and duplicate epochs",
+                read.Length == 1 && read[0].Time == new DateTimeOffset(2026, 7, 7, 12, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds()+.5 &&
+                Math.Abs(read[0].Speed-10*1852d/3600) < 1e-10 && Math.Abs(read[0].Bearing-Math.PI/2) < 1e-10, "");
+        }
+        finally { directory.Delete(recursive: true); }
+
+        // Constant-speed eastward travel, ten seconds at rest, and a known yaw drift while moving.
+        const double drift = .00008;
+        var times = Enumerable.Range(0, 901).Select(i => (double)i).ToArray();
+        var poses = new StonexPose[times.Length];
+        var fixes = new StonexCourseFix[times.Length];
+        poses[0] = StonexPose.Identity;
+        int moving = 0;
+        for (int i = 1; i < times.Length; i++)
+        {
+            bool held = i > 450 && i <= 460;
+            if (!held) moving++;
+            var q = Quaternion.FromAxisAngle(Vector3.UnitZ, (float)(drift*moving));
+            var mid = Quaternion.Slerp(poses[i-1].Orientation, q, .5f);
+            poses[i] = new(poses[i-1].Position + (held ? Vector3.Zero : Vector3.Transform(3*Vector3.UnitX, mid)), q);
+            fixes[i] = new(i, held ? 0 : 3, Math.PI/2);
+        }
+        StonexStationaryBlock[] stops = [new(450,460,Vector3.UnitZ*9.81f,Vector3.Zero)];
+        var rejected = poses.ToArray();
+        // Reverse the apparent GNSS drift on the validation half.
+        var inconsistent = fixes.Select(f => f.Time > 460 ? f with { Bearing = Math.PI/2-drift*2*(f.Time-10) } : f).ToArray();
+        var rejectedFit = StonexGnssCourse.Refine(rejected, times, stops, inconsistent, default);
+        check("GNSS course rejects drift unsupported by later fixes and preserves every pose",
+            rejectedFit.Rate == 0 && rejected.SequenceEqual(poses), "");
+        var increasing = fixes.Select(f => f.Time > 460
+            ? f with { Bearing = f.Bearing + .5 * drift * (f.Time - 460) } : f).ToArray();
+        var refit = StonexGnssCourse.Refine(poses.ToArray(), times, stops, increasing, default);
+        check("GNSS course includes later fixes when estimating a confirmed drift",
+            refit.SupportingFolds >= 2 && refit.Rate > 1.1 * drift && refit.Rate < 1.4 * drift, refit.ToString());
+        var fit = StonexGnssCourse.Refine(poses, times, stops, fixes, default);
+        check("GNSS course recovers moving-time yaw drift and holds position throughout a stop",
+            Math.Abs(fit.Rate-drift) < 1e-6 && fit.SupportingFolds >= 2 &&
+            poses[460] == poses[450] && (poses[^1].Position-3*moving*Vector3.UnitX).Length < .2, fit.ToString());
+    }
+
     private static void CheckVehicleTrajectory(Action<string, bool, string> check)
     {
         Vector3 axis = new Vector3(1, 0, 1).Normalized();
@@ -227,7 +336,9 @@ internal static class StonexSlamChecks
         var gyro = new StonexVehicleGyroStep?[poses.Length];
         var expected = new StonexPose[poses.Length];
         var expectedTurn = new StonexPose[poses.Length];
+        var expectedHalf = new StonexPose[poses.Length];
         poses[0] = expected[0] = expectedTurn[0] = new(new Vector3(7, 3, -11), Quaternion.FromAxisAngle(Vector3.UnitZ, 1));
+        expectedHalf[0] = poses[0];
         for (int i = 1; i < poses.Length; i++)
         {
             // Reverse halfway, and omit one gyro measurement during the turn.
@@ -242,6 +353,8 @@ internal static class StonexSlamChecks
             var heading = Quaternion.FromAxisAngle(Vector3.UnitY, (float)(.035 / (1 + rateRatio * rateRatio)));
             var turnStep = gyro[i].HasValue ? halfRoll * heading * halfRoll : observed;
             expectedTurn[i] = expectedTurn[i - 1].Then(MidpointStep(translation, turnStep));
+            Quaternion half = gyro[i].HasValue ? Quaternion.Slerp(roll, turnStep, .5f) : observed;
+            expectedHalf[i] = expectedHalf[i - 1].Then(MidpointStep(translation, half));
         }
         var reverse = poses.Reverse().ToArray();
         StonexVehicleGyroStep?[] reverseGyro = [null, .. gyro.Skip(1).Reverse()
@@ -251,6 +364,11 @@ internal static class StonexSlamChecks
             new Vector3((i + 1) / 2, i / 2, 0), Quaternion.Identity)).ToArray();
         var originalMixed = mixed.ToArray();
         var turnPoses = poses.ToArray();
+        var halfPoses = poses.ToArray();
+        StonexVehicleTrajectory.Refine(halfPoses, gyro, default, Vector3d.UnitY, halveIcpCorrection: true);
+        check("Half correction follows the midpoint between gyro and VehicleTurn, retaining body displacements",
+            halfPoses.Zip(expectedHalf).All(pair => (pair.First.Position - pair.Second.Position).Length < .0002f &&
+                (pair.First.Orientation.Inverted() * pair.Second.Orientation).Xyz.Length < .00002f), "");
         StonexVehicleTrajectory.Refine(turnPoses, gyro, default, Vector3d.UnitY);
         check("VehicleTurn weights heading by angular rate, retains reverse travel and skips missing gyro steps",
             turnPoses.Zip(expectedTurn).All(pair => (pair.First.Position - pair.Second.Position).Length < .0002f &&

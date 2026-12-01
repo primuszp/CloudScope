@@ -59,7 +59,7 @@ internal static class StonexScanExport
         Console.WriteLine($"Exported {count} head-frame returns.");
     }
 
-    public static void Run(string survey, string file, string duration, string stride)
+    public static void Run(string survey, string file, string duration, string stride, bool factoryReturns = false)
     {
         double seconds = double.Parse(duration, CultureInfo.InvariantCulture);
         int packetStride = int.Parse(stride, CultureInfo.InvariantCulture);
@@ -67,10 +67,11 @@ internal static class StonexScanExport
             throw new ArgumentException("Expected a nonnegative duration (0 = full survey) and a positive packet stride.");
         var options = new StonexSlamOptions
         {
-            UseMountCalibration = true, DurationSeconds = seconds, ReconstructionPacketStride = packetStride
+            UseMountCalibration = true, DurationSeconds = seconds, ReconstructionPacketStride = packetStride,
+            FrameSeconds = factoryReturns ? .1 : .2
         };
         using var output = new BinaryWriter(File.Open(file, FileMode.CreateNew));
-        output.Write("X200XYZ1"u8);
+        output.Write(factoryReturns ? "X200XYZI"u8 : "X200XYZ1"u8);
         int scans = 0;
         var source = new StonexScanSource(survey, options);
         source.Read(options, scan =>
@@ -84,6 +85,7 @@ internal static class StonexScanExport
                 output.Write(point.Position.Y);
                 output.Write(point.Position.Z);
                 output.Write((float)(point.Time - scan.Start));
+                if (factoryReturns) output.Write(point.Reflectivity);
             }
             scans++;
         }, null, default, readGyro: false);

@@ -15,7 +15,6 @@ internal sealed record StonexScan(double Start, double End, StonexSample[] Point
 internal sealed class StonexScanSource
 {
     internal const float MaximumRange = 60;
-    private const double ScanSeconds = 0.2;
     private const float RadiansPerDegree = MathF.PI / 180;
     private readonly string _lidarPath;
     private readonly string _encoderPath;
@@ -84,13 +83,16 @@ internal sealed class StonexScanSource
         bool readAcceleration = false, bool readGyro = true)
     {
         using var lidar = new StonexLidarRecording(_lidarPath);
+        double scanSeconds = readAcceleration ? .2 : options.FrameSeconds;
+        if (!double.IsFinite(scanSeconds) || scanSeconds <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options.FrameSeconds));
         double origin = lidar.Read(0).UnixTime;
         using var gyro = readGyro && options.ReadGyro ? StonexGyroRecording.Open(Path.GetDirectoryName(_lidarPath)!, origin, readAcceleration) : null;
         using var encoder = new StonexEncoderRecording(_encoderPath, origin);
         double from = Math.Max(origin + options.StartSeconds, encoder.Read(0).Time - _clockOffset + 0.001);
         double until = Math.Min(lidar.Read(lidar.Count - 1).UnixTime, encoder.Read(encoder.Count - 1).Time - _clockOffset - 0.001);
         if (options.DurationSeconds > 0) until = Math.Min(until, origin + options.StartSeconds + options.DurationSeconds);
-        if (until - from < ScanSeconds)
+        if (until - from < scanSeconds)
             throw new InvalidDataException("The requested interval does not contain overlapping LiDAR and rotor data.");
 
         var timeline = ReadEncoderWindow(encoder, from + _clockOffset - 0.001, until + _clockOffset + 0.001, cancellation);
@@ -102,8 +104,9 @@ internal sealed class StonexScanSource
         ArgumentOutOfRangeException.ThrowIfLessThan(packetSpacing, 1);
         var points = new List<StonexSample>();
         // All motion checks use the same packet lattice, even when the map is denser.
-        List<StonexSample>? motionPoints = packetSpacing == 5 ? [] : null;
+        List<StonexSample>? motionPoints = packetSpacing < 10 && 10 % packetSpacing == 0 ? [] : null;
         double frameStart = from;
+        long frameIndex = 0;
         double previousTime = from - 0.001;
         uint previousSequence = 0;
         for (long i = first; i < last; i++)
@@ -120,10 +123,11 @@ internal sealed class StonexScanSource
                 throw new InvalidDataException($"Missing or disordered LiDAR packets at {time - origin:0.000} seconds.");
             previousTime = time;
             previousSequence = packet.Sequence;
-            if (time >= frameStart + ScanSeconds)
+            if (time >= frameStart + scanSeconds)
             {
-                Publish(frameStart + ScanSeconds);
-                frameStart = from + Math.Floor((time - from) / ScanSeconds) * ScanSeconds;
+                Publish(frameStart + scanSeconds);
+                frameIndex = Math.Max(frameIndex + 1, (long)Math.Floor((time - from) / scanSeconds));
+                frameStart = from + frameIndex * scanSeconds;
             }
             if ((i - first) % packetSpacing == 0)
                 AddPacket(packet, time, (i - first) % 10 == 0 ? motionPoints : null);

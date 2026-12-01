@@ -39,9 +39,21 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-refine-course", var courseSurvey, var courseReplay, var courseOutput])
+{
+    try { StonexSlamChecks.RefineSavedCourse(courseSurvey, courseReplay, courseOutput); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-export-head", var headSurvey, var headOutput, var headStart, var headDuration])
 {
     try { StonexScanExport.ExportHead(headSurvey, headOutput, headStart, headDuration); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-export-returns", var returnsSurvey, var returnsFile, var returnsDuration])
+{
+    try { StonexScanExport.Run(returnsSurvey, returnsFile, returnsDuration, "1", factoryReturns: true); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
 }
 
@@ -83,16 +95,19 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
         "--stonex-bias-diagnostic" => (8, " <earlier start seconds> <earlier duration seconds>"),
         _ => (6, "")
     };
-    if (args.Length != count)
+    bool traceRotations = args is ["--stonex-replay", _, _, _, _, _, "--trace-rotations"];
+    if (args.Length != count && !traceRotations)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
-        Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}");
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
+        string traceOption = args[0] == "--stonex-replay" ? " [--trace-rotations (VehicleTurn modes)]" : "";
+        Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}{traceOption}");
         return 2;
     }
     try
     {
         StonexSlamChecks.Replay(args[1], args[2], args[3], args[4], args[5],
-            orientationFile: count == 7 ? args[6] : null, warmup: count == 8 ? (args[6], args[7]) : null);
+            orientationFile: count == 7 ? args[6] : null, warmup: count == 8 ? (args[6], args[7]) : null,
+            traceRotations: traceRotations);
         return 0;
     }
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }

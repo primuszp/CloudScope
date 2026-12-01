@@ -55,12 +55,16 @@ internal readonly record struct StonexRotationBound(Quaternion Origin, float Rad
 internal static class StonexRegistration
 {
     public static StonexAlignment Align(Vector3[] scan, PointSpatialIndex map, StonexPose initial, float radius,
-        CancellationToken cancellation, StonexRotationBound? bound = null)
+        CancellationToken cancellation, StonexRotationBound? bound = null, bool parallelSearch = false)
     {
         StonexPose pose = initial with { Orientation = bound?.Apply(initial.Orientation) ?? initial.Orientation };
         double kernelScaleSquared = .16 * radius * radius;
         double inlierLimit = radius;
         Span<int> histogram = stackalloc int[32];
+        // Search the immutable map in parallel, then reduce in original scan order.
+        int workers = Math.Min(Environment.ProcessorCount, 8);
+        int[]? indices = parallelSearch && workers > 1 && scan.Length >= 1024 ? new int[scan.Length] : null;
+        var parallel = new ParallelOptions { CancellationToken = cancellation, MaxDegreeOfParallelism = workers };
         const int maxUpdates = 16;
         for (int iteration = 0; ; iteration++)
         {
@@ -69,11 +73,22 @@ internal static class StonexRegistration
             var matches = new WeightedMatches();
             double squaredError = 0;
             int count = 0, inliers = 0;
-            foreach (Vector3 point in scan)
+            if (indices != null)
             {
-                Vector3 rotated = Vector3.Transform(point, pose.Orientation);
+                var current = pose;
+                Parallel.For(0, workers, parallel, k =>
+                {
+                    for (int i = k * scan.Length / workers; i < (k + 1) * scan.Length / workers; i++)
+                        indices[i] = map.NearestIndex(current.Transform(scan[i]), radius);
+                });
+            }
+            for (int i = 0; i < scan.Length; i++)
+            {
+                Vector3 rotated = Vector3.Transform(scan[i], pose.Orientation);
                 Vector3 world = rotated + pose.Position;
-                if (!map.TryNearest(world, radius, out Vector3 closest)) continue;
+                int index = indices?[i] ?? map.NearestIndex(world, radius);
+                if (index < 0) continue;
+                Vector3 closest = map[index];
                 Vector3 residual = closest - world;
                 double distanceSquared = residual.LengthSquared;
                 count++;

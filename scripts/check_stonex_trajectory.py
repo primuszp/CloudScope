@@ -1,4 +1,4 @@
-"""Compare a CloudScope trajectory with the observed X200GO REAL_SLAM .bin layout."""
+"""Compare a CloudScope trajectory with X200GO REAL_SLAM or GOpost odometry."""
 
 import argparse
 from pathlib import Path
@@ -26,9 +26,19 @@ def read_estimate(trajectory_file):
 def read_trajectories(reference_file, trajectory_file, reference_minus_utc):
     if not np.isfinite(reference_minus_utc):
         raise ValueError("The reference clock offset must be finite")
-    if reference_file.stat().st_size % REFERENCE.itemsize:
-        raise ValueError("Expected complete 52-byte vendor pose records")
-    ref = np.fromfile(reference_file, dtype=REFERENCE)
+    if reference_file.suffix.lower() == ".txt":
+        rows = np.loadtxt(reference_file, ndmin=2)
+        if rows.shape[1] != 12 or not np.isfinite(rows).all():
+            raise ValueError("Expected 12 finite columns in GOpost odometry")
+        # GOpost writes the quaternion after the Euler angles, scalar first.
+        ref = np.empty(len(rows), dtype=REFERENCE)
+        if np.any((rows[:, 0] < 0) | (rows[:, 0] > np.iinfo(np.uint32).max) | (rows[:, 0] != np.floor(rows[:, 0]))):
+            raise ValueError("Invalid GOpost pose index")
+        ref["index"], ref["time"], ref["xyz"], ref["xyzw"] = rows[:, 0], rows[:, 1], rows[:, 2:5], rows[:, [9, 10, 11, 8]]
+    else:
+        if reference_file.stat().st_size % REFERENCE.itemsize:
+            raise ValueError("Expected complete 52-byte vendor pose records")
+        ref = np.fromfile(reference_file, dtype=REFERENCE)
     estimated = read_estimate(trajectory_file)
     if len(ref) < 2 or not all(np.isfinite(ref[key]).all() for key in ("time", "xyz", "xyzw")):
         raise ValueError("Expected at least two finite manufacturer poses")
@@ -105,7 +115,7 @@ def compare_stationary_up(path, times, reference_at, estimated_at):
               f"(maximum / final angle to first) {angles.max():.3f} / {angles[-1]:.3f} deg")
 
 
-def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu=None, alignment_sensitivity=False):
+def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu=None, alignment_sensitivity=False, plot=None):
     ref, reference_time, estimated = read_trajectories(reference_file, trajectory_file, reference_minus_utc)
     covered = estimated[(estimated[:, 0] >= reference_time[0]) & (estimated[:, 0] <= reference_time[-1])]
     if len(covered) < 2:
@@ -125,6 +135,23 @@ def compare(reference_file, trajectory_file, reference_minus_utc, stationary_imu
     actual_q = actual_q[0].inv() * actual_q
     position_errors = np.linalg.norm(actual_xyz - expected_xyz, axis=1)
     rotation_errors = np.degrees((expected_q.inv() * actual_q).magnitude())
+    if plot is not None:
+        import matplotlib.pyplot as plt
+
+        # Show plan coordinates in the manufacturer's map axes, relative to the common start.
+        first = reference_at(times[0])
+        fig, (plan, drift) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+        for xyz, label, style in ((expected_xyz, "Manufacturer", "-"), (actual_xyz, "CloudScope", "--")):
+            path = first.apply(xyz)
+            plan.plot(path[:, 0], path[:, 1], style, label=label)
+        plan.set(xlabel="Map X (m)", ylabel="Map Y (m)", aspect="equal", title="Trajectory from shared start")
+        plan.legend()
+        drift.plot((times-times[0])/60, position_errors)
+        drift.set(xlabel="Elapsed time (min)", ylabel="3D difference (m)", title="Position difference")
+        for panel in (plan, drift):
+            panel.grid(alpha=.25)
+        fig.savefig(plot, dpi=160)
+        plt.close(fig)
     print(f"Compared {len(covered)}/{len(estimated)} poses over {times[-1] - times[0]:.3f} s")
     print(f"Endpoint displacement (estimated / reference) {np.linalg.norm(actual_xyz[-1]):.3f} / {np.linalg.norm(expected_xyz[-1]):.3f} m")
     print(f"Endpoint rotation (estimated / reference) {np.degrees(actual_q[-1].magnitude()):.3f} / {np.degrees(expected_q[-1].magnitude()):.3f} deg")
@@ -161,8 +188,9 @@ if __name__ == "__main__":
     parser.add_argument("--stationary-imu", type=Path, help="compare apparent up between stops in stationary_imu.csv")
     parser.add_argument("--alignment-sensitivity", action="store_true",
                         help="also evaluate last-pose alignment and a diagnostic rigid fit to all reference positions")
+    parser.add_argument("--plot", type=Path, help="save a plan view and the 3D error over time")
     args = parser.parse_args()
     try:
-        compare(args.reference, args.trajectory, args.reference_minus_utc, args.stationary_imu, args.alignment_sensitivity)
+        compare(args.reference, args.trajectory, args.reference_minus_utc, args.stationary_imu, args.alignment_sensitivity, args.plot)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")

@@ -36,7 +36,7 @@ internal static class StonexVehicleTrajectory
     }
 
     public static int Refine(StonexPose[] poses, IReadOnlyList<StonexVehicleGyroStep?> gyroSteps,
-        CancellationToken cancellation, Vector3d? bodyUp = null)
+        CancellationToken cancellation, Vector3d? bodyUp = null, bool halveIcpCorrection = false)
     {
         if (gyroSteps.Count != poses.Length) throw new ArgumentException("Expected one gyro entry per scan.");
         if (!gyroSteps.Any(step => step.HasValue) || TravelAxis(poses, cancellation) is not { } axis) return 0;
@@ -77,6 +77,7 @@ internal static class StonexVehicleTrajectory
                 Quaterniond correction = length > 1e-12
                     ? Quaterniond.FromAxisAngle(transverse / length, 2 * Math.Atan2(sine, residual.W) * length / sine)
                     : Quaterniond.Identity;
+                if (halveIcpCorrection) correction = HalfStep(correction);
                 step = (halfGyro * correction * halfGyro).Normalized();
                 refined++;
             }

@@ -6,7 +6,6 @@ import re
 
 import laspy
 import numpy as np
-from plyfile import PlyData
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation, Slerp
 
@@ -122,6 +121,8 @@ def compare_map(reference, reconstruction, clock_offset, limit, fit):
     orientation = Slerp(times, Rotation.from_quat(ref["xyzw"]))(t0)
     vendor = orientation.inv().apply(vendor - origin)
 
+    # Only the reconstruction comparison reads PLY; the shared helpers work without plyfile.
+    from plyfile import PlyData
     vertices = PlyData.read(str(reconstruction / "map.ply"), mmap="r")["vertex"].data
     sample = vertices[stratified_indices(len(vertices), limit, rng)]
     xyz = np.column_stack([sample[k] for k in ("x", "y", "z")])
