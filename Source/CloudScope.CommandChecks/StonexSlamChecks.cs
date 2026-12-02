@@ -129,6 +129,68 @@ internal static class StonexSlamChecks
         ReportCourse(fit);
     }
 
+    /// <summary>Adjusts a saved trajectory onto surveyed ground targets, optionally holding one target out.</summary>
+    public static void AdjustSavedControl(string trajectory, string stationary, string observations, string output,
+        string exclude, string walk)
+    {
+        static IEnumerable<string[]> Rows(string file, string header)
+        {
+            using var reader = File.OpenText(file);
+            if (reader.ReadLine() != header) throw new InvalidDataException($"Unexpected header in {file}");
+            while (reader.ReadLine() is { } line) yield return line.Split(',');
+        }
+        static double D(string s) => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
+
+        var times = new List<double>();
+        var poses = new List<StonexPose>();
+        foreach (var r in Rows(trajectory, "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw"))
+        {
+            times.Add(D(r[0]));
+            poses.Add(new(new((float)D(r[1]), (float)D(r[2]), (float)D(r[3])),
+                new Quaternion((float)D(r[4]), (float)D(r[5]), (float)D(r[6]), (float)D(r[7])).Normalized()));
+        }
+        var blocks = Rows(stationary, "start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2,body_wx_rad_s,body_wy_rad_s,body_wz_rad_s")
+            .Select(r => new StonexStationaryBlock(D(r[0]), D(r[1]), new((float)D(r[2]), (float)D(r[3]), (float)D(r[4])),
+                new((float)D(r[5]), (float)D(r[6]), (float)D(r[7])))).ToList();
+        var all = Rows(observations, "id,unix_time_utc,body_x_m,body_y_m,body_z_m,survey_e_m,survey_n_m,survey_h_m")
+            .Select(r => new StonexControlObservation(r[0], D(r[1]), new(D(r[2]), D(r[3]), D(r[4])), new(D(r[5]), D(r[6]), D(r[7]))))
+            .ToList();
+        if (exclude != "-" && all.All(t => t.Id != exclude)) throw new ArgumentException($"Unknown target {exclude}.");
+        var used = all.Where(t => t.Id != exclude).ToList();
+        var track = poses.ToArray();
+        // walk is "auto", "rotation" or "rotation,length" in rad^2/s and 1/s.
+        double[] walks;
+        if (walk == "auto")
+        {
+            var (chosen, rms) = StonexControlPoints.CrossValidate(track, times, used, blocks);
+            walks = [chosen.Rotation, chosen.Length];
+            walk = FormattableString.Invariant($"{chosen.Rotation:G3},{chosen.Length:G3} (leave-one-out 3D RMS {rms:F3} m)");
+        }
+        else walks = walk.Split(',').Select(D).ToArray();
+        var fit = StonexControlPoints.Adjust(track, times, used, blocks, walks[0], walks.Length > 1 ? walks[1] : 0);
+        using (var writer = new StreamWriter(File.Open(output, FileMode.CreateNew)))
+        {
+            writer.WriteLine("unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw");
+            for (int i = 0; i < track.Length; i++)
+            {
+                var (pos, q) = track[i];
+                writer.WriteLine(FormattableString.Invariant($"{times[i]:F6},{pos.X:R},{pos.Y:R},{pos.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+            }
+        }
+        // The similarity maps map coordinates into the survey frame: s * R * x + t.
+        var m = fit.Rotation;
+        File.WriteAllLines(output + ".fit.csv", ["scale,r11,r12,r13,r21,r22,r23,r31,r32,r33,tx,ty,tz", string.Join(",",
+            new[] { fit.Scale, m.M11, m.M12, m.M13, m.M21, m.M22, m.M23, m.M31, m.M32, m.M33,
+                fit.Translation.X, fit.Translation.Y, fit.Translation.Z }.Select(v => v.ToString("R", CultureInfo.InvariantCulture)))]);
+        Console.WriteLine(FormattableString.Invariant($"Survey yaw {fit.Yaw * 180 / Math.PI:F4} deg, scale {(fit.Scale - 1) * 1e6:F0} ppm, accelerometer bias {fit.AccelerometerBias.X:F3} {fit.AccelerometerBias.Y:F3} {fit.AccelerometerBias.Z:F3} m/s^2, {used.Count} targets, walk {walk}"));
+        foreach (var t in all)
+        {
+            var e = fit.ToSurvey(StonexControlPoints.Locate(track, times, t.Time, t.Body)) - t.Surveyed;
+            Console.WriteLine(FormattableString.Invariant(
+                $"{(t.Id == exclude ? "held" : "used")} {t.Id}: dE {e.X:F3} dN {e.Y:F3} dH {e.Z:F3} m"));
+        }
+    }
+
     private static List<(double, Quaternion)> ReadOrientations(string path)
     {
         using var reader = File.OpenText(path);
@@ -163,6 +225,7 @@ internal static class StonexSlamChecks
         CheckVehicleTrajectory(check);
         CheckGnssCourse(check);
         CheckStopGravity(check);
+        CheckControlPoints(check);
         CheckReverseDeskew(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
@@ -430,6 +493,71 @@ internal static class StonexSlamChecks
             string.Create(CultureInfo.InvariantCulture, $"observations {used}, stop tilt {MathHelper.RadiansToDegrees(worstStop):F4} deg, between stops {MathHelper.RadiansToDegrees(midway):F3} deg, step change {stepChange:E2} m, heading {headingChange:E2} rad"));
         check("Stop gravity levelling leaves a trajectory without stops unchanged",
             StonexStopGravity.Level(original.ToArray(), times, [], default) == 0, "");
+    }
+
+    private static void CheckControlPoints(Action<string, bool, string> check)
+    {
+        // A winding, descending 1200 s drive whose estimate drifts in heading and pitch while
+        // moving. Eight plates beside the road are surveyed in a rotated, scaled, offset frame; seven
+        // adjust the trajectory, the eighth is held out. Three stops measure the true vertical.
+        const int count = 1201;
+        var times = Enumerable.Range(0, count).Select(i => (double)i).ToArray();
+        bool Stopped(double t) => t <= 5 || t is >= 600 and <= 605 || t >= 1195;
+        var truth = new StonexPose[count];
+        var estimate = new StonexPose[count];
+        double heading = 0;
+        float yawDrift = 0, pitchDrift = 0;
+        for (int i = 0; i < count; i++)
+        {
+            heading += .004 * Math.Sin(times[i] / 90);
+            var q = Quaternion.FromAxisAngle(Vector3.UnitZ, (float)heading);
+            if (i > 0 && !Stopped(times[i])) { yawDrift += 2e-5f; pitchDrift += 1e-5f; }
+            var drift = Quaternion.FromAxisAngle(Vector3.UnitZ, yawDrift) * Quaternion.FromAxisAngle(Vector3.UnitY, pitchDrift);
+            if (i == 0) { truth[0] = new(Vector3.Zero, q); estimate[0] = truth[0]; continue; }
+            var body = Stopped(times[i]) ? Vector3.Zero : new Vector3(2.5f, 0, -.12f);
+            truth[i] = new(truth[i - 1].Position + Vector3.Transform(body, truth[i - 1].Orientation), q);
+            estimate[i] = new(estimate[i - 1].Position + Vector3.Transform(body, estimate[i - 1].Orientation), (drift * q).Normalized());
+        }
+        var survey = Matrix3d.CreateRotationZ(.7);
+        // The survey grid is also 0.05 % shorter than the odometry, like a projection plus range scale error.
+        Vector3d Survey(Vector3d p) => new Vector3d(460000, 260000, 400) + .9995 * new Vector3d(
+            survey.M11 * p.X + survey.M21 * p.Y, survey.M12 * p.X + survey.M22 * p.Y, p.Z);
+        var targets = new List<StonexControlObservation>();
+        for (int k = 0; k < 8; k++)
+        {
+            int i = 75 + 150 * k;
+            var body = new Vector3d(1.5, k % 2 == 0 ? 2.5 : -2.5, -1.6);
+            var world = (Vector3d)truth[i].Position + Vector3d.Transform(body, new Quaterniond(truth[i].Orientation.X,
+                truth[i].Orientation.Y, truth[i].Orientation.Z, truth[i].Orientation.W));
+            targets.Add(new(k.ToString(CultureInfo.InvariantCulture), times[i], body, Survey(world)));
+        }
+        StonexStationaryBlock Block(double start, double end) => new(start, end,
+            Vector3.Transform(new Vector3(0, 0, 9.81f), Quaternion.Invert(truth[(int)start].Orientation)), Vector3.Zero);
+        var blocks = new[] { Block(0, 5), Block(600, 605), Block(1195, 1200) };
+        var held = targets[3];
+        var used = targets.Where(t => t != held).ToArray();
+        StonexControlFit Error(StonexPose[] poses, out double error)
+        {
+            var fit = StonexControlPoints.Adjust(poses, times, used, blocks);
+            error = (fit.ToSurvey(StonexControlPoints.Locate(poses, times, held.Time, held.Body)) - held.Surveyed).Length;
+            return fit;
+        }
+        var adjusted = estimate.ToArray();
+        var fit = Error(adjusted, out double heldError);
+        double worstUsed = fit.Residuals.Max(r => r.Residual.Length);
+        // Tilt is judged in the level survey frame, which the similarity may rotate the map into.
+        // The co-estimated accelerometer bias lets stops trade a few hundredths of a degree with it.
+        double tilt = new[] { 602, 1197 }.Max(i =>
+        {
+            var p = (Vector3d)adjusted[i].Position;
+            var bodyUp = (Vector3d)Vector3.Transform(Vector3.UnitZ, adjusted[i].Orientation);
+            return Vector3d.CalculateAngle((fit.ToSurvey(p + bodyUp) - fit.ToSurvey(p)).Normalized(), Vector3d.UnitZ);
+        });
+        var start = new[] { 0, 1, 2 }.Max(i => (adjusted[i].Position - estimate[i].Position).Length);
+        check("Surveyed ground targets correct heading and pitch drift and predict a held-out plate",
+            worstUsed < .05 && heldError < .15 && MathHelper.RadiansToDegrees(tilt) < .05 && start < 1e-3,
+            string.Create(CultureInfo.InvariantCulture,
+                $"used residual max {worstUsed:F3} m, held-out {heldError:F3} m, stop tilt {MathHelper.RadiansToDegrees(tilt):F4} deg, start shift {start:E1} m"));
     }
 
     private static void CheckReverseDeskew(Action<string, bool, string> check)

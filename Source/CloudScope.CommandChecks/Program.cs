@@ -45,6 +45,12 @@ if (args is ["--stonex-refine-course", var courseSurvey, var courseReplay, var c
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
 }
 
+if (args is ["--stonex-control", var controlTrajectory, var controlStationary, var controlTargets, var controlOutput, var controlExclude, var controlWalk])
+{
+    try { StonexSlamChecks.AdjustSavedControl(controlTrajectory, controlStationary, controlTargets, controlOutput, controlExclude, controlWalk); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-export-head", var headSurvey, var headOutput, var headStart, var headDuration])
 {
     try { StonexScanExport.ExportHead(headSurvey, headOutput, headStart, headDuration); return 0; }

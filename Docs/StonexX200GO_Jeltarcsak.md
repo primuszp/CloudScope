@@ -199,3 +199,46 @@ A jelenlegi `VehicleTurnDenseGnss` az elfogadási próba után az összes haszn�
 A tárcsaközépeket a mentett sűrű pálya korrekciója után újra megkerestük a nyers lézerpontokban. Mind a hat tárcsa megvolt. Az EOV-illesztésből felváltva kihagytunk egyet, és azon mértük az eltérést. A tárcsakoordináták a pályabecslésbe nem kerülnek be. Az SN57 korábbi tárcsaeredményeit a fejlesztés során már ismertük. A három SN56-menet pályafájljának teljes tartalma megegyezett az előző becslésével. [Az SN57 eredményei tárcsánként](Reference/Jeltarcsak/sn57_refit_course_check.csv)
 
 Külön kísérletben a GNSS vízszintes pozícióihoz is illesztettünk egy távolságfüggő irányszög-korrekciót a korábbi pályán. Az SN56/002 térbeli tárcsahibája 0,767-ről 0,442 m-re, az SN56/003 hibája 0,502-ről 0,450 m-re csökkent. Az SN56/004-en az eljárás elvetette a korrekciót (0,560 m). Az SN57-en a három részre bontott GNSS-ellenőrzés elfogadta a korrekciót, mégis 3,472 m-re nőtt a terepi tárcsahiba. Ez a változat külön kutatási szkriptként futtatható. [Pozícióillesztés](../scripts/stonex_gnss_position_yaw.py) · [SN56/002](Reference/Jeltarcsak/sn56_002_position_yaw.csv) · [SN56/003](Reference/Jeltarcsak/sn56_003_position_yaw.csv) · [SN56/004](Reference/Jeltarcsak/sn56_004_position_yaw.csv) · [SN57](Reference/Jeltarcsak/sn57_position_yaw.csv)
+
+## Tárcsák mint kényszerek a pályában (`--stonex-control`)
+
+A `StonexControlPoints` (C#) egy kész VehicleTurn-pályát illeszt a felmért tárcsákra.
+
+**Bemenet:** tárcsánként egy megfigyelés. Ez a tárcsaközép testkoordinátás vektora egy adott időpontban, az EOV-koordinátájával együtt. Ezt a `scripts/stonex_control_observations.py` állítja elő a nyers lézerpontokból újramért tárcsaközepekből.
+
+**A modell:**
+- **Forgáskorrekció:** térképkeretbeli forgáskorrekció 30 s-onként csomópontokon, lassú véletlen bolyongásként. Az első csomópont rögzített. A pozíciókat az eredeti lépésekből építi újra.
+- **Lépték-bolyongás (választható):** szakaszonként lassan változó léptéket is becsülhet, a hosszirányú LiDAR-gyengeség miatt.
+- **Térkép→EOV kapcsolat:** hasonlósági transzformáció (3D forgatás, lépték, eltolás). A térkép dőlését a tárcsák magassága adja meg. A megállások egyes gyorsulásmérős függőlegese ennél pontatlanabb: a gyorsulásmérő hibája tized fokokkal dönti meg.
+- **Megállások:** az első megállás függőlegeséhez kell igazodniuk. A testkoordinátás gyorsulásmérő-hibát a modell együtt becsüli, mert az a jármű irányával együtt fordul.
+
+**A léptékről:** az SN57-en a lépték −500 és −900 ppm közé esik. Ebből az EOV vetületi és magassági redukciója kb. −100 ppm, a többi a SLAM hossztorzulása.
+
+**Ellenőrzés:** minden tárcsát kihagytunk egyszer, a maradékkal korrigáltunk, majd a kihagyott tárcsát a korrigált pályával **a nyers lézerpontokból újra megkerestük** (`scripts/check_stonex_control_holdout.py`). A C#-oldali előrejelzés ettől legfeljebb néhány mm-rel tér el. Kihagyott tárcsák 3D RMS-e, méterben:
+
+| Felvétel (tárcsatávolság) | Korrekció nélkül, merev 3D | Merev hasonlóság | Forgásbolyongás 2e-7 | Automatikus választás, beágyazott kihagyással |
+|---|---:|---:|---:|---:|
+| SN56/002 (50–150 m) | 0,767 | 0,789 | **0,322** | 0,322 |
+| SN56/003 (50–150 m) | 0,502 | 0,471 | **0,153** | 0,173 |
+| SN56/004 (50–150 m) | 0,560 | 0,739 | **0,357** | 0,389 |
+| SN57 (300–1300 m) | 1,184 | **0,968** | 2,423 | 1,767 |
+
+A „Korrekció nélkül” oszlop a `dense`, illetve az SN57-en a `refit` futás korábbi eredménye.
+
+**Következtetés:**
+- **Sűrű tárcsáknál** (≤150 m) a hajlított pálya két-háromszor kisebb hibát ad a tárcsák között.
+- **Ritka tárcsáknál** (SN57: hat tárcsa 4,6 km-en) a hajlítás nem interpolálható megbízhatóan. Ott a merev hasonlóság a legjobb, enyhe lépték-bolyongással 0,935 m.
+- **Az automatikus választás** (`auto`: kihagyásos keresztellenőrzés, a hajlításnak legalább 30%-kal jobbnak kell lennie) az SN56-on jól választ. Az SN57 öt maradék tárcsáján nem stabil. Ritka tárcsázásnál a merev módot (`1e-12`) érdemes kézzel megadni.
+- **A minta kicsi:** a négy felvétel 5–7 tárcsán alapul, a választási küszöböt is ezek alapján állítottuk be.
+
+```powershell
+dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-control <trajectory.csv> <stationary_imu.csv> Docs/Reference/Jeltarcsak/sn57_controls.csv <kimenet.csv> - auto
+```
+
+**A parancssor paraméterei:**
+- 5. paraméter: a kihagyott tárcsa azonosítója, vagy `-`.
+- 6. paraméter: `auto`, vagy `forgás[,hossz]` bolyongás (rad²/s, 1/s).
+
+**Kimenet:** a korrigált pálya, a térkép→EOV hasonlóság (`<kimenet>.fit.csv`) és a tárcsánkénti maradékok.
+
+**Hivatkozások:** [SN57 megfigyelések](Reference/Jeltarcsak/sn57_controls.csv) · [SN57 merev](Reference/Jeltarcsak/sn57_control_holdout_1e-12.csv) · [SN57 2e-7](Reference/Jeltarcsak/sn57_control_holdout_2e-7.csv) · [SN56/002 2e-7](Reference/Jeltarcsak/sn56_002_control_holdout_2e-7.csv) · [SN56/003 2e-7](Reference/Jeltarcsak/sn56_003_control_holdout_2e-7.csv) · [SN56/004 2e-7](Reference/Jeltarcsak/sn56_004_control_holdout_2e-7.csv)
