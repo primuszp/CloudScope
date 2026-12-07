@@ -186,7 +186,7 @@ if ImGui wants the keyboard, only viewer *shortcuts* with modifiers reach
 
 ## 7. Implementation status (2026-08-09)
 
-All projects target **net10.0**, and the Avalonia shell is pinned to the dark variant.
+All projects target **net11.0**, and the Avalonia shell is pinned to the dark variant.
 
 Delivered:
 

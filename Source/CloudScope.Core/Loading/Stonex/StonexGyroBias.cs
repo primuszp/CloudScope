@@ -41,9 +41,11 @@ internal sealed class StonexGyroBias(double stationaryAngularResolution, StonexB
         _blockAngles = Vector3d.Zero;
     }
 
-    public Quaternion Correction(double seconds)
+    public Quaternion Correction(double seconds) => Correction(Rate, seconds);
+
+    public static Quaternion Correction(Vector3 rate, double seconds)
     {
-        float speed = Rate.Length;
-        return speed > 0 ? Quaternion.FromAxisAngle(Rate / speed, (float)(-speed * seconds)) : Quaternion.Identity;
+        float speed = rate.Length;
+        return speed > 0 ? Quaternion.FromAxisAngle(rate / speed, (float)(-speed * seconds)) : Quaternion.Identity;
     }
 }

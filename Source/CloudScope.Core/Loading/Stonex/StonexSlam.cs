@@ -34,9 +34,14 @@ public sealed record StonexSlamOptions
     public bool UseSurfaceFusion { get; init; }
     // Level the finished trajectory with the accelerometer vertical at every verified stop.
     public bool UseStopGravity { get; init; }
+    // Hold the orientation on the bias-corrected gyro, with the zero-rate offset interpolated between stops.
+    public bool UseGyroAttitude { get; init; }
+    internal float GyroAttitudeRefinementRadiansPerSecond { get; init; }
+    // Estimate the gyro zero-rate offset online from registered rotation and verified stops (random walk).
+    public bool UseGyroBiasFilter { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
     public bool UsesVehicleEstimator => UseVehicle || UseVehicleTurn || ReverseVehicleReplay;
-    public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion;
+    public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion || UseGyroAttitude || UseGyroBiasFilter;
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
     internal IReadOnlyList<(double Time, Quaternion Rotation)>? DiagnosticOrientations { get; init; }
     internal StonexBiasObservations PriorBias { get; init; }
@@ -57,6 +62,8 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
     internal StonexBiasObservations BiasObservations { get; init; }
+    // Online gyro-bias filter: accepted / rejected stops and registered motion windows.
+    public (int Stops, int RejectedStops, int Windows, int RejectedWindows) BiasFilterUpdates { get; init; }
 }
 
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
@@ -113,8 +120,11 @@ public static class StonexSlam
             !double.IsFinite(options.EncoderOffsetSeconds) || !float.IsFinite(options.PhaseDegrees))
             throw new ArgumentException("Stonex SLAM requires finite calibration and nonnegative times.", nameof(options));
         cancellation.ThrowIfCancellationRequested();
-        if (options.UsesVehicleEstimator && options.UseSurfaceFusion)
-            throw new ArgumentException("Select one Stonex rotation estimator: Vehicle or Surface.", nameof(options));
+        if ((options.UsesVehicleEstimator ? 1 : 0) + (options.UseSurfaceFusion ? 1 : 0) + (options.UseGyroAttitude ? 1 : 0) +
+            (options.UseGyroBiasFilter ? 1 : 0) > 1)
+            throw new ArgumentException("Select one Stonex rotation estimator: Vehicle, Surface, GyroAttitude or GyroBiasFilter.", nameof(options));
+        if (options.UseGyroBiasFilter && options.ReverseVehicleReplay)
+            throw new ArgumentException("The gyro-bias filter requires forward replay.", nameof(options));
         if (options.UseStopGravity && (!options.UsesSurveyCalibration || options.ReverseVehicleReplay))
             throw new ArgumentException("Stop gravity levelling requires a forward survey-calibrated replay.", nameof(options));
         if (options.UseGnssCourse && (!options.UseVehicleTurn || options.ReverseVehicleReplay))
@@ -151,6 +161,8 @@ public static class StonexSlam
             gravity = StonexGravityProfile.Build(samples, StationaryAngularResolution, cancellation);
         }
         var gyroBias = new StonexGyroBias(StationaryAngularResolution, gravity?.Bias ?? options.PriorBias);
+        var biasFilter = options.UseGyroBiasFilter && gravity is { StopBias.Count: > 0 }
+            ? new StonexGyroBiasFilter(gravity.StopBias[0].Rate, 1e-4, gravity.Blocks) : null;
         Vector3 localUp = Vector3.Zero;
         float initialUpUncertainty = 0;
         int gravitySegment = -1;
@@ -238,7 +250,9 @@ public static class StonexSlam
             SurfaceScansWithoutPlanes = surfaceWithoutPlanes,
             BiasObservationSeconds = gyroBias.ObservationSeconds,
             BiasObservations = gyroBias.Observations,
-            BodyGyroBiasRadiansPerSecond = gyroBias.Rate
+            BodyGyroBiasRadiansPerSecond = biasFilter?.Rate ?? gyroBias.Rate,
+            BiasFilterUpdates = biasFilter is null ? default :
+                (biasFilter.AcceptedStops, biasFilter.RejectedStops, biasFilter.AcceptedWindows, biasFilter.RejectedWindows)
         };
 
         void AddScan(StonexScan scan, bool stationary)
@@ -262,13 +276,18 @@ public static class StonexSlam
             if (gravity == null || gravity.Blocks.Count == 0)
                 gyroBias.Observe(reverse ? -scan.End : scan.Start, reverse ? -scan.Start : scan.End,
                     stationary ? bodyDelta : null);
+            Quaternion previousOrientation = pose.Orientation;
+            biasFilter?.Advance(scan.End - scan.Start, scan.Start);
+            Vector3 BiasRate() => biasFilter?.Rate ?? (options.UseGyroAttitude && gravity is { StopBias.Count: > 0 }
+                ? gravity.BiasAt((scan.Start + scan.End) / 2) : gyroBias.Rate);
             if (!stationary && bodyDelta is { } measured)
             {
-                if (gyroBias.Rate != Vector3.Zero)
+                Vector3 rate = BiasRate();
+                if (rate != Vector3.Zero)
                 {
                     double seconds = scan.End - scan.Start;
-                    if (rotations != null) rotations = rotations.RemoveBias(gyroBias, seconds, out measured);
-                    else measured = (measured * gyroBias.Correction(seconds)).Normalized();
+                    if (rotations != null) rotations = rotations.RemoveBias(rate, seconds, out measured);
+                    else measured = (measured * StonexGyroBias.Correction(rate, seconds)).Normalized();
                 }
                 // Invert the bias-corrected physical rotation, including its order of composition.
                 if (reverse) measured = measured.Inverted();
@@ -280,6 +299,14 @@ public static class StonexSlam
                     // Let ICP refine the IMU prediction within 0.10 degrees per 0.2-second scan.
                     bound = new((pose.Orientation * measured).Normalized(), GyroRefinementRadiansPerSecond * (float)(scan.End - scan.Start));
                 }
+            }
+            else if (stationary && (biasFilter != null || options.UseGyroAttitude && gravity is { StopBias.Count: > 0 }) &&
+                bound.HasValue && bodyDelta is { } still)
+            {
+                // A slow turn while standing still is real rotation; the position is held.
+                double seconds = scan.End - scan.Start;
+                Quaternion turned = (still * StonexGyroBias.Correction(BiasRate(), seconds)).Normalized();
+                pose = pose with { Orientation = (pose.Orientation * turned).Normalized() };
             }
             else if (bound is { } deskewBound)
             {
@@ -305,6 +332,9 @@ public static class StonexSlam
                     gravityConstrained++;
                 }
             }
+            // The gyro carries the orientation through motion; the LiDAR registers only the position.
+            if (options.UseGyroAttitude && synchronizedBodyStep.HasValue && bound is { } gyroAttitude)
+                bound = new(gyroAttitude.Origin, options.GyroAttitudeRefinementRadiansPerSecond * (float)(scan.End - scan.Start));
             if (options.DiagnosticOrientations is { } orientations)
             {
                 if (scans.Count >= orientations.Count || Math.Abs(orientations[scans.Count].Time - scan.End) > .000002)
@@ -317,6 +347,7 @@ public static class StonexSlam
             if (points.Length < 30)
                 throw new InvalidDataException("A Stonex scan has too few distinct points for odometry.");
             float travelled = scans.Count > 0 ? scans[^1].Distance : 0;
+            if (stationary || scans.Count == 0) biasFilter?.BreakWindow();
             if (!stationary && scans.Count > 0)
             {
                 var index = localMap?.GetIndex(pose.Position, cancellation) ?? RecentIndex(scans, cancellation);
@@ -344,6 +375,9 @@ public static class StonexSlam
                 }
                 travelled += (fit.Pose.Position - pose.Position).Length;
                 pose = fit.Pose;
+                if (biasFilter != null && synchronizedBodyStep.HasValue && bodyDelta is { } rawStep)
+                    biasFilter.ObserveMotion(rawStep, (previousOrientation.Inverted() * pose.Orientation).Normalized(), scan.End - scan.Start);
+                else biasFilter?.BreakWindow();
                 worstRms = Math.Max(worstRms ?? 0, fit.Rms);
                 if (scans.Count % LoopPeriodScans == 0)
                     DetectLoop(localPoints, pose, travelled);

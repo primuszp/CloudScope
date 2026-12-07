@@ -202,6 +202,46 @@ Ezen a közös időablakon maguknak a gyári pályáknak a végpontjai 4,220 m-r
 
 A teljes futások naplói a `D:/CloudScopeCache/X200GO_SN56_LocalValidation_20261125` mappában vannak. A `summary.csv` a négy felvételt összesíti, az `56_002/ultra-reference-comparison.csv` a két gyári pályán végzett közös összevetést tartalmazza.
 
+### A gyári SLAM-motor parancssorból
+
+A GOpost a feldolgozást a `slamtool` mappa parancssori motorjaival végzi. Az Ultra futás naplója a `Release V5 20251106-1515` változatot írja ki, ez a telepítésben a `SlamCoreV1.exe`. A `SlamCoreV3/V4.exe` alagúti változat (`Release Tunnel`). A V4 ugyanerre a felvételre mérési másodpercenként kb. 25 s processzoridőt használt, a V1 kb. 1,5 s-ot.
+
+A naplóban szereplő argumentumokkal (`--time-offset 1 --duration 0 --range-min 0.300 --range-max 100.000 --stable-level 1`) a `SlamCoreV1.exe` kb. 12,5 perc alatt az Ultra projekt `optimised_*.bin` és `IMUPOS.bin` állományával bájtra azonos eredményt adott. Öt párhuzamos futás mellett is azonos maradt. A gyári utófeldolgozás tehát determinisztikusan megismételhető, és egyes paraméterei külön vizsgálhatók.
+
+A paraméterek hatását a 7 bemért SN56/002 tárcsán a `scripts/score_stonex_engine_runs.py` méri. A gyári felhő tárcsapontjait a REAL_SLAM kulcspózával a testkeretbe, majd a vizsgált futás pózával vissza a térképbe visszük. A tárcsaközpontokra 7 paraméteres hasonlósági transzformációt illesztünk az EOV-koordinátákhoz, és tárcsánként kihagyásos (LOO) hibát számolunk. Az eredmények a [sn56_002_engine_sweep.csv](Reference/Jeltarcsak/sn56_002_engine_sweep.csv) fájlban vannak.
+
+| Futás | Lépték (ppm) | LOO vízszintes (m) | LOO magasság (m) | LOO 3D (m) |
+| --- | ---: | ---: | ---: | ---: |
+| REAL_SLAM (készüléken) | −882 | 0,085 | 0,916 | 0,920 |
+| Ultra = `SlamCoreV1` alapbeállítás | −768 | 0,185 | 0,412 | 0,451 |
+| `--range-min 1.0` | −938 | 0,146 | 0,373 | 0,401 |
+| `--range-max 50` | −943 | 0,146 | 0,556 | 0,575 |
+| `--range-max 30` | −102 | 0,768 | 0,633 | 0,996 |
+| `--time-offset 0` | −808 | 0,194 | 0,382 | 0,428 |
+| `--loop-err-max 1.0 --loop-score-min 0.1` (5 hurok) | −605 | 0,166 | 0,405 | 0,437 |
+
+A `--stable-level 0`, `2` és `3`, valamint a `--loop-err-max 0.3 --loop-score-min 0.5` beállítás bájtra az alapfutást adta. A lazább hurokküszöbök öt hurkot fogadtak el egy olyan menetben, amely nem tér vissza a kiindulópontjára, a tárcsahibán ez alig változtatott. A hét tárcsán 0,05 m-nél kisebb különbségek nem tekinthetők valós javulásnak. A motor paraméterei nem javítják lényegesen a −600…−900 ppm léptéket és a 0,4 m körüli LOO magassághibát. A legnagyobb hiba mindegyik futásban az első (20) és az utolsó (28) tárcsán van, ez a pálya két végén felhalmozódó sodródásra utal. A javításhoz kontrollpontos kiegyenlítés kell, ahogy a GOpost `SLAM-Nonrigid.exe` megállásos GCP-modellje is teszi.
+
+### Saját helymeghatározás GOpost-orientációval
+
+A saját pozícióbecslést a GOpost-orientáció rögzítése mellett is lefuttattuk. A `Calibrated` visszajátszás a 11. és 431. másodperc között futott. Ezt a szakaszt teljesen lefedi a `SlamCoreV1` által előállított GOpost-pálya. A `diagnose_stonex_endpoint.py --write-controls` a GOpost 1 Hz-es pózain lassú orientációkorrekciót számol, a pózok közötti mozgás a sajátunk marad. A `--stonex-attitude-diagnostic` ezzel rögzített orientációval regisztrálja a pozíciót.
+
+| Orientáció | 3D RMS / végpont (m) | Orientáció RMS (°) | 100 m szakasz medián / legrosszabb (m) | Végponttávolság (m) |
+| --- | ---: | ---: | ---: | ---: |
+| Saját (`Calibrated`) | 3,106 / 5,754 | 0,955 | 0,386 / 0,832 | 440,388 |
+| Saját, a diagnosztikai úton visszaírva | 3,106 / 5,771 | 0,955 | 0,384 / 0,824 | 440,363 |
+| Csak a GOpost-dőlés | 2,243 / 4,361 | 0,741 | 0,362 / 0,425 | 440,501 |
+| Csak a GOpost-irányszög | 2,176 / 3,664 | 0,650 | 0,250 / 0,867 | 442,041 |
+| Teljes GOpost-orientáció | 0,354 / 0,605 | 0,244 | 0,186 / 0,506 | 442,159 |
+
+A GOpost-pálya végponttávolsága 442,753 m. A teljes GOpost-orientációval a saját LiDAR-regisztráció 0,35 m RMS-re és 0,6 m végpontra közelíti a GOpost-pályát. A rögzítés nélküli futásnál ez 3,1 m, illetve 5,8 m. Az eltérés kb. 90%-a tehát az orientációból ered. A dőlés és az irányszög külön-külön csak kb. egyharmadát magyarázza, a kettő együtt kell. A maradék 0,6 m végponteltérés nagyrészt a −1340 ppm-mel rövidebb úthosszból jön. A korrekció csak a 1 Hz-es GOpost-pózokon köt, ezért 0,24° orientációs RMS megmarad. A futások a `D:/CloudScopeCache/X200GO_GOpostAttitude_20261207` mappában vannak.
+
+### Robusztus konstans giroszkóp-bias próba
+
+A GOpost `IMUPOS.bin` 10–12. mezőjét a megállásonként mért saját giroszkóp-biasszal vetettük össze. Az SN56/002 11 megállásából 9-en az eltérés tengelyenként legfeljebb 0,17 mrad/s. Két 9,6 s-os megállásnál, a 124. és a 305. másodpercnél viszont a saját z-bias 0,46 és 0,52 mrad/s. A GOpost ugyanott 0,12 és 0,08 mrad/s-ot becsül. Ez a két blokk a felvétel időátlagolt konstans z-biasát 0,139 mrad/s-ra emeli. A GOpost-idősor átlaga 0,039, mediánja 0,056 mrad/s.
+
+Kipróbáltuk, hogy a tengelyenkénti mediántól 3 robusztus szórásnál (MAD, legalább 0,02 mrad/s) jobban eltérő blokkok ne számítsanak a biasba. Az SN56/002-n így z = 0,048 mrad/s adódott. A VehicleTurn mégis romlott: a GOpost-pályától 1,595/3,067 m helyett 2,088/3,772 m RMS/végpont lett. Az orientáció RMS-e 0,817°-ról 0,692°-ra javult. A végpont orientációs hozzájárulásában a Z-irányú rész 2,048-ról 1,234 m-re csökkent, az Y-irányú −1,629-ről −2,750 m-re nőtt. A 7 tárcsán a LOO 3D hiba 0,630-ról 0,793 m-re nőtt. Az SN56/004 pályája vegyes eredményt adott a gyári REAL_SLAM-hoz képest: RMS 0,544 → 0,430 m, végpont 0,884 → 1,152 m. Az SN57/002 romlott: 19,2/36,1 m → 23,8/44,8 m. Az SN56/003 bájtra azonos maradt, mert ott nem volt kiugró blokk. A változtatást nem tartottuk meg. A GOpost-biashoz igazított konstans érték önmagában nem adja vissza a GOpost-orientációt. A korábbi FAST-LIO-próbában az időben változó GOpost-bias javított. A futások a `D:/CloudScopeCache/X200GO_RobustBias_20261207` mappában vannak.
+
 ## További gyári adatok a felvételek mellett
 
 Az SN56/002 GOpost-projekt `Ultra_teszt_leNORTK/temp/IMUPOS.bin` állománya 106 603 darab 176 bájtos rekordot tartalmaz. Egy rekord 22 little-endian `float64` értékből áll. A medián mintaköz 4 ms. A rekord első mezője a hét másodperce, az 1–3. index a `yaw, pitch, roll` radiánban, a 4–6. index a térképrendszerbeli sebesség, a 7–9. index a pozíció. A sebességet 100 ms-on differenciált pozícióval ellenőriztük, tengelyenként 0,005–0,009 m/s RMS-eltéréssel. A gyártó kézikönyve az `HF_odometry.txt` állományt nagyfrekvenciás odometriaként, az `optimised_odometry.txt` állományt optimalizált odometriaként írja le. [GOpost kézikönyv](H:/_STONEX/X200GO_szoftverek/GOpost_UserGuide.pdf)
@@ -370,7 +410,7 @@ A saját függőlegesben mért magasságváltozást a csere előtti megállást�
 
 ```powershell
 dotnet build Source/CloudScope.CommandChecks -c Release
-$checks = 'Source/CloudScope.CommandChecks/bin/Release/net10.0/CloudScope.CommandChecks.dll'
+$checks = 'Source/CloudScope.CommandChecks/bin/Release/net11.0/CloudScope.CommandChecks.dll'
 $survey = 'D:/SLAM_PRJ_002'
 dotnet $checks --stonex-export-scans $survey D:/CloudScopeCache/scan.bin 0 10
 dotnet $checks --stonex-export-imu $survey D:/CloudScopeCache/samples.imu

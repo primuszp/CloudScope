@@ -20,9 +20,9 @@ internal sealed class StonexScanRotations
         return Quaternion.Slerp(_toEnd[i], _toEnd[i + 1], (float)(step - i));
     }
 
-    public StonexScanRotations RemoveBias(StonexGyroBias bias, double seconds, out Quaternion total)
+    public StonexScanRotations RemoveBias(Vector3 rate, double seconds, out Quaternion total)
     {
-        Quaternion correction = bias.Correction(seconds / (_toEnd.Length - 1));
+        Quaternion correction = StonexGyroBias.Correction(rate, seconds / (_toEnd.Length - 1));
         var fromStart = new Quaternion[_toEnd.Length];
         fromStart[0] = Quaternion.Identity;
         for (int i = 1; i < fromStart.Length; i++)

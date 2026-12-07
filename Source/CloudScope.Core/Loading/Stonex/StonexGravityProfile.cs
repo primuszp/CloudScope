@@ -107,7 +107,67 @@ internal sealed class StonexGravityProfile
             blocks.Add(new(scans[first].Start, scan.End, (Vector3)(integral / seconds), (Vector3)(angles / duration)));
             anchors.Add(new((first + i) / 2, (Vector3)integral.Normalized()));
         }
-        return new StonexGravityProfile { Bias = accepted, Blocks = blocks };
+        return new StonexGravityProfile { Bias = accepted, Blocks = blocks, StopBias = StopBiasSchedule(blocks) };
+    }
+
+    /// <summary>Gyro zero-rate offset at each stop, from its contiguous blocks, by stop midpoint time.</summary>
+    public IReadOnlyList<(double Time, Vector3 Rate)> StopBias { get; private init; } = [];
+
+    /// <summary>
+    /// Builds the stop schedule from the blocks whose rate agrees with the recording's median block per axis.
+    /// A slow turn below the motion threshold leaves a gravity-quiet block whose rate is no zero-rate offset.
+    /// </summary>
+    internal static IReadOnlyList<(double Time, Vector3 Rate)> StopBiasSchedule(IReadOnlyList<StonexStationaryBlock> blocks)
+    {
+        const int MinimumBlocksForRejection = 5;
+        const double Threshold = 3, ScaleFloor = 2e-5;
+        static double Median(IEnumerable<double> values)
+        {
+            double[] sorted = values.Order().ToArray();
+            return (sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2;
+        }
+        var kept = blocks.ToList();
+        if (blocks.Count >= MinimumBlocksForRejection)
+        {
+            for (int axis = 0; axis < 3; axis++)
+            {
+                double centre = Median(blocks.Select(block => (double)block.GyroRate[axis]));
+                double limit = Threshold * Math.Max(ScaleFloor,
+                    1.4826 * Median(blocks.Select(block => Math.Abs(block.GyroRate[axis] - centre))));
+                kept.RemoveAll(block => Math.Abs(block.GyroRate[axis] - centre) > limit);
+            }
+        }
+        var schedule = new List<(double, Vector3)>();
+        for (int first = 0; first < kept.Count;)
+        {
+            int last = first;
+            while (last + 1 < kept.Count && Math.Abs(kept[last + 1].Start - kept[last].End) < .01) last++;
+            Vector3d angles = Vector3d.Zero;
+            double seconds = 0;
+            for (int i = first; i <= last; i++)
+            {
+                double duration = kept[i].End - kept[i].Start;
+                angles += (Vector3d)kept[i].GyroRate * duration;
+                seconds += duration;
+            }
+            schedule.Add(((kept[first].Start + kept[last].End) / 2, (Vector3)(angles / seconds)));
+            first = last + 1;
+        }
+        return schedule;
+    }
+
+    /// <summary>Stop-schedule offset at a time, linear between stops and held beyond the first and last stop.</summary>
+    public Vector3 BiasAt(double time)
+    {
+        var stops = StopBias;
+        if (stops.Count == 0) return Bias.Rate;
+        if (time <= stops[0].Time) return stops[0].Rate;
+        if (time >= stops[^1].Time) return stops[^1].Rate;
+        int right = 1;
+        while (stops[right].Time < time) right++;
+        var (t0, r0) = stops[right - 1];
+        var (t1, r1) = stops[right];
+        return Vector3.Lerp(r0, r1, (float)((time - t0) / (t1 - t0)));
     }
 
     public bool TryGet(double time, out Vector3 up, out int segment, out float uncertainty)

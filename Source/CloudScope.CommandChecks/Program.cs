@@ -104,7 +104,7 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     bool traceRotations = args is ["--stonex-replay", _, _, _, _, _, "--trace-rotations"];
     if (args.Length != count && !traceRotations)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|GyroAttitude|GyroBiasFilter|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
         string traceOption = args[0] == "--stonex-replay" ? " [--trace-rotations (VehicleTurn modes)]" : "";
         Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}{traceOption}");
         return 2;

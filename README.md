@@ -6,7 +6,7 @@ A .NET 10 point-cloud viewer with a shared command system, OpenGL and macOS Meta
 
 Building also requires CMake 3.24+ and a C++ toolchain (Xcode Command Line Tools on macOS, Visual C++ Build Tools on Windows, or GCC/Clang on Linux). The pinned LASzip source is included, so native decoder builds require no additional download. Published applications include the decoder and do not require these build tools.
 
-The SDK selection is recorded in `global.json` (.NET SDK 10.0.404); package versions and shared build settings live in `Source/Directory.Packages.props` and `Source/Directory.Build.props`. The macOS build has been checked with Xcode 27.2.
+The SDK selection is recorded in `global.json` (.NET SDK 11.0.100); package versions and shared build settings live in `Source/Directory.Packages.props` and `Source/Directory.Build.props`. The macOS build has been checked with Xcode 27.2.
 
 ```bash
 dotnet build Source/CloudScope.slnx -warnaserror

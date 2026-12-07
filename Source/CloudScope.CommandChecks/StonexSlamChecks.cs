@@ -19,6 +19,13 @@ internal static class StonexSlamChecks
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "VEHICLETURN" => new StonexSlamOptions { UseVehicleTurn = true },
+            "GYROATTITUDE" => new StonexSlamOptions { UseMountCalibration = true, UseGyroAttitude = true },
+            "GYROBIASFILTER" => new StonexSlamOptions { UseMountCalibration = true, UseGyroBiasFilter = true },
+            "GYROATTITUDE10" or "GYROATTITUDE30" => new StonexSlamOptions
+            {
+                UseMountCalibration = true, UseGyroAttitude = true,
+                GyroAttitudeRefinementRadiansPerSecond = StonexSlam.GyroRefinementRadiansPerSecond * (mode.EndsWith("10") ? .1f : .3f)
+            },
             "VEHICLETURNDENSEGNSS" => new StonexSlamOptions { TrajectoryOnly = true }.WithDenseGnssCourse(),
             "VEHICLETURNDENSE" or "VEHICLETURNDENSEHALF" => new StonexSlamOptions
             {
@@ -74,6 +81,13 @@ internal static class StonexSlamChecks
         if (options.UseGnssCourse) ReportCourse(result.CourseFit);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied gyro refinement on {result.VehicleRefinedScans} scans.");
+        if (options.UseGyroBiasFilter)
+        {
+            var u = result.BiasFilterUpdates;
+            Vector3 b = result.BodyGyroBiasRadiansPerSecond * 1000;
+            Console.WriteLine(FormattableString.Invariant(
+                $"Gyro-bias filter: {u.Stops} stops ({u.RejectedStops} rejected), {u.Windows} motion windows ({u.RejectedWindows} rejected); final bias {b.X:F4} {b.Y:F4} {b.Z:F4} mrad/s."));
+        }
         if (options.UseStopGravity) Console.WriteLine($"Stop gravity levelling used {result.StopGravityObservations} pose observations.");
         if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
@@ -222,6 +236,7 @@ internal static class StonexSlamChecks
         CheckStationaryRotation(check);
         CheckGyroBias(check);
         CheckGravityProfile(check);
+        CheckGyroBiasFilter(check);
         CheckVehicleTrajectory(check);
         CheckGnssCourse(check);
         CheckStopGravity(check);
@@ -651,8 +666,52 @@ internal static class StonexSlamChecks
             (robust.Pose.Position - shift).Length < .006f && robust.Overlap == 1 && robust.Rms > .15f, robust.ToString());
     }
 
+    private static void CheckGyroBiasFilter(Action<string, bool, string> check)
+    {
+        // The offset drifts linearly in Z from 0.05 to 0.15 mrad/s over 300 s. Stops at 0 s and 150 s,
+        // a slowly turning "stop" at 200 s, and registered 0.2 s scans of a steady turn elsewhere.
+        static Vector3 Truth(double t) => new(.0004f, -.0008f, (float)(.00005 + .0001 * t / 300));
+        var stops = new List<StonexStationaryBlock>
+        {
+            new(0, 4.8, Vector3.UnitZ * 9.81f, Truth(2.4)),
+            new(150, 154.8, Vector3.UnitZ * 9.81f, Truth(152.4)),
+            new(200, 204.8, Vector3.UnitZ * 9.81f, Truth(202.4) + new Vector3(0, 0, .0005f))
+        };
+        var filter = new StonexGyroBiasFilter(Truth(2.4), 1e-4, stops);
+        Quaternion turn = Quaternion.FromAxisAngle(Vector3.UnitZ, .02f);
+        for (double t = 4.8; t < 300; t += .2)
+        {
+            filter.Advance(.2, t);
+            if (t is >= 150 and < 155 || t is >= 200 and < 205) { filter.BreakWindow(); continue; }
+            Quaternion raw = (turn * Quaternion.FromAxisAngle(Truth(t).Normalized(), Truth(t).Length * .2f)).Normalized();
+            filter.ObserveMotion(raw, turn, .2);
+        }
+        check("The gyro-bias filter tracks a drifting offset and rejects a slowly turning stop",
+            // With 0.5 mrad registration noise per window and the random-walk density the filter time constant
+            // is about sqrt(R/q) = 80 s, so a ramp is followed with a lag of about 80 s.
+            (filter.Rate - Truth(300 - 80)).Length < .000008f && filter.AcceptedStops == 2 && filter.RejectedStops == 1 &&
+            filter.AcceptedWindows > 250,
+            FormattableString.Invariant($"rate {filter.Rate * 1000} vs {Truth(220) * 1000} mrad/s, stops {filter.AcceptedStops}/{filter.RejectedStops}, windows {filter.AcceptedWindows}/{filter.RejectedWindows}"));
+    }
+
     private static void CheckGravityProfile(Action<string, bool, string> check)
     {
+        // Eight stops; the third has two contiguous blocks, the fourth a slow 0.5 mrad/s turn about Z.
+        Vector3 offset = new(.0004f, -.0008f, .00005f);
+        var blocks = new List<StonexStationaryBlock>();
+        for (int i = 0; i < 8; i++)
+        {
+            Vector3 rate = offset + new Vector3(.0001f * i, 0, i == 3 ? .0005f : 0);
+            blocks.Add(new(50 * i, 50 * i + 4.8, Vector3.UnitZ * 9.81f, rate));
+            if (i == 2) blocks.Add(new(50 * i + 4.8, 50 * i + 9.6, Vector3.UnitZ * 9.81f, rate + new Vector3(.0001f, 0, 0)));
+        }
+        var schedule = StonexGravityProfile.StopBiasSchedule(blocks);
+        check("The stop bias schedule merges contiguous blocks and drops a slowly turning stop",
+            schedule.Count == 7 && schedule.All(stop => stop.Time != 152.4) &&
+            Math.Abs(schedule[2].Time - 104.8) < 1e-9 && Math.Abs(schedule[2].Rate.X - (offset.X + .00025f)) < 1e-7f &&
+            schedule.All(stop => Math.Abs(stop.Rate.Z - offset.Z) < 1e-7f),
+            string.Join(" ", schedule.Select(stop => FormattableString.Invariant($"{stop.Time:F1}"))));
+
         Vector3 up = new Vector3(1, 0, 3).Normalized();
         Quaternion pitch = Quaternion.FromAxisAngle(Vector3.UnitY, .12f);
         Vector3 tilted = Vector3.Transform(up, pitch.Inverted());
@@ -811,7 +870,7 @@ internal static class StonexSlamChecks
             var bias = new StonexGyroBias(.008);
             var offset = mount.BodyDelta(Quaterniond.FromAxisAngle(Vector3d.UnitX, -.2 * scale));
             for (int i = 0; i < 24; i++) bias.Observe(i * .2, (i + 1) * .2, offset);
-            var corrected = raw.RemoveBias(bias, .04, out var total);
+            var corrected = raw.RemoveBias(bias.Rate, .04, out var total);
             check("Bias compensation cancels a constant offset at firing times and preserves the raw profile",
                 total.Xyz.Length < 2e-7f && corrected.AtFraction(.5).Xyz.Length < 2e-7f &&
                 raw.AtFraction(.5).Xyz.Length > 1e-6f, total.ToString());
