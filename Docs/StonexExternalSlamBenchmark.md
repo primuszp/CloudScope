@@ -204,7 +204,7 @@ A teljes futások naplói a `D:/CloudScopeCache/X200GO_SN56_LocalValidation_2026
 
 ### A gyári SLAM-motor parancssorból
 
-A GOpost a feldolgozást a `slamtool` mappa parancssori motorjaival végzi. Az Ultra futás naplója a `Release V5 20251106-1515` változatot írja ki, ez a telepítésben a `SlamCoreV1.exe`. A `SlamCoreV3/V4.exe` alagúti változat (`Release Tunnel`). A V4 ugyanerre a felvételre mérési másodpercenként kb. 25 s processzoridőt használt, a V1 kb. 1,5 s-ot.
+A GOpost a feldolgozást a `slamtool` mappa parancssori motorjaival végzi. Az Ultra futás naplója a `Release V5 20251106-1515` változatot írja ki, ez a telepítésben a `SlamCoreV1.exe`. A `SlamCoreV3/V4.exe` alagúti változat (`Release Tunnel`). A telepítés összes eszközének ismert paraméterkészlete a [GOpost_Eszkozok.md](GOpost_Eszkozok.md) leírásban van. A V4 ugyanerre a felvételre mérési másodpercenként kb. 25 s processzoridőt használt, a V1 kb. 1,5 s-ot.
 
 A naplóban szereplő argumentumokkal (`--time-offset 1 --duration 0 --range-min 0.300 --range-max 100.000 --stable-level 1`) a `SlamCoreV1.exe` kb. 12,5 perc alatt az Ultra projekt `optimised_*.bin` és `IMUPOS.bin` állományával bájtra azonos eredményt adott. Öt párhuzamos futás mellett is azonos maradt. A gyári utófeldolgozás tehát determinisztikusan megismételhető, és egyes paraméterei külön vizsgálhatók.
 
@@ -241,6 +241,149 @@ A GOpost-pálya végponttávolsága 442,753 m. A teljes GOpost-orientációval a
 A GOpost `IMUPOS.bin` 10–12. mezőjét a megállásonként mért saját giroszkóp-biasszal vetettük össze. Az SN56/002 11 megállásából 9-en az eltérés tengelyenként legfeljebb 0,17 mrad/s. Két 9,6 s-os megállásnál, a 124. és a 305. másodpercnél viszont a saját z-bias 0,46 és 0,52 mrad/s. A GOpost ugyanott 0,12 és 0,08 mrad/s-ot becsül. Ez a két blokk a felvétel időátlagolt konstans z-biasát 0,139 mrad/s-ra emeli. A GOpost-idősor átlaga 0,039, mediánja 0,056 mrad/s.
 
 Kipróbáltuk, hogy a tengelyenkénti mediántól 3 robusztus szórásnál (MAD, legalább 0,02 mrad/s) jobban eltérő blokkok ne számítsanak a biasba. Az SN56/002-n így z = 0,048 mrad/s adódott. A VehicleTurn mégis romlott: a GOpost-pályától 1,595/3,067 m helyett 2,088/3,772 m RMS/végpont lett. Az orientáció RMS-e 0,817°-ról 0,692°-ra javult. A végpont orientációs hozzájárulásában a Z-irányú rész 2,048-ról 1,234 m-re csökkent, az Y-irányú −1,629-ről −2,750 m-re nőtt. A 7 tárcsán a LOO 3D hiba 0,630-ról 0,793 m-re nőtt. Az SN56/004 pályája vegyes eredményt adott a gyári REAL_SLAM-hoz képest: RMS 0,544 → 0,430 m, végpont 0,884 → 1,152 m. Az SN57/002 romlott: 19,2/36,1 m → 23,8/44,8 m. Az SN56/003 bájtra azonos maradt, mert ott nem volt kiugró blokk. A változtatást nem tartottuk meg. A GOpost-biashoz igazított konstans érték önmagában nem adja vissza a GOpost-orientációt. A korábbi FAST-LIO-próbában az időben változó GOpost-bias javított. A futások a `D:/CloudScopeCache/X200GO_RobustBias_20261207` mappában vannak.
+
+### A gyári motor válasza mesterséges IMU-hibákra
+
+A `scripts/perturb_stonex_imu.py` a nyers `_Hp_Imu.fmimr` 0x1b39-es mintakereteinek 28 bites gyorsulás- és szögsebesség-csatornáit módosítja, és újraszámolja az ellenőrző összeget. A felső 4 jelzőbitet és minden más keretet változatlanul hagy. Módosítás nélkül az eredetivel bájtra azonos fájlt ír. A `SlamCoreV1.exe` a gyári argumentumokkal futott az SN56/002-n. A kimenetet az alapfutás `IMUPOS.bin` állományával vetettük össze. Az időt az első IMU-mintától mérjük, az `IMUPOS` 9,5 s-nál kezdődik. A lépcső 60 s-nál indul, mozgás közben. A futások a `D:/SN_00056/GOpost_002_CloudScope/bb` mappában vannak.
+
+| Kísérlet | Beavatkozás | `IMUPOS`-bias változása (test x, y, z; mrad/s) | Dőlés, irányszög változása | Végponti eltérés |
+| --- | --- | --- | --- | --- |
+| E1 | +0,5 mrad/s nyers z giroszkóp 60 s-tól | 62–65 s: −0,12; −0,01; −0,42. 80 s után: −0,13…−0,16; 0,0; −0,48 | Állandó −0,077° dőlés már a lépcső előtt is. Irányszög a végén +0,06° | 0,71 m |
+| E2 | +0,5 mrad/s nyers x giroszkóp 60 s-tól | 62–65 s: +0,52; −0,05; −0,03. Utána +0,46…+0,49; 0,0; −0,14 | Dőlés 0,02°, irányszög a végén −0,10° | 0,41 m |
+| E3 | +0,05 m/s² nyers x gyorsulás 60 s-tól | nincs tartós változás | Állandó −0,175° dőlés a teljes menetben, a lépcső előtti megállásban is | 1,44 m |
+| E4 | +0,5 mrad/s nyers z giroszkóp a teljes felvételen | az első megállásban már −0,43, utána −0,48 | Dőlés ≤ 0,16° | 0,59 m |
+| E5 | +1% z giroszkóp-skálahiba 60 s-tól | nincs tartós változás (±0,07) | Dőlés ≤ 0,05°, irányszög ≤ 0,08° | 0,40 m |
+
+**A bias koordináta-rendszere.** A nyers z lépcső a −z, a nyers x a +x tengelyen jelenik meg, és mindkettő kb. 0,14-es arányban átszivárog a másik tengelyre. Ez a `StonexMountCalibration.ImuToBody` forgatása: 180° egy (0,989; 0; −0,146) tengely körül, ami az x és z tengelyt kb. 16,8°-kal keveri. Az `IMUPOS` 10–12. oszlopa tehát a mi testrendszerünkben adott giroszkóp-bias.
+
+**A bias követése.** A teljes, 0,5 mrad/s-os lépcső 2–5 s alatt beépül a becslésbe, és a menet végéig pontosan tartja. A motor tehát a LiDAR-illesztés forgásából gyorsan becsli a biast: a bolyongás nagy, a LiDAR-forgás súlya erős. A nyílt hurkú integrálás a 380 s alatt 10,9° irányszöghibát halmozna fel, a gyári pályán viszont csak 0,06–0,10° lett. Az irányszöget hosszú távon a LiDAR tartja, a giroszkóp csak rövid távon. Az E4 az induló álló szakasz kalibrációját mutatja: a teljes felvételre adott eltolás már az első megállásban megjelenik a biasban.
+
+**Skálahiba.** Az 1%-os z skálahibát a motor nem modellezi, de a kimenet csak a zajszinten változik.
+
+**Utólagos globális szintezés.** Mindegyik kísérletben, az E3-ban a legnagyobb mértékben, már a lépcső előtti szakaszon, az első megállásban is megváltozik a dőlés. Az eltérés a menet alatt nagyjából állandó. A végponti eltérés a dőléssel arányosan nő a megtett úttal: 0,175° × 440 m ≈ 1,3 m. Ez az egész térkép merev elforgatása, nem helyi hiba. Az E3-ban a 0,05 m/s²-es gyorsulásbias 0,29°-os függőleges-hibát jelentene, a teljes térkép ennek kb. 0,6-szorosával dőlt el. A megállások összes ideje 86,4 s, ebből 57,6 s (0,67) esik a lépcső utánra. Az arány összhangban van azzal, hogy a kész térképet a megállásokban mért gyorsulások közös függőlegesére szintezi a motor. A feltevést két további futás ellenőrizte, amelyek csak egyetlen megállásban változtattak a gyorsuláson:
+
+- **E6:** +0,5 m/s² nyers x gyorsulás csak a 386,6–391,4 s-os késői megállásban. Ez a teljes térképet az első megállástól a végéig állandó 0,145°-kal dönti meg. A megállások időtartamával súlyozott közös függőleges ennek 2,9° × 4,8/86,4 = 0,16°-ot jósol.
+- **E7:** ugyanez a 221,8–226,6 s-os középső megállásban. Az eredmény 0,091°.
+
+A gyári motor tehát utólag, merev elforgatással a megállásokban mért gyorsulások közös függőlegesére szintezi a kész pályát. Egy késői megállás az egész térkép dőlését befolyásolja. A két megállás eltérő súlyának oka nem tisztázott. Lehet, hogy a megállásfelismerés a hirtelen gyorsulásváltozás miatt a megállás egy részét nem tekintette állónak.
+
+**IMU-késleltetés.** Az E8-ban a teljes IMU-adatfolyamot 5 mintával (5 ms) késleltettük. A gyári orientáció irányszög-eltérése fordulásban nem függ a fordulási sebességtől: a meredekség 2×10⁻⁷ s, a kompenzálatlan késés −5×10⁻³ s-ot adna. A végpont 0,22 m-rel mozdult, ez zajszint. Az 5 ms-os IMU-késés tehát nem jelenik meg a kimenetben. Vagy a motor becsli az IMU–LiDAR időeltolást, vagy a kimeneti orientációt a LiDAR-illesztés határozza meg. Ez a kísérlet a kettőt nem választja szét.
+
+**Érzékenység.** Bármely kis beavatkozás 0,3–0,7 m-rel mozdítja el a 440 m-es pálya végpontját. Ez a motor zajszintje, ennél kisebb különbségek egy futásból nem értelmezhetők.
+
+### A megismert gyári lépések a saját kódban
+
+A `GOpost`, `GOpostSlow` és `GOpostFast` replay mód a fekete dobozos kísérletekből megismert lépéseket kapcsolja össze:
+
+- **Indulás:** a gyro-bias az első megállásból indul.
+- **Bias-követés:** a `StonexGyroBiasFilter` a LiDAR-illesztett forgásból követi a biast. A bolyongás 7×10⁻⁴, 2×10⁻⁴, illetve 2×10⁻³ rad/s/√s. A 7×10⁻⁴-es érték egy 0,5 mrad/s-os lépcsőt 10 s-on belül követ, ezt egy új ellenőrzés rögzíti.
+- **Szintezés:** a kész pályát a `StonexStopGravity.LevelGlobally` egyetlen merev, legkisebb szögű elforgatással a megállásokban mért függőlegesek átlagára fordítja. Az irányszög nem változik.
+
+A szintező forgatás az SN56-on 8,2–16,7°, az SN57-en 12,2°. Ez a készülék ferde felszerelése, a kimenet így vízszintes.
+
+| Felvétel | REAL_SLAM | VehicleTurn | lassú szűrő (1×10⁻⁵) | `GOpostSlow` | `GOpost` | `GOpostFast` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SN56/002 | 0,920 | **0,630** | 1,393 | 1,470 | 1,406 | 1,356 |
+| SN56/003 | 0,678 | **0,463** | 0,552 | 0,596 | 0,612 | 0,703 |
+| SN56/004 | **0,313** | 0,961 | 0,971 | 0,970 | 0,971 | 1,015 |
+| SN57/002 | 9,904 | **3,638** | 6,428 | 6,547 | 7,407 | 7,101 |
+
+A cellák LOO 3D-hibák méterben. A globális szintezés merev forgatás, ezért a hasonlósági illesztésen alapuló LOO-hibát nem változtatja. A bias-követés sebessége a 20-szoros tartományban sem javított, minden változat a lassú szűrő szintjén maradt. Az SN56/002-n a GOpost-pályától mért eltérés 2,84/5,36 m RMS/végpont, a lassú szűrőé 2,93/5,43 m volt. A GOpost az SN56-on vízszintesen 0,085–0,103 m LOO-hibát ér el, a `GOpost` mód 0,08–1,34 m-t.
+
+A különbség tehát nem a bias-modellből ered. A korábbi rögzített orientációs próba szerint az eltérés kb. 90%-a orientációs, így a GOpost a LiDAR-illesztéssel pontosabb forgást kap, mint a mi regisztrációnk. Valószínű okai a pásztázás és a térkép illesztése (térképkezelés, kulcspózok, folytonos IMU-alapú torzításmentesítés) vagy a forgási korlát. A bias-modell és a szintezés a kódban marad, mert a kimenetet vízszintessé teszi, és a GOpost-folyamat részei.
+
+### Pont–sík illesztés a pont–pont ICP helyett
+
+**A hiba jellege.** A saját pálya forgását egy másodperces lépésekben vetettük össze a GOpost SN56/002-pályájával (`cli_v1`). Az ismeretlen, állandó testkeret-eltérést a lépések forgásvektoraiból illesztettük. A lépésenkénti eltérés RMS-e:
+
+| Összevetés | Dőlés | Irányszög |
+|---|---:|---:|
+| Saját pálya vs. GOpost | 0,13–0,17° | 0,13–0,17° |
+| Két gyári futás egymás között (`REAL_SLAM` vs. `cli_v1`) | 0,2–0,3° | 0,2–0,3° |
+
+A rövid távú zajunk tehát nem nagyobb, mint a gyári futások egymás közötti eltérése.
+
+A hiba lassú, rendszeres sodródás. A `GOpost` módban menet közben kb. 0,2°/perc az irányszög-sodródás, és egyenes szakaszon is felgyűlik. Az SN56/002 végén ez +1,2°, a VehicleTurn-nél +0,2°. A legnagyobb közös ugrás mindkét módban ugyanazon a 315–363 s közötti egyenes szakaszon van (+0,4°). Ez a helyszín geometriájára utal.
+
+**A kísérlet.** A `StonexRegistration.AlignPlanes` pont–sík Gauss–Newton-illesztés:
+- minden pontot a legközelebbi térképpont nyolc szomszédjára illesztett síkhoz köt;
+- Cauchy-súlyozást használ, 5 cm-es skálával;
+- a giroszkópos forgási korlátot ugyanúgy alkalmazza, mint a pont–pont ICP.
+
+Két kapcsolási mód készült:
+- **tiszta pont–sík:** a pont–sík illesztés helyettesíti a pont–pont ICP-t;
+- **kétlépcsős:** a pont–sík illesztés a pont–pont eredményéből indul.
+
+A replay módok a `VehicleTurnPlane` és a `GOpostPlane`. A futások a `D:/CloudScopeCache/X200GO_PlaneIcp_20261208` (tiszta) és a `…PlaneIcp2_20261208` (kétlépcsős) mappában vannak.
+
+| Felvétel | VehicleTurn | VehicleTurnPlane, tiszta / kétlépcsős | GOpost | GOpostPlane, tiszta / kétlépcsős |
+|---|---:|---:|---:|---:|
+| SN56/002 | **0,630** | 11,641 / 1,150 | 1,406 | 0,528 / 1,180 |
+| SN56/003 | 0,463 | 0,320 / **0,283** | 0,612 | 0,429 / 0,480 |
+| SN56/004 | 0,961 | 1,195 / 1,143 | 0,971 | 0,894 / **0,886** |
+| SN57/002 | **3,638** | 6,442 / 5,693 | 7,407 | 9,888 / 9,568 |
+
+A cellák LOO 3D-hibák méterben.
+
+**Függőleges összetevő.** A pont–sík illesztés minden változatban és felvételen csökkentette: a VehicleTurnPlane kétlépcsős módban 0,46 → 0,25 m (SN56/002), 0,46 → 0,27 m (SN56/003) és 1,39 → 0,70 m (SN57/002). A dőlést tehát a felületekre illesztés pontosabban adja.
+
+**Vízszintes összetevő.** Nem javult rendszeresen. Ugyanaz a mód kis változtatásra is ±0,6 m-t ugrik (SN56/002 `GOpostPlane`: 0,49 → 1,13 m vízszintesen). Az irányszög-sodródás tehát véletlen bolyongásként viselkedik, nem a pont–pont illesztés rendszeres torzítása.
+
+**Tiszta pont–sík mód.** Az SN56/002 134–164 s közötti szakaszán a pálya haladásirányban megcsúszott, és 25 m-rel rövidebb lett. Ott a látható felületek nem kötik meg a haladási irányt. A kétlépcsős mód ezt megszünteti.
+
+**Döntés.** A `UsePlaneRegistration` kísérleti, belső kapcsoló, alapból kikapcsolva. Az irányszög pontossága más eszközt igényel, például hurokzárást, kulcspózos térképet vagy GNSS-irányt.
+
+### A GOpost felépítése és a giroszkóp-orientáció próbái
+
+A `SlamCoreV1.exe` szimbólumtáblája alapján a GOpost felépítése LIO-SAM-szerű. Elöl hibaállapotú Kalman-szűrő (`eskf`) áll, utána GTSAM `ISAM2`, `PreintegratedImuMeasurements`/`ImuFactor` és `BetweenFactor<imuBias::ConstantBias>` következik. Ez utóbbi a giroszkóp-bias véletlen bolyongását modellezi a kulcspózok között. Mellette `BetweenFactor<Pose3>` LiDAR-odometria, `GPSFactor` és `LevenbergMarquardtOptimizer` hurokzárás található. A gépi kódot nem fejtettük vissza, csak az exportált nevekből és a naplóból következtettünk.
+
+Csak a nyers giroszkópot integrálva az SN56/002-n a GOpost-orientációtól mért eltérés több bias-modellel is számolható. Konstans, minden megállóból átlagolt biasszal 1,706° RMS. A tengelyenkénti mediántól 3 MAD-nél jobban eltérő megállók elhagyásával 0,459°. A megállók között lineárisan interpolált, robusztus biasszal 0,388°. A GOpost saját `IMUPOS` bias-idősorával 0,515°. A `GyroAttitude` mód a giroszkópot követi az interpolált robusztus biasszal, és az álló pásztázásokban is alkalmazza a giroszkóp-forgást. Az utóbbi nélkül 0,1–0,16°-os ugrások maradtak a megállások után.
+
+A `GyroBiasFilter` mód kauzális, véletlen bolyongásos biasbecslő. Mérésként 1 s-os ablakonként a nyers giroszkóp és a LiDAR-illesztett forgás pásztázásonkénti különbségét, valamint a megállási blokkokat használja. A mért zaj 1–2 mrad/s ablakonként, a megállók között tengelyenként 0,06–0,29 mrad/s. A végleges hangolás 2 mrad-os ablakzajt, 0,1 mrad/s-os megállózajt, 1×10⁻⁵ rad/s/√s bolyongást és 3σ kaput használ.
+
+| Felvétel | VehicleTurn | `GyroAttitude` | `GyroAttitude` + 10% ICP | `GyroAttitude` + 30% ICP | `GyroBiasFilter` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SN56/002 (7 tárcsa) | 0,630 | 0,662 | 0,610 | 1,090 | 1,393 |
+| SN56/003 (5 tárcsa) | 0,463 | 0,186 | 0,364 | 0,553 | 0,552 |
+| SN56/004 (7 tárcsa) | 0,961 | 0,619 | 0,596 | 0,604 | 0,971 |
+| SN57/002 (6 tárcsa) | 3,638 | 12,381 | 20,568 | 28,152 | 6,428 |
+
+A cellák a tárcsákon mért kihagyásos (LOO) 3D hibát adják méterben. Az SN56/002-n a GOpost-pályától mért RMS/végpont eltérés: VehicleTurn 1,595/3,067 m, `GyroAttitude` 0,709/1,228 m, +10% ICP mellett 0,927/1,750 m, `GyroBiasFilter` 2,925/5,434 m. A „+10% / +30% ICP” azt jelenti, hogy a LiDAR-illesztés a VehicleTurn forgási keretének ekkora részén belül javíthat. A 7–8 perces SN56-meneteken a giroszkóp vezette orientáció kettőn egyértelműen jobb a VehicleTurn-nél, egyen azonos. A 38 perces SN57-en a megállások között sodródik, magasságban is, mert a gravitációs kényszert elhagyja. Az első, szigorúbb zajú szűrőváltozat az SN57-en vízszintesen 0,788 m LOO-hibát adott, a VehicleTurn 3,362 m-t, de a magassága 3,646 m-re romlott. A futások a `D:/CloudScopeCache/X200GO_GyroAttitude_20261207` és a `D:/CloudScopeCache/X200GO_GyroBiasFilter_20261207` mappában vannak.
+
+### Kötegelt giroszkóp-bias simítás gravitációs horgonnyal
+
+A `scripts/smooth_stonex_gyro_bias.py` utólag, egyetlen közös legkisebb négyzetes feladatban becsli a biast (ISAM2-szerű simítás). Az ismeretlenek a testkoordinátás giroszkóp-bias 30 s-onkénti csomópontokban, köztük lineárisan, valamint a gyorsulásmérő 3 tengelyes biasa. A mérések négyfélék:
+
+- a `GyroBiasFilter`-futás LiDAR-illesztett forgásának és a nyers giroszkópnak a pásztázásonkénti különbsége, robusztusan (Huber) és gyenge súllyal;
+- a megállási blokkok átlagos szögsebessége, 0,1 mrad/s-os zajjal és 3σ-ás leszorítással;
+- gravitációs konzisztencia: két egymást követő megálló között az integrált giroszkóp-forgásnak a gyorsulásmérő által mért fajlagos erőt egymásba kell vinnie, 5 mm/s² zajjal;
+- véletlen bolyongásos simasági prior, 2×10⁻⁶ rad/s/√s.
+
+Az egyenletrendszert Gauss–Newton-iterációval, IRLS-súlyokkal oldjuk meg. A gravitációs tag a megállók közötti dőlést rögzíti. A gyorsulásmérő vízszintes biasa nélkül 0,57°-os ellentmondás maradt, mert a jármű a megállók között megfordul. Vele a medián 0,004–0,011 m/s² (≈0,03–0,06°). A `scripts/write_stonex_gyro_attitude.py` ezzel a biasszal integrálja a pásztázásonkénti giroszkóp-deltákat, és a rögzített orientációjú `--stonex-attitude-diagnostic` replay a LiDAR-ral csak a pozíciót regisztrálja.
+
+| Felvétel | REAL_SLAM | VehicleTurn | `GyroAttitude` | kötegelt, LiDAR + megálló | kötegelt + gravitáció |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SN56/002 | 0,920 | 0,630 | 0,662 | 1,128 | **0,519** |
+| SN56/003 | 0,678 | 0,463 | 0,186 | **0,163** | 0,198 |
+| SN56/004 | **0,313** | 0,961 | 0,619 | 0,861 | 0,678 |
+| SN57/002 | 9,904 | **3,638** | 12,381 | 12,778 | 5,260 |
+
+A cellák LOO 3D-hibák méterben. A gravitációs horgony az SN57-en a magassághibát 11,9 m-ről 1,95 m-re csökkenti, de a vízszintes 4,88 m marad. Ez yaw-sodródás: a nyílt hurkú irányszög a menet végén −2,1°-kal tér el, és a LiDAR-forgás sem jobb ennél. A VehicleTurn vízszintes hibája 3,36 m.
+
+A gyári (REAL_SLAM = GOpost) orientáció a megállókban az SN56/002-n +0,8°-ról −0,5°-ra dől el a gyorsulásmérő függőlegeséhez képest. Ezért a GOpost-pálya dőlésben nem tekinthető igazságnak, és a GOpost-attitűdhöz mért nyílt hurkú eltérés rossz célfüggvény. A futások a `D:/CloudScopeCache/X200GO_BatchBias_20261208` mappában vannak.
+
+#### Irányszög-horgony a GNSS haladási irányából
+
+A yaw-sodródásra a megállók nem adnak elég információt. Az SN57 végponti −2,1°-a 38 perc alatt átlagosan 0,016 mrad/s-os biashibának felel meg, ami a megállók közti szórás alatt marad. A felvétel saját `Rtk.dfnav` állományának RMC-mintái abszolút haladási irányt adnak. Ezeket a smoother opcionális mérésként használja, ha a GNSS-sebesség legalább 1 m/s és a giroszkóp szerinti fordulási sebesség 0,05 rad/s alatt van. A modellezett mennyiség a jármű haladási tengelyének irányszöge az első megálló függőlegese körül. A haladási tengelyt a testkoordinátákban az első menet sebességeiből illesztjük, a GNSS és a helyi rendszer közötti állandó eltolás egy további ismeretlen. A zaj 2°, Huber-súlyozással. A felméréses jeltárcsák nem kerülnek a becslésbe. A gyorsulásmérő-biasra 0,05 m/s²-es gyenge prior került, mert a 3 megállós SN56/004-en enélkül 0,24 m/s²-re szaladt el.
+
+| Felvétel | VehicleTurn | kötegelt + gravitáció | + GNSS-irány | + GNSS-irány, gyorsulásmérő-prior |
+| --- | ---: | ---: | ---: | ---: |
+| SN56/002 | 0,630 | 0,519 | 0,385 | **0,382** |
+| SN56/003 | 0,463 | 0,198 | **0,158** | 0,160 |
+| SN56/004 | 0,961 | **0,678** | 0,868 | 0,889 |
+| SN57/002 | **3,638** | 5,260 | 4,080 | 3,898 |
+
+A cellák LOO 3D-hibák méterben. A GNSS-irány az SN57-en a vízszintes LOO-hibát 4,88 m-ről 3,49 m-re csökkenti, ez közel van a VehicleTurn 3,36 m-éhez. A magassághiba 1,74 m, a VehicleTurn-é 1,39 m. A GNSS-irány maradéka 1,45–1,86° medián, ugyanakkora, mint a VehicleTurn-pályán mért 1,81°. Az SN56/004-en a GNSS-irány rontott: a vízszintes LOO 0,36 m-ről 0,74 m-re nőtt. Itt csak 226 GNSS-minta és 3 megálló van. A négy felvétel összesített LOO-hibája 5,33 m, a VehicleTurn-é 5,69 m.
 
 ## További gyári adatok a felvételek mellett
 

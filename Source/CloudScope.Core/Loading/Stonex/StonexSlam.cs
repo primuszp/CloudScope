@@ -39,6 +39,12 @@ public sealed record StonexSlamOptions
     internal float GyroAttitudeRefinementRadiansPerSecond { get; init; }
     // Estimate the gyro zero-rate offset online from registered rotation and verified stops (random walk).
     public bool UseGyroBiasFilter { get; init; }
+    // Random-walk density of the bias filter (rad/s per square-root second); zero keeps the slow default.
+    internal double GyroBiasRandomWalk { get; init; }
+    // Rotate the finished trajectory as one rigid body so the duration-weighted stop vertical is world up.
+    public bool UseGlobalStopLevel { get; init; }
+    // Register each scan point-to-plane against the local map instead of point-to-point.
+    internal bool UsePlaneRegistration { get; init; }
     public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
     public bool UsesVehicleEstimator => UseVehicle || UseVehicleTurn || ReverseVehicleReplay;
     public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion || UseGyroAttitude || UseGyroBiasFilter;
@@ -59,6 +65,8 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     internal StonexCourseFit CourseFit { get; init; }
     public double GnssDriftDegreesPer1000Seconds => CourseFit.Rate * 180000 / Math.PI;
     public int StopGravityObservations { get; init; }
+    public int GlobalLevelObservations { get; init; }
+    public double GlobalLevelRadians { get; init; }
     public double BiasObservationSeconds { get; init; }
     public Vector3 BodyGyroBiasRadiansPerSecond { get; init; }
     internal StonexBiasObservations BiasObservations { get; init; }
@@ -127,6 +135,11 @@ public static class StonexSlam
             throw new ArgumentException("The gyro-bias filter requires forward replay.", nameof(options));
         if (options.UseStopGravity && (!options.UsesSurveyCalibration || options.ReverseVehicleReplay))
             throw new ArgumentException("Stop gravity levelling requires a forward survey-calibrated replay.", nameof(options));
+        if (options.UseGlobalStopLevel && (!options.UsesSurveyCalibration || options.ReverseVehicleReplay))
+            throw new ArgumentException("Global stop levelling requires a forward survey-calibrated replay.", nameof(options));
+        if (options.GyroBiasRandomWalk < 0 || !double.IsFinite(options.GyroBiasRandomWalk) ||
+            options.GyroBiasRandomWalk > 0 && !options.UseGyroBiasFilter)
+            throw new ArgumentException("A bias random walk applies only to the gyro-bias filter.", nameof(options));
         if (options.UseGnssCourse && (!options.UseVehicleTurn || options.ReverseVehicleReplay))
             throw new ArgumentException("GNSS course refinement requires forward VehicleTurn replay.", nameof(options));
         string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
@@ -162,7 +175,8 @@ public static class StonexSlam
         }
         var gyroBias = new StonexGyroBias(StationaryAngularResolution, gravity?.Bias ?? options.PriorBias);
         var biasFilter = options.UseGyroBiasFilter && gravity is { StopBias.Count: > 0 }
-            ? new StonexGyroBiasFilter(gravity.StopBias[0].Rate, 1e-4, gravity.Blocks) : null;
+            ? new StonexGyroBiasFilter(gravity.StopBias[0].Rate, 1e-4, gravity.Blocks,
+                options.GyroBiasRandomWalk > 0 ? options.GyroBiasRandomWalk : StonexGyroBiasFilter.RandomWalk) : null;
         Vector3 localUp = Vector3.Zero;
         float initialUpUncertainty = 0;
         int gravitySegment = -1;
@@ -210,6 +224,10 @@ public static class StonexSlam
         int stopGravity = options.UseStopGravity && gravity is { Blocks.Count: > 0 }
             ? StonexStopGravity.Level(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks, cancellation)
             : 0;
+        double globalTilt = 0;
+        int globalLevel = options.UseGlobalStopLevel && gravity is { Blocks.Count: > 0 }
+            ? StonexStopGravity.LevelGlobally(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks, cancellation, out globalTilt)
+            : 0;
         if (reverse)
         {
             scans.Reverse();
@@ -246,6 +264,8 @@ public static class StonexSlam
             VehicleRefinedScans = vehicleRefined,
             CourseFit = courseFit,
             StopGravityObservations = stopGravity,
+            GlobalLevelObservations = globalLevel,
+            GlobalLevelRadians = globalTilt,
             SurfaceRefinedScans = surfaceRefined,
             SurfaceScansWithoutPlanes = surfaceWithoutPlanes,
             BiasObservationSeconds = gyroBias.ObservationSeconds,
@@ -354,12 +374,12 @@ public static class StonexSlam
                 Vector3[] localPoints = points.Select(point => point.Position).ToArray();
                 float radius = .65f;
                 bool parallelSearch = options.ReconstructionPacketStride == 1;
-                StonexAlignment fit = StonexRegistration.Align(localPoints, index, pose.Then(delta), radius, cancellation, bound, parallelSearch);
+                StonexAlignment fit = Register(localPoints, index, pose.Then(delta), radius, bound, parallelSearch);
                 if (!Usable(fit))
                 {
                     if (localMap != null) index = localMap.GetIndex(pose.Position, cancellation, refresh: true);
                     radius = 1.2f;
-                    fit = StonexRegistration.Align(localPoints, index, pose, radius, cancellation, bound, parallelSearch);
+                    fit = Register(localPoints, index, pose, radius, bound, parallelSearch);
                 }
                 if (!Usable(fit))
                     throw new InvalidDataException($"Stonex odometry lost tracking near scan {scans.Count + 1:N0} (overlap {fit.Overlap:P0}, RMS {fit.Rms:0.000} m).");
@@ -389,6 +409,16 @@ public static class StonexSlam
             vehicleGyroSteps?.Add(synchronizedBodyStep is { } measuredStep
                 ? new StonexVehicleGyroStep(measuredStep, scan.End - scan.Start) : null);
             localMap?.Add(pose, points);
+        }
+
+        StonexAlignment Register(Vector3[] points, PointSpatialIndex index, StonexPose initial, float radius,
+            StonexRotationBound? bound, bool parallelSearch)
+        {
+            var fit = StonexRegistration.Align(points, index, initial, radius, cancellation, bound, parallelSearch);
+            if (!options.UsePlaneRegistration || !Usable(fit)) return fit;
+            // Point-to-point matching fixes the position along featureless corridors; the surfaces then refine it.
+            var surface = StonexRegistration.AlignPlanes(points, index, fit.Pose, radius, cancellation, bound);
+            return Usable(surface) ? surface : fit;
         }
 
         void DetectLoop(Vector3[] points, StonexPose pose, float travelled)

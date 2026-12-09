@@ -75,7 +75,7 @@ internal static class StonexSurfaceRegistration
         return count == 0 ? null : new(updated, (float)count / scan.Length, (float)Math.Sqrt(squaredError / count));
     }
 
-    private static bool TryPlane(PointSpatialIndex map, int target, CancellationToken cancellation,
+    internal static bool TryPlane(PointSpatialIndex map, int target, CancellationToken cancellation,
         out Vector3d center, out Vector3d normal, out double variance)
     {
         int[] neighbours = map.Nearest(target, 8, cancellation);

@@ -114,6 +114,51 @@ internal static class StonexStopGravity
         return observations.Count;
     }
 
+    /// <summary>
+    /// Levels the finished trajectory as one rigid body, the way the vendor engine does: the mean
+    /// accelerometer vertical of every pose inside a verified stop becomes world up. Each pose counts once,
+    /// so the stops are weighted by duration. The smallest rotation is used, which leaves the heading
+    /// about world up unchanged, and positions turn about the first pose so local odometry is untouched.
+    /// </summary>
+    /// <returns>The number of pose observations used, or zero when no stop lies inside the trajectory.</returns>
+    public static int LevelGlobally(StonexPose[] poses, IReadOnlyList<double> times, IReadOnlyList<StonexStationaryBlock> blocks,
+        CancellationToken cancellation, out double tiltRadians)
+    {
+        tiltRadians = 0;
+        int n = poses.Length;
+        if (times.Count != n) throw new ArgumentException("Expected one time per pose.");
+        if (n == 0) return 0;
+        for (int i = 1; i < n; i++)
+            if (!(times[i] > times[i - 1])) throw new ArgumentException("Pose times must increase.");
+        Vector3d sum = Vector3d.Zero;
+        int used = 0;
+        foreach (var block in blocks)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (block.Acceleration.LengthSquared == 0) continue;
+            Vector3d bodyUp = ((Vector3d)block.Acceleration).Normalized();
+            for (int i = LowerBound(times, block.Start); i < n && times[i] <= block.End; i++)
+            {
+                sum += Rotate(ToDouble(poses[i].Orientation), bodyUp);
+                used++;
+            }
+        }
+        if (used == 0 || sum.LengthSquared == 0) return 0;
+        Vector3d up = sum.Normalized();
+        Vector3d axis = Vector3d.Cross(up, Vector3d.UnitZ);
+        tiltRadians = Math.Atan2(axis.Length, Vector3d.Dot(up, Vector3d.UnitZ));
+        if (axis.Length < 1e-15) return used;
+        Quaterniond level = Quaterniond.FromAxisAngle(axis.Normalized(), tiltRadians);
+        Vector3d origin = (Vector3d)poses[0].Position;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3d position = origin + Rotate(level, (Vector3d)poses[i].Position - origin);
+            Quaterniond q = (level * ToDouble(poses[i].Orientation)).Normalized();
+            poses[i] = new((Vector3)position, new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W).Normalized());
+        }
+        return used;
+    }
+
     private static Vector3d[] SolveBlockTridiagonal(Matrix3d[] diagonal, Matrix3d[] upper, Vector3d[] rhs)
     {
         // Block Thomas algorithm for a symmetric positive-definite chain.

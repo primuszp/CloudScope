@@ -19,8 +19,21 @@ internal static class StonexSlamChecks
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "VEHICLETURN" => new StonexSlamOptions { UseVehicleTurn = true },
+            "VEHICLETURNPLANE" => new StonexSlamOptions { UseVehicleTurn = true, UsePlaneRegistration = true },
+            "GOPOSTPLANE" => new StonexSlamOptions
+            {
+                UseMountCalibration = true, UseGyroBiasFilter = true, UseGlobalStopLevel = true,
+                GyroBiasRandomWalk = 7e-4, UsePlaneRegistration = true
+            },
             "GYROATTITUDE" => new StonexSlamOptions { UseMountCalibration = true, UseGyroAttitude = true },
             "GYROBIASFILTER" => new StonexSlamOptions { UseMountCalibration = true, UseGyroBiasFilter = true },
+            // Vendor-engine stages observed in black-box runs: stop-calibrated start, LiDAR-led attitude with a
+            // bias that follows a step within seconds, and one rigid levelling to the mean stop vertical.
+            "GOPOST" or "GOPOSTSLOW" or "GOPOSTFAST" => new StonexSlamOptions
+            {
+                UseMountCalibration = true, UseGyroBiasFilter = true, UseGlobalStopLevel = true,
+                GyroBiasRandomWalk = mode.ToUpperInvariant() switch { "GOPOSTSLOW" => 2e-4, "GOPOSTFAST" => 2e-3, _ => 7e-4 }
+            },
             "GYROATTITUDE10" or "GYROATTITUDE30" => new StonexSlamOptions
             {
                 UseMountCalibration = true, UseGyroAttitude = true,
@@ -89,6 +102,8 @@ internal static class StonexSlamChecks
                 $"Gyro-bias filter: {u.Stops} stops ({u.RejectedStops} rejected), {u.Windows} motion windows ({u.RejectedWindows} rejected); final bias {b.X:F4} {b.Y:F4} {b.Z:F4} mrad/s."));
         }
         if (options.UseStopGravity) Console.WriteLine($"Stop gravity levelling used {result.StopGravityObservations} pose observations.");
+        if (options.UseGlobalStopLevel) Console.WriteLine(FormattableString.Invariant(
+            $"Global stop levelling used {result.GlobalLevelObservations} pose observations and turned the map by {result.GlobalLevelRadians * 180 / Math.PI:F4} deg."));
         if (options.UsesSurveyCalibration) Console.WriteLine($"Survey calibration used {result.GravityBlocks} stationary gravity blocks and constrained {result.GravityConstrainedScans} scans.");
         Console.WriteLine(FormattableString.Invariant(
             $"{result.Scans} poses, {result.Points} points, {result.Loops} loop constraints, {result.GyroCoveredScans} gyro-covered scans, {result.BiasObservationSeconds:F1} s of bias observations."));
@@ -244,6 +259,7 @@ internal static class StonexSlamChecks
         CheckReverseDeskew(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
+        CheckPlaneRegistration(check);
         CheckSurfaceRegistration(check);
 
         // These independent samples come from held-out laser echoes and poses of SLAM_PRJ_002.
@@ -508,6 +524,22 @@ internal static class StonexSlamChecks
             string.Create(CultureInfo.InvariantCulture, $"observations {used}, stop tilt {MathHelper.RadiansToDegrees(worstStop):F4} deg, between stops {MathHelper.RadiansToDegrees(midway):F3} deg, step change {stepChange:E2} m, heading {headingChange:E2} rad"));
         check("Stop gravity levelling leaves a trajectory without stops unchanged",
             StonexStopGravity.Level(original.ToArray(), times, [], default) == 0, "");
+
+        // Global levelling: the same drive tilted as a whole by 2 degrees about a horizontal axis. The stops
+        // see true up, so one rigid rotation must restore it without turning the heading or the steps.
+        var tilt = Quaternion.FromAxisAngle(new Vector3(.6f, .8f, 0), MathHelper.DegreesToRadians(2));
+        var level = Enumerable.Range(0, count).Select(i => new StonexPose(new Vector3(i * .5f, i * .1f, 0), heading)).ToArray();
+        var tilted = level.Select(p => new StonexPose(Vector3.Transform(p.Position, tilt), (tilt * p.Orientation).Normalized())).ToArray();
+        int global = StonexStopGravity.LevelGlobally(tilted, times, [Block(0), Block(20), Block(35.6)], default, out double turned);
+        float worstGlobal = Enumerable.Range(0, count).Max(i => Angle(Vector3.Transform(Vector3.UnitZ, tilted[i].Orientation), Vector3.UnitZ));
+        float positionError = Enumerable.Range(0, count).Max(i => (tilted[i].Position - level[i].Position).Length);
+        float headingError = Angle(Vector3.Transform(Vector3.UnitX, tilted[0].Orientation), Vector3.Transform(Vector3.UnitX, heading));
+        check("Global stop levelling turns the whole trajectory rigidly onto the mean stop vertical",
+            global == 63 && Math.Abs(turned - MathHelper.DegreesToRadians(2.0)) < 1e-5 && worstGlobal < 1e-5f &&
+            positionError < 1e-3f && headingError < 1e-5f,
+            string.Create(CultureInfo.InvariantCulture, $"observations {global}, turned {turned * 180 / Math.PI:F5} deg, tilt {worstGlobal:E2} rad, position {positionError:E2} m, heading {headingError:E2} rad"));
+        check("Global stop levelling leaves a trajectory without stops unchanged",
+            StonexStopGravity.LevelGlobally(level.ToArray(), times, [], default, out _) == 0, "");
     }
 
     private static void CheckControlPoints(Action<string, bool, string> check)
@@ -666,6 +698,32 @@ internal static class StonexSlamChecks
             (robust.Pose.Position - shift).Length < .006f && robust.Overlap == 1 && robust.Rms > .15f, robust.ToString());
     }
 
+    private static void CheckPlaneRegistration(Action<string, bool, string> check)
+    {
+        // A floor and two walls sampled on a 0.2 m grid. The scan samples the same surfaces half a cell
+        // away, so no scan return coincides with a map return and only the surfaces themselves agree.
+        static Vector3[] Room(float offset) => (from u in Enumerable.Range(-12, 24)
+                                                from v in Enumerable.Range(-12, 24)
+                                                let a = u * .2f + offset
+                                                let b = v * .2f + offset
+                                                from p in new[] { new Vector3(a, b, -1.5f), new Vector3(a, -3, b), new Vector3(3, a, b) }
+                                                select p).ToArray();
+        Vector3[] map = Room(0);
+        var truth = new StonexPose(new(.05f, -.03f, .02f),
+            (Quaternion.FromAxisAngle(Vector3.UnitZ, .01f) * Quaternion.FromAxisAngle(Vector3.UnitX, .005f)).Normalized());
+        Vector3[] scan = Room(.1f).Select(p => StonexPose.Identity.RelativeTo(truth).Transform(p)).ToArray();
+        var fit = StonexRegistration.AlignPlanes(scan, new PointSpatialIndex(map), StonexPose.Identity, .65f, default);
+        Quaternion error = (truth.Orientation.Inverted() * fit.Pose.Orientation).Normalized();
+        check("Point-to-plane registration recovers a pose between differently sampled surfaces",
+            error.Xyz.Length < .0002f && (fit.Pose.Position - truth.Position).Length < .002f && fit.Overlap == 1,
+            fit.Pose.ToString());
+
+        var held = StonexRegistration.AlignPlanes(scan, new PointSpatialIndex(map), StonexPose.Identity, .65f, default,
+            new(Quaternion.Identity, 0));
+        check("Point-to-plane registration keeps an orientation fixed by the gyro bound",
+            held.Pose.Orientation == Quaternion.Identity && held.Overlap > .9f, held.Pose.ToString());
+    }
+
     private static void CheckGyroBiasFilter(Action<string, bool, string> check)
     {
         // The offset drifts linearly in Z from 0.05 to 0.15 mrad/s over 300 s. Stops at 0 s and 150 s,
@@ -687,11 +745,26 @@ internal static class StonexSlamChecks
             filter.ObserveMotion(raw, turn, .2);
         }
         check("The gyro-bias filter tracks a drifting offset and rejects a slowly turning stop",
-            // With 0.5 mrad registration noise per window and the random-walk density the filter time constant
-            // is about sqrt(R/q) = 80 s, so a ramp is followed with a lag of about 80 s.
-            (filter.Rate - Truth(300 - 80)).Length < .000008f && filter.AcceptedStops == 2 && filter.RejectedStops == 1 &&
+            // With 2 mrad registration noise per window and the random-walk density the time constant
+            // sqrt(R/q) is 200 s; this ramp, started at 0 s, is followed about 150 s behind at 300 s.
+            (filter.Rate - Truth(150)).Length < .00001f && filter.AcceptedStops == 2 && filter.RejectedStops == 1 &&
             filter.AcceptedWindows > 250,
-            FormattableString.Invariant($"rate {filter.Rate * 1000} vs {Truth(220) * 1000} mrad/s, stops {filter.AcceptedStops}/{filter.RejectedStops}, windows {filter.AcceptedWindows}/{filter.RejectedWindows}"));
+            FormattableString.Invariant($"rate {filter.Rate * 1000} vs {Truth(150) * 1000} mrad/s, stops {filter.AcceptedStops}/{filter.RejectedStops}, windows {filter.AcceptedWindows}/{filter.RejectedWindows}"));
+
+        // Vendor-like fast tracking: a 0.5 mrad/s step at 60 s is followed within 10 s.
+        Vector3 before = new(.0004f, -.0008f, .00005f), after = before + new Vector3(0, 0, .0005f);
+        var fast = new StonexGyroBiasFilter(before, 1e-4, [], 7e-4);
+        double settled = double.NaN;
+        for (double t = 0; t < 120; t += .2)
+        {
+            fast.Advance(.2, t);
+            Vector3 truth = t < 60 ? before : after;
+            fast.ObserveMotion((turn * Quaternion.FromAxisAngle(truth.Normalized(), truth.Length * .2f)).Normalized(), turn, .2);
+            if (t >= 60 && double.IsNaN(settled) && Math.Abs(fast.Rate.Z - after.Z) < .1f * .0005f) settled = t - 60;
+        }
+        check("A fast gyro-bias random walk follows a 0.5 mrad/s step within ten seconds",
+            settled < 10 && (fast.Rate - after).Length < .00001f && fast.RejectedWindows == 0,
+            FormattableString.Invariant($"settled after {settled:F1} s, rate {fast.Rate * 1000} mrad/s, rejected {fast.RejectedWindows}"));
     }
 
     private static void CheckGravityProfile(Action<string, bool, string> check)

@@ -114,6 +114,93 @@ internal static class StonexRegistration
         }
     }
 
+    /// <summary>Point-to-plane Gauss–Newton registration against local map surfaces.</summary>
+    /// <remarks>
+    /// Each scan point is matched to the nearest map point and to the plane through its eight
+    /// neighbours. Unlike point-to-point matching, sliding along a sampled surface costs nothing,
+    /// so voxel quantization of the map does not pull the rotation.
+    /// </remarks>
+    public static StonexAlignment AlignPlanes(Vector3[] scan, PointSpatialIndex map, StonexPose initial, float radius,
+        CancellationToken cancellation, StonexRotationBound? bound = null)
+    {
+        StonexPose pose = initial with { Orientation = bound?.Apply(initial.Orientation) ?? initial.Orientation };
+        var planes = new Dictionary<int, (Vector3d Center, Vector3d Normal)?>();
+        const double planeScaleSquared = .05 * .05;
+        Span<int> histogram = stackalloc int[32];
+        double inlierLimit = radius;
+        const int maxUpdates = 16;
+        for (int iteration = 0; ; iteration++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            histogram.Clear();
+            Matrix3d rr = default, rt = default, tt = default;
+            Vector3d gr = default, gt = default;
+            double squaredError = 0;
+            int count = 0, used = 0;
+            for (int i = 0; i < scan.Length; i++)
+            {
+                Vector3 rotated = Vector3.Transform(scan[i], pose.Orientation);
+                Vector3 world = rotated + pose.Position;
+                int index = map.NearestIndex(world, radius);
+                if (index < 0) continue;
+                double distanceSquared = (map[index] - world).LengthSquared;
+                count++;
+                squaredError += distanceSquared;
+                double distance = Math.Sqrt(distanceSquared);
+                histogram[Math.Min((int)(distance * histogram.Length / radius), histogram.Length - 1)]++;
+                if (distance > inlierLimit) continue;
+                if (!planes.TryGetValue(index, out var plane))
+                    planes[index] = plane = StonexSurfaceRegistration.TryPlane(map, index, cancellation, out var c, out var n, out _) ? (c, n) : null;
+                if (plane is not { } surface) continue;
+                double error = Vector3d.Dot((Vector3d)world - surface.Center, surface.Normal);
+                double weight = 1 / (1 + error * error / planeScaleSquared);
+                Vector3d jr = Vector3d.Cross((Vector3d)rotated, surface.Normal);
+                AddOuter(ref rr, jr, jr, weight);
+                AddOuter(ref rt, jr, surface.Normal, weight);
+                AddOuter(ref tt, surface.Normal, surface.Normal, weight);
+                gr += weight * error * jr;
+                gt += weight * error * surface.Normal;
+                used++;
+            }
+            if (used < 20) return new(initial, 0, float.PositiveInfinity);
+            var score = new StonexAlignment(pose, (float)count / scan.Length, (float)Math.Sqrt(squaredError / count));
+            // Small damping keeps a corridor or a single floor solvable along its free directions.
+            double damping = 1e-6 * (rr.Trace + tt.Trace);
+            Matrix3d ttInverse = Damped(tt, damping).Inverted();
+            Matrix3d coupling = rt * ttInverse;
+            Matrix3d schur = coupling * Matrix3d.Transpose(rt);
+            Matrix3d reduced = Damped(new(rr.Row0 - schur.Row0, rr.Row1 - schur.Row1, rr.Row2 - schur.Row2), damping);
+            Vector3d omega = -Vector3d.TransformColumn(reduced.Inverted(), gr - Vector3d.TransformColumn(coupling, gt));
+            double proposed = omega.Length;
+            Quaternion delta = proposed > 0 ? Quaternion.FromAxisAngle((Vector3)(omega / proposed), (float)proposed) : Quaternion.Identity;
+            Quaternion rotation = (delta * pose.Orientation).Normalized();
+            rotation = bound?.Apply(rotation) ?? rotation;
+            Quaternion applied = (rotation * pose.Orientation.Inverted()).Normalized();
+            if (applied.W < 0) applied = new(-applied.Xyz, -applied.W);
+            float rotationStep = 2 * MathF.Atan2(applied.Xyz.Length, applied.W);
+            Vector3d appliedSpin = rotationStep > 0 ? (Vector3d)(applied.Xyz.Normalized() * rotationStep) : Vector3d.Zero;
+            // Translation that is optimal for the rotation actually permitted by the IMU.
+            Vector3d shift = -Vector3d.TransformColumn(ttInverse, gt + Vector3d.TransformRow(appliedSpin, rt));
+            if (shift.LengthSquared > radius * radius) return new(initial, 0, float.PositiveInfinity);
+            var next = new StonexPose(pose.Position + (Vector3)shift, rotation);
+            if (iteration == maxUpdates) return score;
+            double nextLimit = ResidualFence(histogram, count, radius);
+            if (nextLimit == inlierLimit && shift.LengthSquared < 1e-8 && rotationStep < 1e-4f) return score;
+            inlierLimit = nextLimit;
+            pose = next;
+        }
+    }
+
+    private static Matrix3d Damped(Matrix3d m, double damping) =>
+        new(m.Row0 + new Vector3d(damping, 0, 0), m.Row1 + new Vector3d(0, damping, 0), m.Row2 + new Vector3d(0, 0, damping));
+
+    private static void AddOuter(ref Matrix3d matrix, Vector3d a, Vector3d b, double weight)
+    {
+        matrix.Row0 += weight * a.X * b;
+        matrix.Row1 += weight * a.Y * b;
+        matrix.Row2 += weight * a.Z * b;
+    }
+
     private static double ResidualFence(ReadOnlySpan<int> histogram, int count, float radius)
     {
         int lower = 0, cumulative = histogram[0];

@@ -10,16 +10,17 @@ namespace CloudScope.Loading.Stonex;
 internal sealed class StonexGyroBiasFilter
 {
     // Random-walk density of the zero-rate offset, rad/s per square-root second.
-    internal const double RandomWalk = 6e-6;
+    internal const double RandomWalk = 1e-5;
     // Registered rotation noise per motion window, radians.
-    internal const double RegistrationNoise = .0005;
+    internal const double RegistrationNoise = .002;
     // Rate noise of a verified 4.8 s stationary block, rad/s.
-    internal const double StopNoise = 2e-5;
+    internal const double StopNoise = 1e-4;
     internal const double WindowSeconds = 1;
     // A measurement further than this many standard deviations from the estimate is rejected.
-    internal const double Gate = 4;
+    internal const double Gate = 3;
 
     private readonly IReadOnlyList<StonexStationaryBlock> _stops;
+    private readonly double _randomWalk;
     private int _nextStop;
     private Vector3d _bias;
     private Vector3d _variance;
@@ -27,8 +28,13 @@ internal sealed class StonexGyroBiasFilter
     private Vector3d _residual;
     private double _windowSeconds;
 
-    public StonexGyroBiasFilter(Vector3 initial, double initialSigma, IReadOnlyList<StonexStationaryBlock> stops)
+    /// <param name="randomWalk">Random-walk density in rad/s per square-root second. The slow default suits a
+    /// gyro-led attitude; the vendor engine follows a step within seconds, about 7e-4 with this window noise.</param>
+    public StonexGyroBiasFilter(Vector3 initial, double initialSigma, IReadOnlyList<StonexStationaryBlock> stops,
+        double randomWalk = RandomWalk)
     {
+        if (!(randomWalk > 0) || !double.IsFinite(randomWalk)) throw new ArgumentOutOfRangeException(nameof(randomWalk));
+        _randomWalk = randomWalk;
         _bias = (Vector3d)initial;
         _variance = new Vector3d(initialSigma * initialSigma);
         _stops = stops;
@@ -43,7 +49,7 @@ internal sealed class StonexGyroBiasFilter
     /// <summary>Lets the offset drift over an interval and applies every stop that ends by <paramref name="time"/>.</summary>
     public void Advance(double seconds, double time)
     {
-        _variance += new Vector3d(RandomWalk * RandomWalk * Math.Max(0, seconds));
+        _variance += new Vector3d(_randomWalk * _randomWalk * Math.Max(0, seconds));
         while (_nextStop < _stops.Count && _stops[_nextStop].End <= time)
         {
             var stop = _stops[_nextStop++];
