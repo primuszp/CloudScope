@@ -385,6 +385,19 @@ A yaw-sodródásra a megállók nem adnak elég információt. Az SN57 végponti
 
 A cellák LOO 3D-hibák méterben. A GNSS-irány az SN57-en a vízszintes LOO-hibát 4,88 m-ről 3,49 m-re csökkenti, ez közel van a VehicleTurn 3,36 m-éhez. A magassághiba 1,74 m, a VehicleTurn-é 1,39 m. A GNSS-irány maradéka 1,45–1,86° medián, ugyanakkora, mint a VehicleTurn-pályán mért 1,81°. Az SN56/004-en a GNSS-irány rontott: a vízszintes LOO 0,36 m-ről 0,74 m-re nőtt. Itt csak 226 GNSS-minta és 3 megálló van. A négy felvétel összesített LOO-hibája 5,33 m, a VehicleTurn-é 5,69 m.
 
+#### A simítás a saját SLAM-ban
+
+A `StonexGyroBiasSmoother` C#-ban ugyanezt a feladatot oldja meg sűrű normálegyenletekkel és Cholesky-bontással. A `GyroSmoothed` és a `GyroSmoothedGnss` replay mód két menetben fut. Az első menet a `GyroBiasFilter` móddal regisztrál, és a pásztázásonkénti nyers giroszkóp-forgást, a regisztrált pózokat és a megállási blokkokat adja át. Ezután jön a simítás. A második menetben a javított giroszkóp adja az orientációt, a LiDAR csak a pozíciót illeszti. A becsült bias a kimenet `gyro_bias_schedule.csv` fájljába kerül.
+
+| Felvétel | VehicleTurn | Python, gravitáció | `GyroSmoothed` | Python, + GNSS-irány | `GyroSmoothedGnss` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SN56/002 | 0,630 | 0,519 | 0,521 | 0,382 | 0,385 |
+| SN56/003 | 0,463 | 0,198 | 0,205 | 0,160 | 0,161 |
+| SN56/004 | 0,961 | 0,678 | 0,663 | 0,889 | 0,887 |
+| SN57/002 | 3,638 | 5,260 | 5,184 | 3,898 | 3,899 |
+
+A cellák LOO 3D-hibák méterben. A C#-változat 1–8 cm-en belül adja a Python-szkript eredményét. A kis eltérés oka, hogy az első menet újrafutott, a mostani szűrőbeállításokkal. Az SN56/002-n a GOpost-pályától mért RMS/végpont eltérés `GyroSmoothed` mellett 1,320/2,492 m, `GyroSmoothedGnss` mellett 1,145/2,046 m, VehicleTurn mellett 1,595/3,067 m. A futások a `D:/CloudScopeCache/X200GO_GyroSmoothed_20261209` mappában vannak.
+
 ## További gyári adatok a felvételek mellett
 
 Az SN56/002 GOpost-projekt `Ultra_teszt_leNORTK/temp/IMUPOS.bin` állománya 106 603 darab 176 bájtos rekordot tartalmaz. Egy rekord 22 little-endian `float64` értékből áll. A medián mintaköz 4 ms. A rekord első mezője a hét másodperce, az 1–3. index a `yaw, pitch, roll` radiánban, a 4–6. index a térképrendszerbeli sebesség, a 7–9. index a pozíció. A sebességet 100 ms-on differenciált pozícióval ellenőriztük, tengelyenként 0,005–0,009 m/s RMS-eltéréssel. A gyártó kézikönyve az `HF_odometry.txt` állományt nagyfrekvenciás odometriaként, az `optimised_odometry.txt` állományt optimalizált odometriaként írja le. [GOpost kézikönyv](H:/_STONEX/X200GO_szoftverek/GOpost_UserGuide.pdf)
