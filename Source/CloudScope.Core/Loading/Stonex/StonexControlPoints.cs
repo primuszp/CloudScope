@@ -364,7 +364,7 @@ internal static class StonexControlPoints
         rhs[previous] += value * information;
     }
 
-    private static double[] SolveCholesky(double[,] a, double[] b)
+    internal static double[] SolveCholesky(double[,] a, double[] b)
     {
         int n = b.Length;
         var l = new double[n, n];

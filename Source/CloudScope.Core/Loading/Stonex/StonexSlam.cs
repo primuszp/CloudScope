@@ -41,6 +41,11 @@ public sealed record StonexSlamOptions
     public bool UseGyroBiasFilter { get; init; }
     // Random-walk density of the bias filter (rad/s per square-root second); zero keeps the slow default.
     internal double GyroBiasRandomWalk { get; init; }
+    // Two passes: the bias filter registers the recording, a batch smoother fits the gyro offset over the whole
+    // recording (stops, gravity between stops, LiDAR residuals), and the second pass follows the corrected gyro.
+    public bool UseGyroBiasSmoother { get; init; }
+    // Let the smoother also use the GNSS RMC course in straight travel as a heading anchor.
+    internal bool SmootherUsesGnss { get; init; }
     // Rotate the finished trajectory as one rigid body so the duration-weighted stop vertical is world up.
     public bool UseGlobalStopLevel { get; init; }
     // Register each scan point-to-plane against the local map instead of point-to-point.
@@ -72,6 +77,7 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     internal StonexBiasObservations BiasObservations { get; init; }
     // Online gyro-bias filter: accepted / rejected stops and registered motion windows.
     public (int Stops, int RejectedStops, int Windows, int RejectedWindows) BiasFilterUpdates { get; init; }
+    internal StonexGyroBiasSchedule? BiasSchedule { get; init; }
 }
 
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
@@ -123,6 +129,65 @@ public static class StonexSlam
         IProgress<int>? progress = null, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.UseGyroBiasSmoother) return ReconstructSmoothed(rawDirectory, outputDirectory, options, progress, cancellation);
+        if (options.SmootherUsesGnss) throw new ArgumentException("GNSS course anchoring belongs to the gyro-bias smoother.", nameof(options));
+        return ReconstructCore(rawDirectory, outputDirectory, options, progress, cancellation, null);
+    }
+
+    private static StonexSlamResult ReconstructSmoothed(string rawDirectory, string outputDirectory, StonexSlamOptions options,
+        IProgress<int>? progress, CancellationToken cancellation)
+    {
+        if (options.UsesSurveyCalibration || options.DiagnosticOrientations != null || options.ReverseVehicleReplay ||
+            options.UseStopGravity || options.UseGlobalStopLevel || options.UseGnssCourse || options.GyroBiasRandomWalk > 0)
+            throw new ArgumentException("The gyro-bias smoother runs its own bias-filter pass; select no other estimator.", nameof(options));
+        string output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
+        if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
+            throw new IOException("Choose a new or empty Stonex SLAM output directory.");
+        IReadOnlyList<StonexSmootherScan>? firstPass = null;
+        IReadOnlyList<StonexStationaryBlock> blocks = [];
+        var first = options with
+        {
+            UseGyroBiasSmoother = false, SmootherUsesGnss = false, UseMountCalibration = true,
+            UseGyroBiasFilter = true, TrajectoryOnly = true
+        };
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("stonex-bias-pass-");
+        try
+        {
+            ReconstructCore(rawDirectory, Path.Combine(scratch.FullName, "pass1"), first,
+                new Progress<int>(p => progress?.Report(p * 45 / 100)), cancellation,
+                (scans, stops) => { firstPass = scans; blocks = stops; });
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
+        if (firstPass == null || blocks.Count == 0)
+            throw new InvalidDataException("The gyro-bias smoother needs at least one verified stop in the recording.");
+        var fixes = options.SmootherUsesGnss ? StonexGnssCourse.ReadFixes(rawDirectory, cancellation) : null;
+        var schedule = StonexGyroBiasSmoother.Solve(firstPass, blocks, fixes, cancellation);
+        var second = options with
+        {
+            UseGyroBiasSmoother = false, SmootherUsesGnss = false, UseMountCalibration = true,
+            DiagnosticOrientations = schedule.Integrate(firstPass)
+        };
+        var result = ReconstructCore(rawDirectory, output, second,
+            new Progress<int>(p => progress?.Report(45 + p * 55 / 100)), cancellation, null);
+        using (var writer = new StreamWriter(Path.Combine(output, "gyro_bias_schedule.csv")))
+        {
+            writer.WriteLine("unix_time_utc,bx_rad_s,by_rad_s,bz_rad_s");
+            for (int k = 0; k < schedule.Knots.Length; k++)
+            {
+                var b = schedule.Bias[k];
+                writer.WriteLine(FormattableString.Invariant($"{schedule.Knots[k]:F6},{b.X:R},{b.Y:R},{b.Z:R}"));
+            }
+        }
+        return result with { GravityBlocks = blocks.Count, BiasSchedule = schedule };
+    }
+
+    private static StonexSlamResult ReconstructCore(string rawDirectory, string outputDirectory, StonexSlamOptions options,
+        IProgress<int>? progress, CancellationToken cancellation,
+        Action<IReadOnlyList<StonexSmootherScan>, IReadOnlyList<StonexStationaryBlock>>? capture)
+    {
         if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
             !double.IsFinite(options.DurationSeconds) || options.DurationSeconds < 0 ||
             !double.IsFinite(options.EncoderOffsetSeconds) || !float.IsFinite(options.PhaseDegrees))
@@ -234,6 +299,14 @@ public static class StonexSlam
             Array.Reverse(trajectory);
             var first = trajectory[0];
             for (int i = 0; i < trajectory.Length; i++) trajectory[i] = trajectory[i].RelativeTo(first);
+        }
+        if (capture != null)
+        {
+            if (reverse) throw new InvalidOperationException("Smoother capture requires forward replay.");
+            capture(scans.Select((scan, i) => new StonexSmootherScan(scan.Start, scan.End,
+                scan.GyroDelta is { } raw ? source.Mount!.BodyDeltaPrecise(raw) : null,
+                ToDouble(trajectory[i].Orientation), (Vector3d)trajectory[i].Position)).ToArray(),
+                gravity?.Blocks ?? []);
         }
         progress?.Report(85);
         var map = new Dictionary<Voxel, (Vector3 Position, byte Reflectivity)>();
@@ -644,6 +717,8 @@ public static class StonexSlam
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
     }
+
+    private static Quaterniond ToDouble(Quaternion q) => new(q.X, q.Y, q.Z, q.W);
 
     private sealed record LocatedScan(double Start, double End, StonexPose Pose, StonexSample[] Points, float Distance, Quaterniond? GyroDelta);
 

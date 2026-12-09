@@ -29,6 +29,8 @@ internal static class StonexSlamChecks
             },
             "GYROATTITUDE" => new StonexSlamOptions { UseMountCalibration = true, UseGyroAttitude = true },
             "GYROBIASFILTER" => new StonexSlamOptions { UseMountCalibration = true, UseGyroBiasFilter = true },
+            "GYROSMOOTHED" => new StonexSlamOptions { UseGyroBiasSmoother = true },
+            "GYROSMOOTHEDGNSS" => new StonexSlamOptions { UseGyroBiasSmoother = true, SmootherUsesGnss = true },
             // Vendor-engine stages observed in black-box runs: stop-calibrated start, LiDAR-led attitude with a
             // bias that follows a step within seconds, and one rigid levelling to the mean stop vertical.
             "GOPOST" or "GOPOSTSLOW" or "GOPOSTFAST" => new StonexSlamOptions
@@ -102,6 +104,14 @@ internal static class StonexSlamChecks
             Vector3 b = result.BodyGyroBiasRadiansPerSecond * 1000;
             Console.WriteLine(FormattableString.Invariant(
                 $"Gyro-bias filter: {u.Stops} stops ({u.RejectedStops} rejected), {u.Windows} motion windows ({u.RejectedWindows} rejected); final bias {b.X:F4} {b.Y:F4} {b.Z:F4} mrad/s."));
+        }
+        if (result.BiasSchedule is { } schedule)
+        {
+            static string Range(IEnumerable<double> v) => FormattableString.Invariant($"[{v.Min() * 1000:+0.000;-0.000},{v.Max() * 1000:+0.000;-0.000}]");
+            var a = schedule.AccelerometerBias;
+            Console.WriteLine(FormattableString.Invariant(
+                $"Gyro-bias smoother: {schedule.Knots.Length} knots, {schedule.Stops} stops, {schedule.LidarScans} LiDAR scans, {schedule.CourseSamples} course samples, {schedule.Iterations} iterations; gravity mismatch median {schedule.GravityMedian:F4} max {schedule.GravityMax:F4} m/s^2; accelerometer bias {a.X:F4} {a.Y:F4} {a.Z:F4} m/s^2; course offset {schedule.CourseOffset * 180 / Math.PI:F2} deg, residual median {schedule.CourseMedianDegrees:F2} deg."));
+            Console.WriteLine("Bias mrad/s min/max: " + string.Join(" ", Enumerable.Range(0, 3).Select(k => Range(schedule.Bias.Select(b => k == 0 ? b.X : k == 1 ? b.Y : b.Z)))));
         }
         if (options.UseStopGravity) Console.WriteLine($"Stop gravity levelling used {result.StopGravityObservations} pose observations.");
         if (options.UseGlobalStopLevel) Console.WriteLine(FormattableString.Invariant(
@@ -254,6 +264,7 @@ internal static class StonexSlamChecks
         CheckGyroBias(check);
         CheckGravityProfile(check);
         CheckGyroBiasFilter(check);
+        CheckGyroBiasSmoother(check);
         CheckVehicleTrajectory(check);
         CheckGnssCourse(check);
         CheckStopGravity(check);
@@ -767,6 +778,57 @@ internal static class StonexSlamChecks
         check("A fast gyro-bias random walk follows a 0.5 mrad/s step within ten seconds",
             settled < 10 && (fast.Rate - after).Length < .00001f && fast.RejectedWindows == 0,
             FormattableString.Invariant($"settled after {settled:F1} s, rate {fast.Rate * 1000} mrad/s, rejected {fast.RejectedWindows}"));
+    }
+
+    private static void CheckGyroBiasSmoother(Action<string, bool, string> check)
+    {
+        // 300 s of 0.2 s scans: a drifting offset on all axes, a tumbling turn between four stops of two
+        // contiguous blocks each, and 1 mrad registration noise per scan orientation.
+        static Vector3d Truth(double t) => new(.0004 + .0001 * t / 300, -.0008 - .00005 * t / 300, .00005 + .0001 * t / 300);
+        static Vector3d Turn(double t) => new(.05 * Math.Sin(t / 7), .03 * Math.Cos(t / 11), .1);
+        double[] stopStarts = [0, 100, 200, 290.4];
+        bool Still(double t) => stopStarts.Any(s => t >= s && t < s + 9.6);
+        var random = new Random(7);
+        var scans = new List<StonexSmootherScan>();
+        var truth = new List<Quaterniond>();
+        var blocks = new List<StonexStationaryBlock>();
+        Quaterniond attitude = Quaterniond.Identity;
+        for (int i = 0; i < 1500; i++)
+        {
+            double start = .2 * i, end = start + .2, centre = start + .1;
+            Vector3d omega = Still(centre) ? Vector3d.Zero : Turn(centre);
+            Quaterniond step = StonexGyroBiasSmoother.Exp(omega * .2);
+            if (i > 0) attitude = (attitude * step).Normalized();
+            Quaterniond raw = (step * StonexGyroBiasSmoother.Exp(Truth(centre) * .2)).Normalized();
+            Vector3d noise = new(random.NextDouble() - .5, random.NextDouble() - .5, random.NextDouble() - .5);
+            scans.Add(new(start, end, raw, (attitude * StonexGyroBiasSmoother.Exp(noise * .002)).Normalized(), Vector3d.Zero));
+            truth.Add(attitude);
+        }
+        foreach (double s in stopStarts)
+            for (int b = 0; b < 2; b++)
+            {
+                double from = s + 4.8 * b, to = from + 4.8;
+                int index = (int)Math.Round(to / .2) - 1;
+                Vector3d up = Vector3d.Transform(new Vector3d(0, 0, 9.81), truth[index].Inverted()) + new Vector3d(.02, -.01, 0);
+                blocks.Add(new(from, to, (Vector3)up, (Vector3)Truth((from + to) / 2)));
+            }
+        var schedule = StonexGyroBiasSmoother.Solve(scans, blocks, null);
+        double worst = Enumerable.Range(0, 31).Max(k => (schedule.BiasAt(10 * k) - Truth(10 * k)).Length);
+        var attitudes = schedule.Integrate(scans);
+        // Registration noise leaves the heading free; gravity at the stops holds the tilt, and between the stops
+        // the 1 mrad scan noise allows about 0.07 mrad/s of offset error (noise-free data is solved exactly).
+        double tilt = 0;
+        for (int i = 0; i < truth.Count; i += 50)
+        {
+            var q = attitudes[i].Rotation;
+            Vector3d estimated = Vector3d.Transform(Vector3d.UnitZ, new Quaterniond(q.X, q.Y, q.Z, q.W).Inverted());
+            Vector3d actual = Vector3d.Transform(Vector3d.UnitZ, truth[i].Inverted());
+            tilt = Math.Max(tilt, Math.Acos(Math.Clamp(Vector3d.Dot(estimated, actual), -1, 1)) * 180 / Math.PI);
+        }
+        check("The batch gyro-bias smoother recovers a drifting offset, the tilt and the accelerometer offset",
+            worst < 1e-4 && tilt < .1 && (schedule.AccelerometerBias - new Vector3d(.02, -.01, 0)).Length < .005 &&
+            schedule.Stops == 4 && schedule.GravityMedian < .005,
+            FormattableString.Invariant($"worst bias error {worst * 1000:F4} mrad/s, worst tilt {tilt:F4} deg, accelerometer {schedule.AccelerometerBias}, gravity {schedule.GravityMedian:F4}, {schedule.Iterations} iterations"));
     }
 
     private static void CheckGravityProfile(Action<string, bool, string> check)
