@@ -19,6 +19,8 @@ internal static class StonexSlamChecks
             "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
             "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
             "VEHICLETURN" => new StonexSlamOptions { UseVehicleTurn = true },
+            // Levelled output for georeferencing: one rigid turn onto the mean stop vertical.
+            "VEHICLETURNLEVEL" => new StonexSlamOptions { UseVehicleTurn = true, UseGlobalStopLevel = true },
             "VEHICLETURNPLANE" => new StonexSlamOptions { UseVehicleTurn = true, UsePlaneRegistration = true },
             "GOPOSTPLANE" => new StonexSlamOptions
             {

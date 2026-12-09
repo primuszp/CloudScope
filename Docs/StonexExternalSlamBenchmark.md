@@ -288,7 +288,7 @@ A szintező forgatás az SN56-on 8,2–16,7°, az SN57-en 12,2°. Ez a készül�
 | SN56/004 | **0,313** | 0,961 | 0,971 | 0,970 | 0,971 | 1,015 |
 | SN57/002 | 9,904 | **3,638** | 6,428 | 6,547 | 7,407 | 7,101 |
 
-A cellák LOO 3D-hibák méterben. A globális szintezés merev forgatás, ezért a hasonlósági illesztésen alapuló LOO-hibát nem változtatja. A bias-követés sebessége a 20-szoros tartományban sem javított, minden változat a lassú szűrő szintjén maradt. Az SN56/002-n a GOpost-pályától mért eltérés 2,84/5,36 m RMS/végpont, a lassú szűrőé 2,93/5,43 m volt. A GOpost az SN56-on vízszintesen 0,085–0,103 m LOO-hibát ér el, a `GOpost` mód 0,08–1,34 m-t.
+A cellák LOO 3D-hibák méterben. A globális szintezés merev forgatás, ezért a hasonlósági illesztésen alapuló LOO-hibát nem változtatja. A bias-követés sebessége a 20-szoros tartományban sem javított, minden változat a lassú szűrő szintjén maradt. Az SN56/002-n a GOpost-pályától mért eltérés 2,84/5,36 m RMS/végpont, a lassú szűrőé 2,93/5,43 m volt. A GOpost az SN56-on vízszintesen 0,085–0,103 m LOO-hibát ér el, a `GOpost` mód 0,08–1,34 m-t. A futások a `D:/CloudScopeCache/X200GO_GOpostLike_20261208` mappában vannak.
 
 A különbség tehát nem a bias-modellből ered. A korábbi rögzített orientációs próba szerint az eltérés kb. 90%-a orientációs, így a GOpost a LiDAR-illesztéssel pontosabb forgást kap, mint a mi regisztrációnk. Valószínű okai a pásztázás és a térkép illesztése (térképkezelés, kulcspózok, folytonos IMU-alapú torzításmentesítés) vagy a forgási korlát. A bias-modell és a szintezés a kódban marad, mert a kimenetet vízszintessé teszi, és a GOpost-folyamat részei.
 

@@ -15,6 +15,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from check_stonex_trajectory import REFERENCE, WEEK_SECONDS, read_estimate
+from georeference_stonex_trajectory import add_epsg
 
 
 RETURNS = np.dtype([("xyz", "<f4", 3), ("dt", "<f4"), ("intensity", "u1")])
@@ -210,6 +211,10 @@ def export(args):
                 handles.callback(cam.cap.release)
         header = laspy.LasHeader(point_format=3, version="1.2")
         header.scales = np.full(3, .0001)
+        # Georeferenced coordinates exceed the 32-bit range at 0.1 mm without an offset.
+        header.offsets = np.floor(track.xyz.min(0)/1000)*1000
+        if args.epsg:
+            add_epsg(header, args.epsg)
         writers = {i:handles.enter_context(laspy.open(stage/f"{stem}_{parts}_{i+1}.las", mode="w", header=header)) for i in selected_parts}
         n = matched = 0
         seen = np.zeros(len(utc), dtype=np.int64)
@@ -274,5 +279,6 @@ if __name__ == "__main__":
     parser.add_argument("--window", type=float, nargs=2, metavar=("START", "END"))
     parser.add_argument("--part", type=int, help="export only one numbered LAS part with the common trajectory")
     parser.add_argument("--rgb", action="store_true")
+    parser.add_argument("--epsg", type=int, default=0, help="CRS key, e.g. 23700 for a georeferenced EOV trajectory")
     parser.add_argument("--videos", type=Path, nargs=2, help="optional seekable lossless remuxes of the two H.265 streams")
     export(parser.parse_args())
