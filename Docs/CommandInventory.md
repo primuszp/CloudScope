@@ -27,7 +27,7 @@ parancs-implementáció nélkül.
 | `LAYER` | LA | `LAYER [List/ON/OFf/Close] <name>` | Lists layers, or turns one on, off or closed. |
 | `LOADLABELS` | – | `LOADLABELS [path]` | Loads labels from a JSON file. |
 | `LOADPOLYLINES` | – | `LOADPOLYLINES <path>` | Loads versioned planar-polyline JSON and records the import for undo. |
-| `OPEN` | – | `OPEN <path> [max points]` | Loads a LAS or LAZ point cloud into memory. |
+| `OPEN` | – | `OPEN <path> [max points]` | Loads an uncompressed LAS point cloud into memory. |
 | `OPENSTORE` | – | `OPENSTORE <store directory>` | Streams an indexed point tile store straight off disk. |
 | `SAVELABELS` | – | `SAVELABELS [Las] [path]` | Writes labels to JSON, or class codes into a copy of the LAS. |
 | `SAVEPOLYLINES` | – | `SAVEPOLYLINES <path>` | Saves every planar polyline to versioned JSON. |

@@ -34,11 +34,13 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>CloudScope.Avalonia</_Parameter1>
     </AssemblyAttribute>
+    <InternalsVisibleTo Include="CloudScope.CommandChecks" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(EnableImGui)' != 'true'">
     <Compile Remove="Platform\OpenGL\ImGuiController.cs" />
     <Compile Remove="Ui\CommandLineOverlay.cs" />
+    <Compile Remove="Ui\ImGuiTheme.cs" />
   </ItemGroup>
 
 </Project>

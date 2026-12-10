@@ -92,9 +92,22 @@ public static class PointTileStoreBuilder
             options = PointTileBuildOptions.Default;
 
         Directory.CreateDirectory(outputDirectory);
-        string scratch = options.ScratchDirectory ?? Path.Combine(outputDirectory, "chunks");
+        string scratch = Path.Combine(options.ScratchDirectory ?? outputDirectory, $"cloudscope-chunks-{Guid.NewGuid():N}");
         Directory.CreateDirectory(scratch);
+        try
+        {
+            return BuildInScratch(lasPath, outputDirectory, scratch, options, progress);
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
 
+    private static PointTileBuildReport BuildInScratch(
+        string lasPath, string outputDirectory, string scratch, PointTileBuildOptions options,
+        IProgress<PointTileBuildProgress>? progress)
+    {
         var total = Stopwatch.StartNew();
         using var reader = new LasReader(lasPath);
         LasHeader header = reader.Header;
@@ -132,8 +145,6 @@ public static class PointTileStoreBuilder
             nodeCount = writer.NodeCount;
             maxLevel = writer.MaxLevel;
         }
-
-        Directory.Delete(scratch, recursive: true);
 
         if (options.WriteSourceIndices)
         {
@@ -179,11 +190,11 @@ public static class PointTileStoreBuilder
         IProgress<PointTileBuildProgress>? progress)
     {
         var writers = new ChunkWriter[plan.ChunkCount];
-        for (int i = 0; i < writers.Length; i++)
-            writers[i] = new ChunkWriter(Path.Combine(scratchDirectory, $"chunk{i:D5}.bin"), withSourceIndices);
-
         try
         {
+            for (int i = 0; i < writers.Length; i++)
+                writers[i] = new ChunkWriter(Path.Combine(scratchDirectory, $"chunk{i:D5}.bin"), withSourceIndices);
+
             var batch = new StorePoint[ReadBatchPoints];
             long done = 0;
             while (done < pointCount)
@@ -207,7 +218,7 @@ public static class PointTileStoreBuilder
         finally
         {
             foreach (ChunkWriter writer in writers)
-                writer.Dispose();
+                writer?.Dispose();
         }
     }
 

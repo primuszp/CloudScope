@@ -271,10 +271,7 @@ namespace CloudScope
 
         public void LoadPointCloud(PointData[] pts, float cloudRadius = 50f)
         {
-            InvalidateSurface();
-            DiscardCrossSection();
-            CloseLayers();
-            _dataset = null;
+            ClearDocument();
             _cloudRadius = cloudRadius;
             _selection.LoadPointCloud(pts);
             foreach (ViewportState viewport in _viewports)
@@ -284,8 +281,7 @@ namespace CloudScope
 
         public void LoadPointCloud(PointCloudDataset dataset)
         {
-            DiscardCrossSection();
-            CloseLayers();
+            ClearDocument();
             _dataset = dataset;
             _cloudRadius = dataset.Radius;
             LoadDatasetIntoSelection();
@@ -315,103 +311,77 @@ namespace CloudScope
         public event Action<string>? BackgroundMessage;
 
         /// <summary>Percentage of a load in progress, or -1 when nothing is loading.</summary>
-        public int LoadProgress { get; private set; } = -1;
+        public int LoadProgress => _load?.Percent ?? -1;
+        private CloudLoadProgress? _load;
+
+        private sealed class CloudLoadProgress : IProgress<int>
+        {
+            public volatile int Percent;
+            public volatile bool Cancelled;
+
+            public void Report(int percent)
+            {
+                if (Cancelled) throw new OperationCanceledException();
+                Percent = percent;
+            }
+        }
 
         /// <summary>
-        /// Reads a LAS or LAZ file and shows it. The read happens on a background thread and
+        /// Reads a LAS file and shows it. The read happens on a background thread and
         /// the upload on the next frame, so the command returns at once and no shell has to
         /// own a loading path of its own to keep its window responsive.
         /// </summary>
         public string OpenPointCloud(string path, long maxPoints = 0)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-                return "OPEN requires a file path.";
-
-            if (!File.Exists(path))
-                return $"File not found: {path}";
-
-            if (LoadProgress >= 0)
-                return "A point cloud is already loading.";
-
-            LoadProgress = 0;
-            string name = Path.GetFileName(path);
-
-            _ = Task.Run(() =>
+            => OpenResidentPointCloud(path, maxPoints, "OPEN", "LAS", (source, limit, progress) =>
             {
-                var sw = Stopwatch.StartNew();
-                try
-                {
-                    var progress = new InlineProgress<int>(percent => LoadProgress = percent);
-                    using var reader = new LasReader(path);
-                    LoadedPointCloud cloud = PointCloudLoader.Load(reader, maxPoints, progress: progress);
-                    PointCloudDataset dataset = cloud.ToDataset();
-                    sw.Stop();
-
-                    _pendingWork.Enqueue(() =>
-                    {
-                        LoadPointCloud(dataset);
-                        SetLasFilePath(path);
-                        LoadProgress = -1;
-                        BackgroundMessage?.Invoke(
-                            $"Loaded {cloud.LoadedCount:N0} points from {name} ({sw.Elapsed.TotalSeconds:0.0}s).");
-                    });
-                }
-                catch (Exception ex)
-                {
-                    _pendingWork.Enqueue(() =>
-                    {
-                        LoadProgress = -1;
-                        BackgroundMessage?.Invoke($"Load failed: {ex.Message}");
-                    });
-                }
-            });
-
-            return $"Reading {name}...";
-        }
+                using var reader = new LasReader(source);
+                return PointCloudLoader.Load(reader, limit, progress);
+            }, isLas: true);
 
         /// <summary>Loads PLY vertices through the same resident-cloud rendering path as LAS.</summary>
         public string OpenPlyPointCloud(string path, long maxPoints = 0)
-            => OpenTextOrPlyPointCloud(path, maxPoints, "OPENPLY", "PLY", PlyPointCloudLoader.Load);
+            => OpenResidentPointCloud(path, maxPoints, "OPENPLY", "PLY", PlyPointCloudLoader.Load);
 
         /// <summary>Loads an XYZ text cloud through the resident-cloud rendering path.</summary>
         public string OpenXyzPointCloud(string path, long maxPoints = 0)
-            => OpenTextOrPlyPointCloud(path, maxPoints, "OPENXYZ", "XYZ", XyzPointCloudLoader.Load);
+            => OpenResidentPointCloud(path, maxPoints, "OPENXYZ", "XYZ", XyzPointCloudLoader.Load);
 
         /// <summary>Loads PTS text points with optional intensity and RGB.</summary>
         public string OpenPtsPointCloud(string path, long maxPoints = 0)
-            => OpenTextOrPlyPointCloud(path, maxPoints, "OPENPTS", "PTS", PtsPointCloudLoader.Load);
+            => OpenResidentPointCloud(path, maxPoints, "OPENPTS", "PTS", PtsPointCloudLoader.Load);
 
         public string OpenPtxPointCloud(string path, long maxPoints = 0)
-            => OpenTextOrPlyPointCloud(path, maxPoints, "OPENPTX", "PTX", PtxPointCloudLoader.Load);
+            => OpenResidentPointCloud(path, maxPoints, "OPENPTX", "PTX", PtxPointCloudLoader.Load);
 
         public string OpenE57PointCloud(string path, long maxPoints = 0)
-            => OpenTextOrPlyPointCloud(path, maxPoints, "OPENE57", "E57", E57PointCloudLoader.Load);
+            => OpenResidentPointCloud(path, maxPoints, "OPENE57", "E57", E57PointCloudLoader.Load);
 
-        private string OpenTextOrPlyPointCloud(string path, long maxPoints, string command,
-            string format, Func<string, long, IProgress<int>?, LoadedPointCloud> loader)
+        private string OpenResidentPointCloud(string path, long maxPoints, string command, string format,
+            Func<string, long, IProgress<int>?, LoadedPointCloud> loader, bool isLas = false)
         {
             if (string.IsNullOrWhiteSpace(path)) return $"{command} requires a file path.";
             if (!File.Exists(path)) return $"File not found: {path}";
             if (LoadProgress >= 0) return "A point cloud is already loading.";
 
-            LoadProgress = 0;
+            path = Path.GetFullPath(path);
+            var load = new CloudLoadProgress();
+            _load = load;
             string name = Path.GetFileName(path);
             _ = Task.Run(() =>
             {
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    var progress = new InlineProgress<int>(percent => LoadProgress = percent);
-                    LoadedPointCloud cloud = loader(path, maxPoints, progress);
+                    LoadedPointCloud cloud = loader(path, maxPoints, load);
+                    if (load.Cancelled) return;
                     PointCloudDataset dataset = cloud.ToDataset();
                     sw.Stop();
                     _pendingWork.Enqueue(() =>
                     {
+                        if (_load != load) return;
+                        _load = null;
                         LoadPointCloud(dataset);
-                        SetLasFilePath(string.Empty);
-                        _sourceName = name;
-                        _sourcePath = Path.GetFullPath(path);
-                        LoadProgress = -1;
+                        SetSourcePath(path, isLas);
                         BackgroundMessage?.Invoke($"Loaded {cloud.LoadedCount:N0} {format} points from {name} ({sw.Elapsed.TotalSeconds:0.0}s).");
                     });
                 }
@@ -419,7 +389,8 @@ namespace CloudScope
                 {
                     _pendingWork.Enqueue(() =>
                     {
-                        LoadProgress = -1;
+                        if (_load != load) return;
+                        _load = null;
                         BackgroundMessage?.Invoke($"{format} load failed: {ex.Message}");
                     });
                 }
@@ -452,7 +423,6 @@ namespace CloudScope
         /// </remarks>
         public string OpenPointTileStore(string directory, bool replace)
         {
-            InvalidateSurface();
             if (string.IsNullOrWhiteSpace(directory))
                 return "OPENSTORE requires a store directory.";
 
@@ -463,14 +433,11 @@ namespace CloudScope
             PointTileStore store = PointTileStore.Open(directory);
             string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
 
-            if (replace)
+            bool newDocument = replace || _layers.Count == 0;
+            if (newDocument)
             {
-                DiscardCrossSection();
-                // The resident path owns the frame while it holds points, so it is emptied.
-                CloseLayers();
+                ClearDocument();
                 _pointRenderer.Upload(PointCloudRenderData.Empty);
-                _dataset = null;
-                _selection.Reset();
             }
             else
             {
@@ -493,7 +460,7 @@ namespace CloudScope
             // Selection resolves against the cell trees now, so labelling keeps working on a
             // cloud that never fits in memory.
             _selection.SetStreamedSource(_layers);
-            if (replace)
+            if (newDocument)
             {
                 foreach (ViewportState viewport in _viewports)
                     FitViewport(viewport);
@@ -557,7 +524,7 @@ namespace CloudScope
             if (name.Length == 0)
             {
                 int closed = _layers.Count;
-                CloseLayers();
+                if (closed > 0) Reset();
                 return closed == 0 ? "No layers are open." : $"Closed {closed} layer(s).";
             }
 
@@ -565,17 +532,20 @@ namespace CloudScope
             if (layer is null)
                 return $"No such layer: {name}";
 
-            _streamingRenderer.Close();
-            _layers.Remove(layer);
-            layer.Store.Dispose();
-
-            if (_layers.Count > 0)
+            if (_layers.Count == 1)
             {
-                _cloudRadius = LayerRadius();
-                _streamingRenderer.Open(_layers);
+                Reset();
+                return $"Closed layer {layer.Name}.";
             }
 
+            _streamingRenderer.Close();
+            _layers.Remove(layer);
+
             _selection.SetStreamedSource(_layers);
+            UndoHistory.Clear();
+            layer.Store.Dispose();
+            _cloudRadius = LayerRadius();
+            _streamingRenderer.Open(_layers);
 
             _sourceName = _layers.Count switch
             {
@@ -630,11 +600,13 @@ namespace CloudScope
             _layers.Clear();
         }
 
-        public void SetLasFilePath(string path)
+        public void SetLasFilePath(string path) => SetSourcePath(path, isLas: true);
+
+        private void SetSourcePath(string path, bool isLas)
         {
             _sourceName = Path.GetFileName(path);
             _sourcePath = path.Length == 0 ? "" : Path.GetFullPath(path);
-            _selection.SetLasFilePath(path);
+            _selection.SetSourcePath(_sourcePath, isLas);
         }
 
         /// <summary>
@@ -690,8 +662,10 @@ namespace CloudScope
             ? null
             : (int)Math.Min(_layers.Sum(layer => layer.Store.Header.PointCount), int.MaxValue);
 
-        public void Reset()
+        private void ClearDocument()
         {
+            if (_load != null) _load.Cancelled = true;
+            _load = null;
             InvalidateSurface();
             DiscardCrossSection();
             CloseLayers();
@@ -700,6 +674,12 @@ namespace CloudScope
             _sourceName = "";
             _sourcePath = "";
             _selection.Reset();
+            UndoHistory.Clear();
+        }
+
+        public void Reset()
+        {
+            ClearDocument();
             foreach (ViewportState viewport in _viewports)
                 FitViewport(viewport);
             _pointRenderer.Upload(PointCloudRenderData.Empty);
@@ -714,7 +694,8 @@ namespace CloudScope
         /// would leave the picture half loaded until the user happened to move.
         /// </remarks>
         public bool NeedsContinuousFrames =>
-            _viewports.Any(v => v.Input.NeedsContinuousFrames) || _streamingRenderer.PendingCellCount > 0;
+            ActiveViewports().Any(v => v.Input.NeedsContinuousFrames || v.Camera.IsTransitioning)
+            || _streamingRenderer.PendingCellCount > 0;
 
         /// <summary>
         /// True when a background operation has completed and its graphics-thread work is
@@ -722,7 +703,7 @@ namespace CloudScope
         /// the next frame; otherwise a completed OPEN can remain queued indefinitely while
         /// an idle window has no reason to redraw.
         /// </summary>
-        public bool HasPendingFrameWork => !_pendingWork.IsEmpty;
+        public bool HasPendingFrameWork => !_pendingWork.IsEmpty || _selection.HasUnreadPreview;
 
         public InteractionMode Mode => _selection.Mode;
         public SelectionInteractionState SelectionInteractionState => _selection.InteractionState;
@@ -992,6 +973,7 @@ namespace CloudScope
                 return "No point cloud is loaded.";
 
             string result = _dataset.ApplyFilter(filter, recolor: !_pointRenderer.SupportsAttributeColoring);
+            InvalidateSurface();
             LoadDatasetIntoSelection();
             UploadDatasetView();
             return result;
@@ -1002,6 +984,7 @@ namespace CloudScope
         {
             if (_dataset == null) return "THIN requires a resident point cloud.";
             string result = _dataset.SetThinning(keepPercentage);
+            InvalidateSurface();
             LoadDatasetIntoSelection();
             UploadDatasetView();
             return result;
@@ -1010,7 +993,7 @@ namespace CloudScope
         public string ExportPointCloud(string path, PointCloudExportFormat format)
         {
             if (_dataset == null) return "Export requires a resident point cloud.";
-            if (Path.GetFullPath(path) == _sourcePath) return "Choose an export path different from the source file.";
+            if (PointCloudExporter.IsSourcePath(path, _sourcePath)) return "Choose an export path different from the source file.";
             string temporary = Path.GetFullPath(path) + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -1088,7 +1071,7 @@ namespace CloudScope
         public string ExportSurfaceObj(string path)
         {
             if (_surface == null) return "Run RECONSTRUCT first.";
-            if (Path.GetFullPath(path) == _sourcePath) return "Choose a path different from the source file.";
+            if (PointCloudExporter.IsSourcePath(path, _sourcePath)) return "Choose a path different from the source file.";
             string temporary = Path.GetFullPath(path) + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -1144,7 +1127,6 @@ namespace CloudScope
 
         private void UploadDatasetView()
         {
-            InvalidateSurface();
             if (_dataset == null)
                 return;
 
@@ -1476,6 +1458,8 @@ namespace CloudScope
 
         public string SavePlanarPolylines(string path)
         {
+            if (PointCloudExporter.IsSourcePath(path, _sourcePath) || _layers.Any(layer => layer.IsStoreSourcePath(path)))
+                return "Choose a path different from the open store files and source clouds.";
             PlanarPolylineFile.Save(path, _planarPolylines.Select(target => target.Polyline));
             return $"Saved {_planarPolylines.Count} planar polylines to {Path.GetFullPath(path)}.";
         }
@@ -1725,7 +1709,12 @@ namespace CloudScope
 
         public string SaveLabelsToLas() => _selection.SaveLabelsToLas();
 
-        public bool LoadLabels(string? sourcePath = null) => _selection.LoadLabels(sourcePath);
+        public bool LoadLabels(string? sourcePath = null)
+        {
+            if (!_selection.LoadLabels(sourcePath)) return false;
+            UndoHistory.Clear();
+            return true;
+        }
 
         public void ClearLabels() => _selection.ClearLabels();
         public string RemoveSelectionLabels() => _selection.RemoveActiveSelectionLabels();
@@ -2218,6 +2207,8 @@ namespace CloudScope
 
         public void Dispose()
         {
+            if (_load != null) _load.Cancelled = true;
+            _load = null;
             _api?.Dispose();
             _reconstruction?.Cancel();
             _surfaceRenderer.Dispose();

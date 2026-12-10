@@ -10,20 +10,16 @@ namespace CloudScope.Platform.Metal.Rendering
     [SupportedOSPlatform("macos")]
     internal abstract class MetalGizmoRendererBase : ISelectionGizmoRenderer
     {
-        private const int BufferedFrameCount = 3;
         protected const int SmoothRingSegments = 128;
 
         /// <summary>Widths mirror the OpenGL gizmo renderers so both backends look alike.</summary>
         private const float AxisLineWidth = 1.5f;
-        private const int DynamicBuffersPerFrame = 64;
         protected readonly MetalPrimitiveRenderer Renderer;
 
         protected MetalGizmoRendererBase(MetalRenderContext context) => Renderer = new MetalPrimitiveRenderer(context);
         private MTLBuffer _axisBuffer;
-        private readonly MTLBuffer[] _dynamicBuffers = new MTLBuffer[BufferedFrameCount * DynamicBuffersPerFrame];
-        private MetalFrameState? _dynamicFrame;
-        private int _dynamicFrameIndex = -1;
-        private int _dynamicDrawIndex;
+        private MTLBuffer _dynamicBuffer;
+        private MTLBuffer _dynamicJoins;
 
         protected static readonly Vector4[] AxisColor =
         {
@@ -40,12 +36,6 @@ namespace CloudScope.Platform.Metal.Rendering
                 return false;
 
             Renderer.SetFrame(frame);
-            if (!ReferenceEquals(_dynamicFrame, frame))
-            {
-                _dynamicFrame = frame;
-                _dynamicFrameIndex = (_dynamicFrameIndex + 1) % BufferedFrameCount;
-                _dynamicDrawIndex = 0;
-            }
             return true;
         }
 
@@ -116,11 +106,8 @@ namespace CloudScope.Platform.Metal.Rendering
         protected void DrawDynamic(float[] vertices, int vertexCount, MTLPrimitiveType primitive, Vector4 color,
             float lineWidthPixels = LineWidth.NativeMax)
         {
-            // Every encoded Metal draw must retain its own vertex contents until the
-            // command buffer completes. Reusing one buffer here made rotation rings
-            // and arrow handles display the last uploaded line series repeatedly.
-            MTLBuffer dynamicBuffer = UploadDynamic(vertices);
-            Renderer.Draw(dynamicBuffer, vertexCount, primitive, Matrix4.Identity, color, depthTest: false,
+            Renderer.UpdateBuffer(ref _dynamicBuffer, vertices);
+            Renderer.Draw(_dynamicBuffer, vertexCount, primitive, Matrix4.Identity, color, depthTest: false,
                 lineWidthPixels: lineWidthPixels);
         }
 
@@ -136,30 +123,21 @@ namespace CloudScope.Platform.Metal.Rendering
             if (pointCount < 3)
                 return;
 
-            MTLBuffer segments = UploadDynamic(
+            Renderer.UpdateBuffer(ref _dynamicBuffer,
                 PolylineRenderGeometry.BuildSegmentInstances(points, pointCount, closed: true));
-            MTLBuffer joins = UploadDynamic(
+            Renderer.UpdateBuffer(ref _dynamicJoins,
                 PolylineRenderGeometry.BuildJoinInstances(points, pointCount, closed: true));
             Renderer.DrawJoinedLine(
-                segments, PolylineRenderGeometry.SegmentCount(pointCount, closed: true),
-                joins, PolylineRenderGeometry.JoinCount(pointCount, closed: true),
+                _dynamicBuffer, PolylineRenderGeometry.SegmentCount(pointCount, closed: true),
+                _dynamicJoins, PolylineRenderGeometry.JoinCount(pointCount, closed: true),
                 mvp, color, depthTest, lineWidthPixels, occludedOnly);
-        }
-
-        private MTLBuffer UploadDynamic(float[] vertices)
-        {
-            int drawInFrame = Math.Min(_dynamicDrawIndex++, DynamicBuffersPerFrame - 1);
-            int bufferIndex = _dynamicFrameIndex * DynamicBuffersPerFrame + drawInFrame;
-            ref MTLBuffer dynamicBuffer = ref _dynamicBuffers[bufferIndex];
-            Renderer.UpdateBuffer(ref dynamicBuffer, vertices);
-            return dynamicBuffer;
         }
 
         public virtual void Dispose()
         {
             MetalResources.Release(ref _axisBuffer);
-            for (int i = 0; i < _dynamicBuffers.Length; i++)
-                MetalResources.Release(ref _dynamicBuffers[i]);
+            MetalResources.Release(ref _dynamicBuffer);
+            MetalResources.Release(ref _dynamicJoins);
             Renderer.Dispose();
         }
     }

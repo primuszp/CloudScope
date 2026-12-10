@@ -8,8 +8,8 @@ namespace CloudScope.Rendering;
 /// <summary>One cell the traversal decided to draw this frame.</summary>
 /// <param name="LayerIndex">Which layer's store the cell belongs to.</param>
 /// <param name="NodeIndex">Index into that store's <see cref="PointTileStore.Nodes"/>.</param>
-/// <param name="Depth">Near distance of the cell, for eviction and load priority.</param>
-internal readonly record struct PointTileVisit(int LayerIndex, int NodeIndex, float Depth);
+/// <param name="PointCount">Points to draw from the cell within this frame's budget.</param>
+internal readonly record struct PointTileVisit(int LayerIndex, int NodeIndex, int PointCount);
 
 /// <summary>
 /// Walks an on-disk cloud's cell table and picks the cells one frame should draw.
@@ -91,17 +91,17 @@ internal static class PointTileTraversal
 
         int count = 0;
         while (count < destination.Length
-            && heap.TryPop(out int layer, out int index, out float depth, out float screenArea))
+            && heap.TryPop(out int layer, out int index, out _, out float screenArea))
         {
             PointTileNode[] nodes = layers[layer].Store.Nodes;
             PointTileNode node = nodes[index];
             if (node.PointCount > 0)
             {
-                if (plannedPointCount + node.PointCount > drawBudget)
+                int granted = Math.Min(node.PointCount, drawBudget - (int)plannedPointCount);
+                destination[count++] = new PointTileVisit(layer, index, granted);
+                plannedPointCount += granted;
+                if (plannedPointCount == drawBudget)
                     break;
-
-                destination[count++] = new PointTileVisit(layer, index, depth);
-                plannedPointCount += node.PointCount;
             }
 
             // Descend only where the screen can still show more than this cell holds. A cell
@@ -155,7 +155,7 @@ internal static class PointTileTraversal
 
         float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
         float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
-        float minW = float.PositiveInfinity;
+        float minDepth = float.PositiveInfinity;
 
         for (int corner = 0; corner < 8; corner++)
         {
@@ -179,7 +179,7 @@ internal static class PointTileTraversal
                 continue;
             }
 
-            minW = MathF.Min(minW, clip.W);
+            minDepth = MathF.Min(minDepth, clip.Z);
             minX = MathF.Min(minX, clip.X / clip.W);
             maxX = MathF.Max(maxX, clip.X / clip.W);
             minY = MathF.Min(minY, clip.Y / clip.W);
@@ -189,9 +189,10 @@ internal static class PointTileTraversal
         if (outsideLeft || outsideRight || outsideBottom || outsideTop || outsideNear || outsideFar)
             return false;
 
-        if (crossesEyePlane || minW == float.PositiveInfinity)
+        if (crossesEyePlane)
         {
             screenArea = float.MaxValue;
+            depth = float.NegativeInfinity;
             return true;
         }
 
@@ -200,7 +201,7 @@ internal static class PointTileTraversal
         float width = (MathF.Min(maxX, 1f) - MathF.Max(minX, -1f)) * 0.5f * viewportWidth;
         float height = (MathF.Min(maxY, 1f) - MathF.Max(minY, -1f)) * 0.5f * viewportHeight;
         screenArea = MathF.Max(width, 0f) * MathF.Max(height, 0f);
-        depth = minW;
+        depth = minDepth;
         return true;
     }
 }

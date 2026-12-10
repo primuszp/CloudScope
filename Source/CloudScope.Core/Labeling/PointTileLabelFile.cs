@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using CloudScope.Loading;
 using CloudScope.Store;
 
 namespace CloudScope.Labeling;
@@ -21,8 +21,6 @@ public static class PointTileLabelFile
 {
     public const string FileName = "labels.json";
 
-    private const int FormatVersion = 1;
-
     /// <summary>
     /// Writes the labels beside the store they belong to.
     /// </summary>
@@ -32,7 +30,8 @@ public static class PointTileLabelFile
     public static void Save(
         string directory,
         IReadOnlyList<PointRef> refs,
-        IReadOnlyDictionary<int, PointAnnotation> annotations)
+        IReadOnlyDictionary<int, PointAnnotation> annotations,
+        IReadOnlyList<string>? layerDirectories = null, string? destinationPath = null)
     {
         var entries = new List<LabelEntry>(annotations.Count);
         foreach ((int index, PointAnnotation annotation) in annotations.OrderBy(pair => pair.Key))
@@ -45,10 +44,15 @@ public static class PointTileLabelFile
                 reference.LayerIndex, reference.PointIndex, annotation.LabelName, annotation.InstanceId));
         }
 
-        var document = new LabelDocument(FormatVersion, entries);
-        File.WriteAllText(
-            Path.Combine(directory, FileName),
-            JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true }));
+        string path = LabelPath(directory, destinationPath);
+        string parent = Path.GetDirectoryName(path)!;
+        // Version 1 callers only know the order. The viewer can name each store relative
+        // to the sidecar, so reopening the same stores in a different order is safe.
+        string[]? stores = layerDirectories?.Select(store =>
+            Path.GetRelativePath(parent, store).Replace(Path.DirectorySeparatorChar, '/')).ToArray();
+        var document = new LabelDocument(stores == null ? 1 : 2, entries, stores);
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(document,
+            new JsonSerializerOptions { WriteIndented = true }));
     }
 
     /// <summary>
@@ -60,26 +64,66 @@ public static class PointTileLabelFile
     /// </remarks>
     public static List<(PointRef Reference, PointAnnotation Annotation)> Load(string directory)
     {
-        var loaded = new List<(PointRef, PointAnnotation)>();
-        string path = Path.Combine(directory, FileName);
-        if (!File.Exists(path))
-            return loaded;
-
-        LabelDocument? document = JsonSerializer.Deserialize<LabelDocument>(File.ReadAllText(path));
-        if (document is null || document.FormatVersion != FormatVersion)
-            return loaded;
-
-        foreach (LabelEntry entry in document.Labels)
-        {
-            loaded.Add((
-                new PointRef(entry.Layer, entry.Point),
-                new PointAnnotation(entry.Name, entry.Instance)));
-        }
-
+        TryLoad(directory, null, null, out var loaded);
         return loaded;
     }
 
-    private sealed record LabelDocument(int FormatVersion, List<LabelEntry> Labels);
+    public static bool TryLoad(string directory, IReadOnlyList<string>? layerDirectories, string? sourcePath,
+        out List<(PointRef Reference, PointAnnotation Annotation)> loaded)
+    {
+        loaded = [];
+        string path = LabelPath(directory, sourcePath);
+        if (!File.Exists(path)) return false;
+
+        LabelDocument? document = JsonSerializer.Deserialize<LabelDocument>(File.ReadAllText(path));
+        if (document?.Labels == null || document.FormatVersion is not (1 or 2)) return false;
+
+        int[]? layerMap = null;
+        if (document.FormatVersion == 2)
+        {
+            if (document.Stores == null || document.Stores.Any(string.IsNullOrWhiteSpace)) return false;
+            if (layerDirectories != null)
+            {
+                string parent = Path.GetDirectoryName(path)!;
+                var matched = new bool[layerDirectories.Count];
+                layerMap = Array.ConvertAll(document.Stores, store =>
+                {
+                    string savedDirectory = Path.GetFullPath(store, parent);
+                    for (int i = 0; i < layerDirectories.Count; i++)
+                    {
+                        if (matched[i] || !PointCloudExporter.IsSourcePath(savedDirectory, layerDirectories[i])) continue;
+                        matched[i] = true;
+                        return i;
+                    }
+                    return -1;
+                });
+            }
+        }
+
+        var entries = new List<(PointRef, PointAnnotation)>(document.Labels.Count);
+        foreach (LabelEntry entry in document.Labels)
+        {
+            int layer = entry.Layer;
+            if (layerMap != null)
+            {
+                if ((uint)layer >= (uint)layerMap.Length || layerMap[layer] < 0) return false;
+                layer = layerMap[layer];
+            }
+            if (layer < 0 || entry.Point < 0 || string.IsNullOrWhiteSpace(entry.Name)
+                || (layerDirectories != null && layer >= layerDirectories.Count)) return false;
+            entries.Add((
+                new PointRef(layer, entry.Point),
+                new PointAnnotation(entry.Name, entry.Instance)));
+        }
+
+        loaded = entries;
+        return true;
+    }
+
+    private static string LabelPath(string directory, string? explicitPath) =>
+        Path.GetFullPath(string.IsNullOrWhiteSpace(explicitPath) ? Path.Combine(directory, FileName) : explicitPath);
+
+    private sealed record LabelDocument(int FormatVersion, List<LabelEntry> Labels, string[]? Stores);
 
     private sealed record LabelEntry(int Layer, long Point, string Name, int? Instance);
 }

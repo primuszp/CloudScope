@@ -9,6 +9,8 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <UseAppHost>true</UseAppHost>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableSharpMetal Condition="'$(EnableSharpMetal)' == ''">true</EnableSharpMetal>
+    <DefineConstants Condition="'$(EnableSharpMetal)' == 'true'">$(DefineConstants);ENABLE_SHARPMETAL</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,13 +19,17 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.3" />
     <PackageReference Include="OpenTK" Version="4.9.4" />
     <PackageReference Include="OpenTK.Mathematics" Version="4.9.4" />
-    <PackageReference Include="SharpMetal" Version="1.1.0" />
+    <PackageReference Include="SharpMetal" Version="1.1.0" Condition="'$(EnableSharpMetal)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\CloudScope\CloudScope.csproj" />
     <ProjectReference Include="..\CloudScope.Core\CloudScope.Core.csproj" />
     <ProjectReference Include="..\CloudScope.MacOS\CloudScope.MacOS.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EnableSharpMetal)' != 'true'">
+    <Compile Remove="Hosting\Platform\MacOS\MacOsEmbeddedMetalHost.cs" />
   </ItemGroup>
 
 </Project>

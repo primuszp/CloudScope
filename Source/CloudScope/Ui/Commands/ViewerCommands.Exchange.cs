@@ -9,7 +9,7 @@ public sealed partial class ViewerCommands
         Summary = "Loads E57 numeric bitpack scans with pose transforms and checksum validation.", Syntax = "OPENE57 <path> [max points]")]
     public IEnumerable<PromptStep> OpenE57(CommandContext context)
     {
-        var path = context.Editor.GetFileNameForOpen("Enter E57 file path:").Filtering("e57").Requiring();
+        var path = context.Editor.GetFileNameForOpen("Enter E57 file path:").TakingRest(false).Filtering("e57").Requiring();
         yield return path;
         if (!path.IsOk) yield break;
         var limit = context.Editor.GetInteger("Maximum point count <all>:").WithRange(1, int.MaxValue).WithDefault(0);
@@ -22,7 +22,7 @@ public sealed partial class ViewerCommands
         Summary = "Loads PTX scans using their scanner transforms.", Syntax = "OPENPTX <path> [max points]")]
     public IEnumerable<PromptStep> OpenPtx(CommandContext context)
     {
-        var path = context.Editor.GetFileNameForOpen("Enter PTX file path:").Filtering("ptx").Requiring();
+        var path = context.Editor.GetFileNameForOpen("Enter PTX file path:").TakingRest(false).Filtering("ptx").Requiring();
         yield return path;
         if (!path.IsOk) yield break;
         var limit = context.Editor.GetInteger("Maximum point count <all>:").WithRange(1, int.MaxValue).WithDefault(0);

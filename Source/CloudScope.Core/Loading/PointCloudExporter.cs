@@ -8,6 +8,12 @@ public enum PointCloudExportFormat { PlyBinary, PlyAscii, Xyz, Pts, Csv }
 /// <summary>Exports the current filtered sample using source RGB and absolute coordinates.</summary>
 public static class PointCloudExporter
 {
+    public static StringComparer PathComparer { get; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    public static bool IsSourcePath(string destination, string source) =>
+        !string.IsNullOrEmpty(source) && PathComparer.Equals(Path.GetFullPath(destination), Path.GetFullPath(source));
+
     public static void Write(Stream stream, PointCloudDataset dataset, PointCloudExportFormat format,
         Func<int, byte>? classification = null)
     {

@@ -34,6 +34,9 @@ namespace CloudScope.Platform.Metal
         public MTLDevice Device => _context.Device;
         public int SampleCount => _context.SampleCount;
 
+        // Drawing and depth picking must submit to the same queue so readback follows the frame.
+        internal MTLCommandBuffer CreateCommandBuffer() => _context.CommandQueue.CommandBuffer();
+
         /// <summary>Sets physical pixels per logical UI pixel for Retina-sized overlays.</summary>
         public void SetDisplayScale(float scale) => _context.SetDisplayScale(scale);
 

@@ -14,12 +14,12 @@ A high-performance LAS (LiDAR) point cloud viewer built with C# and .NET 10.0.
   - Space: Toggle Perspective / Orthographic
   - W/A/S/D/Q/E: FPS Navigation
   - Num1/3/7/5: Standard views (Front/Right/Top/Isometric)
-- **Point Limit**: Load partial datasets for faster preview (default: 30M points)
+- **Point Limit**: Set an optional maximum when opening a cloud for a faster preview.
 - **PLY Import**: Load ASCII or little-endian binary PLY vertices with optional RGB, intensity, and classification using `OPENPLY`
 - **XYZ Import**: Load XYZ text points with optional intensity and RGB columns using `OPENXYZ`
 - **PTS Import**: Load PTS text points with an optional count header, RGB and intensity using `OPENPTS`. Signed scanner intensity is normalized from -2048..2047 when negative values are present.
 - **Point thinning**: `THIN 25` shows a repeatable 25% sample of the filtered resident cloud. Source points and label indices are preserved; `THIN 100` restores full density.
-- **PTX / E57 import, exports, surfaces and local automation**: see [integrated exchange tools](docs/OpenPointcloudIntegration.md).
+- **PTX / E57 import, exports, surfaces and local automation**: see [integrated exchange tools](Docs/OpenPointcloudIntegration.md).
 - **Individual-tree segmentation**: Pick a trunk seed in a terrestrial/SLAM cloud; multi-source
   3D graph growth separates the selected tree from automatically detected neighbouring trunks
 
@@ -37,20 +37,21 @@ dotnet build
 
 ## Usage
 
-```bash
-cd Source/CloudScope/bin/Debug/net10.0
-CloudScope.exe <path-to-file.las> [max-points]
+Start the viewer from the repository root.
+
+```sh
+dotnet run --project Source/CloudScope
 ```
 
-**Examples:**
-```bash
-CloudScope.exe data.las                    # Load entire file
-CloudScope.exe data.las 5000000           # Load up to 5M points
+Enter `OPEN` in the viewer, choose an uncompressed LAS file and press Enter at the point-limit prompt to load all points. To load up to five million points in one command, enter
+
+```text
+OPEN "survey data.las" 5000000
 ```
 
 ### Segmenting an individual tree
 
-Load a resident LAS/LAZ cloud and run `GROUNDSEG` first to classify terrain points with the
+Load a resident cloud and run `GROUNDSEG` first to classify terrain points with the
 progressive multi-scale ground filter. Then enter `TREESEG` (aliases: `TREE`, `SEGMENTTREE`) and click a
 point on the target trunk. The result is highlighted as a `Tree` annotation with an automatically
 assigned instance id, so it participates in the existing undo and label-save workflow. The current
@@ -61,7 +62,7 @@ are excluded from tree graph growth.
 ## Project Structure
 
 - **CloudScope**: Main viewer application with UI and rendering
-- **CloudScope.Library**: Core LAS file reading and data structures
+- **CloudScope.Core**: Core LAS file reading and data structures
   - `LasReader`: LAS file parsing
   - `LasHeader`: LAS header information
   - `LasPoint`: Individual point data
@@ -70,9 +71,7 @@ are excluded from tree graph growth.
 
 ## LAS Support
 
-Supports LAS format versions 1.0-1.4 with point formats:
-- Format 0-3: Basic point formats
-- Format 5-10: Extended formats with return info
+Reads uncompressed LAS versions 1.0–1.4, including point formats 0–10. Decompress LAZ files to LAS before opening them.
 
 Automatically handles:
 - Different point record lengths

@@ -52,7 +52,6 @@ namespace CloudScope.Library
         private readonly MemoryMappedFile _mmf;
         private readonly MemoryMappedViewAccessor _accessor;
         private readonly LasHeader _header;
-        private readonly long _fileSize;
         private readonly long _pointCount;
         private readonly VariableLengthRecordManager _vlrManager;
 
@@ -65,40 +64,54 @@ namespace CloudScope.Library
             if (!File.Exists(path))
                 throw new FileNotFoundException("LAS file not found.", path);
 
-            var fileInfo = new FileInfo(path);
-            _fileSize = fileInfo.Length;
+            long fileSize = new FileInfo(path).Length;
+            if (fileSize < 227)
+                throw new InvalidDataException("LAS file is shorter than its public header.");
 
             _mmf = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
-            _accessor = _mmf.CreateViewAccessor(0, _fileSize, MemoryMappedFileAccess.Read);
-
-            _header = new LasHeader(ReadStruct<HeaderBlock>(0));
-
-            // Legacy 32-bit point count
-            _pointCount = _header.NumberOfPointRecords;
-
-            // LAS 1.4: Use 64-bit point count from offset 247 if available
-            if (_header.VersionMajor == 1 && _header.VersionMinor >= 4)
+            try
             {
-                if (_fileSize >= 247 + 8)
-                {
-                    ulong actualCount = _accessor.ReadUInt64(247);
-                    if (actualCount > 0)
-                        _pointCount = (long)actualCount;
-                }
+                _accessor = _mmf.CreateViewAccessor(0, fileSize, MemoryMappedFileAccess.Read);
+                _header = ReadHeader(_accessor, fileSize);
+                ulong count = _header.NumberOfPointRecordsExtended > 0
+                    ? _header.NumberOfPointRecordsExtended : _header.NumberOfPointRecords;
+                long available = fileSize - _header.OffsetToPointData;
+                if (count > (ulong)(available / _header.PointDataRecordLength))
+                    throw new InvalidDataException("LAS point records extend beyond the end of the file.");
+                _pointCount = (long)count;
+                _vlrManager = new VariableLengthRecordManager(_accessor,
+                    _header.NumberOfVariableLengthRecords, _header.HeaderSize, _header.OffsetToPointData);
             }
-
-            _vlrManager = new VariableLengthRecordManager(
-                _accessor,
-                _header.NumberOfVariableLengthRecords,
-                (uint)(_header.HeaderSize),
-                _header.OffsetToPointData
-            );
+            catch
+            {
+                _accessor?.Dispose();
+                _mmf.Dispose();
+                throw;
+            }
         }
 
-        private T ReadStruct<T>(long offset) where T : struct
+        private static LasHeader ReadHeader(MemoryMappedViewAccessor accessor, long fileSize)
         {
-            _accessor.Read(offset, out T result);
-            return result;
+            byte major = accessor.ReadByte(24), minor = accessor.ReadByte(25);
+            if (accessor.ReadUInt32(0) != 0x4653414C || major != 1 || minor > 4)
+                throw new InvalidDataException("Expected a LAS 1.0–1.4 file.");
+
+            int publicHeaderSize = minor switch { 4 => 375, 3 => 235, _ => 227 };
+            if (accessor.ReadUInt16(94) < publicHeaderSize || fileSize < publicHeaderSize)
+                throw new InvalidDataException("LAS public header is incomplete.");
+            // HeaderBlock models LAS 1.4. Earlier versions end sooner, so leave absent fields zero.
+            byte[] headerBytes = new byte[Marshal.SizeOf<HeaderBlock>()];
+            accessor.ReadArray(0, headerBytes, 0, publicHeaderSize);
+            var header = new LasHeader(MemoryMarshal.Read<HeaderBlock>(headerBytes));
+            if (header.OffsetToPointData < header.HeaderSize || header.OffsetToPointData > fileSize)
+                throw new InvalidDataException("LAS point data offset lies outside the file's data region.");
+            ReadOnlySpan<byte> minimumStride = [20, 28, 26, 34, 57, 63, 30, 36, 38, 59, 67];
+            if ((header.PointDataFormatId & 0x80) != 0)
+                throw new InvalidDataException("Decompress the LAZ file to LAS before opening it.");
+            if (header.PointDataFormatId >= minimumStride.Length ||
+                header.PointDataRecordLength < minimumStride[header.PointDataFormatId])
+                throw new InvalidDataException("Unsupported LAS point format or incomplete point record layout.");
+            return header;
         }
 
         /// <summary>
@@ -230,7 +243,7 @@ namespace CloudScope.Library
             return actual;
         }
 
-        private static LasPoint ParsePoint(
+        private LasPoint ParsePoint(
             ReadOnlySpan<byte> data, byte formatId,
             double sx, double ox, double sy, double oy, double sz, double oz)
         {
@@ -243,7 +256,7 @@ namespace CloudScope.Library
             p.Intensity = MemoryMarshal.Read<ushort>(data.Slice(12));
 
             if (formatId <= 5)
-                ParseLegacy(data, formatId, ref p);
+                ParseLegacy(data, formatId, _header.VersionMinor != 0, ref p);
             else
                 ParseExtended(data, formatId, ref p);
 
@@ -251,7 +264,7 @@ namespace CloudScope.Library
         }
 
         // ── Legacy formats (0-5) ────────────────────────────────────────────────
-        private static void ParseLegacy(ReadOnlySpan<byte> data, byte fmt, ref LasPoint p)
+        private static void ParseLegacy(ReadOnlySpan<byte> data, byte fmt, bool hasClassFlags, ref LasPoint p)
         {
             // Byte 14: return info (3+3+1+1 bits)
             byte retByte = data[14];
@@ -260,12 +273,12 @@ namespace CloudScope.Library
             p.ScanDirectionFlag = (sbyte)((retByte >> 6) & 0x01);
             p.EdgeOfFlightLine  = (retByte & 0x80) != 0;
 
-            // Byte 15: classification byte (5b class + 3b flags)
+            // LAS 1.0 uses all eight bits for the class. LAS 1.1 introduced the three flags.
             byte cls = data[15];
-            p.Classification          = (ClassificationType)(cls & 0x1F);
-            p.ClassificationSynthetic = (cls & 0x20) != 0;
-            p.ClassificationKeyPoint  = (cls & 0x40) != 0;
-            p.ClassificationWithheld  = (cls & 0x80) != 0;
+            p.Classification = (ClassificationType)(hasClassFlags ? cls & 0x1F : cls);
+            p.ClassificationSynthetic = hasClassFlags && (cls & 0x20) != 0;
+            p.ClassificationKeyPoint  = hasClassFlags && (cls & 0x40) != 0;
+            p.ClassificationWithheld  = hasClassFlags && (cls & 0x80) != 0;
 
             p.ScanAngleRank = (sbyte)data[16];
             p.UserData      = data[17];

@@ -95,7 +95,7 @@ public abstract class PromptStep
         _options = null;
     }
 
-    internal void SetConsumesRest() => ConsumesRest = true;
+    internal void SetConsumesRest(bool value) => ConsumesRest = value;
 
     internal void Reset()
     {
@@ -122,9 +122,9 @@ public static class PromptStepExtensions
     }
 
     /// <summary>Takes the rest of the command line, for paths and value lists.</summary>
-    public static TStep TakingRest<TStep>(this TStep step) where TStep : PromptStep
+    public static TStep TakingRest<TStep>(this TStep step, bool value = true) where TStep : PromptStep
     {
-        step.SetConsumesRest();
+        step.SetConsumesRest(value);
         return step;
     }
 }

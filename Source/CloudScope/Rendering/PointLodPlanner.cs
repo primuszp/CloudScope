@@ -142,7 +142,7 @@ internal static class PointLodPlanner
 
         float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
         float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
-        float minW = float.PositiveInfinity;
+        float minDepth = float.PositiveInfinity;
 
         for (int corner = 0; corner < 8; corner++)
         {
@@ -166,7 +166,8 @@ internal static class PointLodPlanner
                 continue;
             }
 
-            minW = MathF.Min(minW, clip.W);
+            // Clip Z increases with distance for both camera projections. Orthographic W is constant.
+            minDepth = MathF.Min(minDepth, clip.Z);
             float ndcX = clip.X / clip.W;
             float ndcY = clip.Y / clip.W;
             minX = MathF.Min(minX, ndcX);
@@ -178,10 +179,10 @@ internal static class PointLodPlanner
         if (outsideLeft || outsideRight || outsideBottom || outsideTop || outsideNear || outsideFar)
             return false;
 
-        if (crossesEyePlane || minW == float.PositiveInfinity)
+        if (crossesEyePlane)
         {
             screenArea = float.MaxValue;
-            depth = 0f;
+            depth = float.NegativeInfinity;
             return true;
         }
 
@@ -190,7 +191,7 @@ internal static class PointLodPlanner
         float width = (MathF.Min(maxX, 1f) - MathF.Max(minX, -1f)) * 0.5f * viewportWidth;
         float height = (MathF.Min(maxY, 1f) - MathF.Max(minY, -1f)) * 0.5f * viewportHeight;
         screenArea = MathF.Max(width, 0f) * MathF.Max(height, 0f);
-        depth = minW;
+        depth = minDepth;
         return true;
     }
 }

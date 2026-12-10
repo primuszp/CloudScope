@@ -229,30 +229,56 @@ public sealed class PointTileStore : IDisposable
     public static PointTileStore Open(string directory)
     {
         byte[] index = File.ReadAllBytes(Path.Combine(directory, IndexFileName));
+        if (index.Length < PointTileStoreHeader.Stride)
+            throw new InvalidDataException("Tile store index header is incomplete.");
         PointTileStoreHeader header = PointTileStoreHeader.Read(index);
+        if (header.NodeCount < 0 || header.PointCount < 0 ||
+            header.NodeCount > (index.Length - PointTileStoreHeader.Stride) / PointTileNode.Stride)
+            throw new InvalidDataException("Tile store index has invalid point or node counts.");
 
         var nodes = new PointTileNode[header.NodeCount];
         MemoryMarshal.Cast<byte, PointTileNode>(
                 index.AsSpan(PointTileStoreHeader.Stride, header.NodeCount * PointTileNode.Stride))
             .CopyTo(nodes);
-
-        MemoryMappedFile points = MemoryMappedFile.CreateFromFile(
-            Path.Combine(directory, PointFileName), FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
-        string attributePath = Path.Combine(directory, AttributeFileName);
-        MemoryMappedFile? attributes = header.HasAttributes && File.Exists(attributePath)
-            ? MemoryMappedFile.CreateFromFile(attributePath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read)
-            : null;
-
-        string sourceIndexPath = Path.Combine(directory, SourceIndexFileName);
-        MemoryMappedFile? sourceIndices = header.HasSourceIndices && File.Exists(sourceIndexPath)
-            ? MemoryMappedFile.CreateFromFile(
-                sourceIndexPath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read)
-            : null;
+        foreach (PointTileNode node in nodes)
+            if (node.PointOffset < 0 || node.PointCount < 0 || node.PointOffset > header.PointCount - node.PointCount)
+                throw new InvalidDataException("Tile store cell lies outside the point data.");
 
         string sourcePathFile = Path.Combine(directory, SourcePathFileName);
         string? sourcePath = File.Exists(sourcePathFile) ? File.ReadAllText(sourcePathFile).Trim() : null;
 
-        return new PointTileStore(directory, header, nodes, points, attributes, sourceIndices, sourcePath);
+        MemoryMappedFile points = MapColumn(PointFileName, GpuPointVertex.Stride);
+        MemoryMappedFile? attributes = null, sourceIndices = null;
+        try
+        {
+            if (header.HasAttributes) attributes = MapColumn(AttributeFileName, GpuPointAttribute.Stride);
+            if (header.HasSourceIndices) sourceIndices = MapColumn(SourceIndexFileName, sizeof(long));
+            return new PointTileStore(directory, header, nodes, points, attributes, sourceIndices, sourcePath);
+        }
+        catch
+        {
+            sourceIndices?.Dispose();
+            attributes?.Dispose();
+            points.Dispose();
+            throw;
+        }
+
+        MemoryMappedFile MapColumn(string name, int stride)
+        {
+            var file = File.OpenRead(Path.Combine(directory, name));
+            try
+            {
+                if (header.PointCount > file.Length / stride)
+                    throw new InvalidDataException($"Tile store column {name} has fewer points than its index.");
+                return MemoryMappedFile.CreateFromFile(file, null, 0, MemoryMappedFileAccess.Read,
+                    HandleInheritability.None, leaveOpen: false);
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+        }
     }
 
     /// <summary>Copies one cell's vertices out of the mapped point file.</summary>
@@ -261,7 +287,7 @@ public sealed class PointTileStore : IDisposable
         if (destination.Length < node.PointCount)
             throw new ArgumentException("Destination is smaller than the cell.", nameof(destination));
 
-        ReadInto(_pointView, node.PointOffset * GpuPointVertex.Stride,
+        ReadInto(_pointView, checked(node.PointOffset * GpuPointVertex.Stride),
             MemoryMarshal.AsBytes(destination[..node.PointCount]));
     }
 
@@ -273,7 +299,7 @@ public sealed class PointTileStore : IDisposable
     /// </remarks>
     public void ReadPoints(long firstPoint, Span<GpuPointVertex> destination)
     {
-        if (firstPoint < 0 || firstPoint + destination.Length > Header.PointCount)
+        if (firstPoint < 0 || firstPoint > Header.PointCount - destination.Length)
             throw new ArgumentOutOfRangeException(nameof(firstPoint));
 
         ReadInto(_pointView, firstPoint * GpuPointVertex.Stride, MemoryMarshal.AsBytes(destination));
@@ -287,7 +313,7 @@ public sealed class PointTileStore : IDisposable
         if (destination.Length < node.PointCount)
             throw new ArgumentException("Destination is smaller than the cell.", nameof(destination));
 
-        ReadInto(_attributeView, node.PointOffset * GpuPointAttribute.Stride,
+        ReadInto(_attributeView, checked(node.PointOffset * GpuPointAttribute.Stride),
             MemoryMarshal.AsBytes(destination[..node.PointCount]));
         return true;
     }
@@ -299,7 +325,7 @@ public sealed class PointTileStore : IDisposable
     {
         if (_sourceIndexView is null)
             return false;
-        if (firstPoint < 0 || firstPoint + destination.Length > Header.PointCount)
+        if (firstPoint < 0 || firstPoint > Header.PointCount - destination.Length)
             throw new ArgumentOutOfRangeException(nameof(firstPoint));
 
         ReadInto(_sourceIndexView, firstPoint * sizeof(long), MemoryMarshal.AsBytes(destination));
@@ -308,6 +334,8 @@ public sealed class PointTileStore : IDisposable
 
     private static unsafe void ReadInto(MemoryMappedViewAccessor view, long byteOffset, Span<byte> destination)
     {
+        if (byteOffset < 0 || byteOffset > view.Capacity - destination.Length)
+            throw new InvalidDataException("Tile store record range is outside its column.");
         byte* source = null;
         view.SafeMemoryMappedViewHandle.AcquirePointer(ref source);
         try

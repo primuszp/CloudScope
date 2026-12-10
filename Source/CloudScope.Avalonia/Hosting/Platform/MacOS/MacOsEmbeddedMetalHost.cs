@@ -30,7 +30,6 @@ public sealed class MacOsEmbeddedMetalHost : NativeControlHost, IEmbeddedViewerH
     private MetalRenderBackend? _renderBackend;
     private ViewerController? _controller;
     private ViewerCommandDispatcher? _commands;
-    private MTLCommandQueue? _commandQueue;
     private MTKEventView? _view;
     private MTKViewDelegate? _viewDelegate;
     private DispatcherTimer? _pumpTimer;
@@ -68,7 +67,6 @@ public sealed class MacOsEmbeddedMetalHost : NativeControlHost, IEmbeddedViewerH
 
         _renderBackend = MetalRenderBackend.CreateWithSystemDefaultDevice();
         MTLDevice device = _renderBackend.Device;
-        _commandQueue = device.NewCommandQueue();
         _controller = new ViewerController(1280, 800, _renderBackend);
         _commands = new ViewerCommandDispatcher(_controller);
         _commands.OutputProduced += result => OutputProduced?.Invoke(result);
@@ -109,7 +107,7 @@ public sealed class MacOsEmbeddedMetalHost : NativeControlHost, IEmbeddedViewerH
 
     private void Draw(MTKView view)
     {
-        if (!_loaded || _controller == null || _commandQueue == null || _renderBackend == null)
+        if (!_loaded || _controller == null || _renderBackend == null)
             return;
 
         var descriptor = view.CurrentRenderPassDescriptor;
@@ -118,11 +116,11 @@ public sealed class MacOsEmbeddedMetalHost : NativeControlHost, IEmbeddedViewerH
             return;
 
         SyncDrawableSize(descriptor);
-        float dt = (float)_frameClock.Elapsed.TotalSeconds;
+        float dt = Math.Min((float)_frameClock.Elapsed.TotalSeconds, 0.1f);
         _frameClock.Restart();
         _controller.UpdateFrame(dt, _keyboard);
 
-        var commandBuffer = _commandQueue.Value.CommandBuffer();
+        var commandBuffer = _renderBackend.CreateCommandBuffer();
         _renderBackend!.PrepareFrame(descriptor, drawable, commandBuffer);
         // RenderFrame's frame session commits, presents and ends the frame on dispose.
         _controller.RenderFrame(dt);
@@ -209,7 +207,7 @@ public sealed class MacOsEmbeddedMetalHost : NativeControlHost, IEmbeddedViewerH
             }
             // OPEN reads on a worker and queues the GPU upload for UpdateFrame.  Metal is
             // otherwise on-demand, so that queued completion itself must request a frame.
-            if (_controller?.NeedsContinuousFrames == true || _controller?.HasPendingFrameWork == true)
+            if (_keyboard.HasAnyKeyDown || _controller?.NeedsContinuousFrames == true || _controller?.HasPendingFrameWork == true)
                 RequestRedraw();
         };
         _pumpTimer.Start();

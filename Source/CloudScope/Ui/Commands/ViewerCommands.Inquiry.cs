@@ -349,7 +349,15 @@ public sealed partial class ViewerCommands
             }
 
             if (save.Is("YES"))
-                ed.WriteMessage(viewer.SaveLabels() ? "Labels saved." : "Labels could not be saved.");
+            {
+                if (!viewer.SaveLabels())
+                {
+                    ed.WriteMessage("Labels could not be saved. The viewer remains open.");
+                    ed.Cancel();
+                    yield break;
+                }
+                ed.WriteMessage("Labels saved.");
+            }
         }
 
         viewer.RequestClose();

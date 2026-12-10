@@ -119,7 +119,8 @@ public static class PointTileVolumeQuery
     /// labelled points asks for them here. The references are sorted, so this walks the point
     /// file forwards rather than seeking about in it.
     /// </remarks>
-    public static Vector3[] ReadPositions(PointTileStore store, IReadOnlyList<PointRef> refs)
+    public static Vector3[] ReadPositions(PointTileStore store, IReadOnlyList<PointRef> refs,
+        CancellationToken cancellationToken = default)
     {
         var positions = new Vector3[refs.Count];
         if (refs.Count == 0)
@@ -130,6 +131,7 @@ public static class PointTileVolumeQuery
         {
             for (int i = 0; i < refs.Count; i++)
             {
+                if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
                 store.ReadPoints(refs[i].PointIndex, buffer.AsSpan(0, 1));
                 positions[i] = new Vector3(buffer[0].X, buffer[0].Y, buffer[0].Z);
             }

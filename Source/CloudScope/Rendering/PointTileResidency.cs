@@ -154,13 +154,14 @@ internal sealed class PointTileResidency : IDisposable
                 // Touching the entry is what keeps it out of the eviction scan.
                 _resident[key] = entry with { LastUsedFrame = _frame };
 
-                if (rangeCount + entry.PageCount > destination.Length)
+                int remaining = visible[i].PointCount;
+                int drawnPages = _pages.PagesFor(remaining);
+                if (rangeCount + drawnPages > destination.Length)
                     break;
 
                 // One range per page: the pages of a cell need not be neighbours, and the draw
                 // call takes them either way.
-                int remaining = entry.PointCount;
-                for (int page = 0; page < entry.PageCount; page++)
+                for (int page = 0; page < drawnPages; page++)
                 {
                     int pointsOnPage = Math.Min(remaining, _pages.PageSizeInPoints);
                     destination[rangeCount++] = new PointDrawRange(
@@ -168,7 +169,7 @@ internal sealed class PointTileResidency : IDisposable
                     remaining -= pointsOnPage;
                 }
 
-                pointsDrawn += entry.PointCount;
+                pointsDrawn += visible[i].PointCount;
             }
 
             if (rangeCount > batchStart)
@@ -230,7 +231,7 @@ internal sealed class PointTileResidency : IDisposable
                     remaining -= pointsOnPage;
                 }
 
-                _resident[loaded.Key] = new Entry(pages, pageCount, loaded.PointCount, _frame);
+                _resident[loaded.Key] = new Entry(pages, pageCount, _frame);
                 uploaded += pageCount;
             }
             finally
@@ -350,7 +351,8 @@ internal sealed class PointTileResidency : IDisposable
     {
         _shutdown.Cancel();
         _requests.CompleteAdding();
-        _loader.Join(TimeSpan.FromSeconds(1));
+        // Stores are unmapped by the caller as soon as Dispose returns.
+        _loader.Join();
 
         while (_completed.TryDequeue(out Loaded loaded))
         {
@@ -373,7 +375,7 @@ internal sealed class PointTileResidency : IDisposable
     /// <summary>Pages freed at <paramref name="FreedFrame"/>, not yet safe to reuse.</summary>
     private readonly record struct Quarantined(int[] Pages, int FreedFrame);
 
-    private readonly record struct Entry(int[] Pages, int PageCount, int PointCount, int LastUsedFrame);
+    private readonly record struct Entry(int[] Pages, int PageCount, int LastUsedFrame);
 
     private readonly record struct Loaded(
         PointTileCellKey Key, int PointCount, GpuPointVertex[] Points, GpuPointAttribute[]? Attributes);

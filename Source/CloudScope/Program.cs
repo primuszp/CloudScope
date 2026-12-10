@@ -10,7 +10,7 @@ Console.WriteLine("  W/A/S/D/Q/E    - FPS navigation");
 Console.WriteLine("  Escape         - Exit");
 Console.WriteLine();
 Console.WriteLine("Command line:");
-Console.WriteLine("  OPEN <path> [max-points]    - Load a .las/.laz point cloud");
+Console.WriteLine("  OPEN <path> [max-points]    - Load an uncompressed LAS point cloud");
 Console.WriteLine("  OPENPLY <path> [max-points] - Load ASCII or binary PLY vertices");
 Console.WriteLine("  OPENXYZ <path> [max-points] - Load XYZ text points");
 Console.WriteLine("  OPENPTS <path> [max-points] - Load PTS text points");

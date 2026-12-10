@@ -163,6 +163,7 @@ namespace CloudScope.Labeling
                 _annotations[idx] = new PointAnnotation(lbl, null);
 
             _undoStack.Clear();
+            _redoStack.Clear();
             LabelsChanged?.Invoke();
         }
 
@@ -177,6 +178,7 @@ namespace CloudScope.Labeling
                 _annotations[idx] = annotation;
 
             _undoStack.Clear();
+            _redoStack.Clear();
             LabelsChanged?.Invoke();
         }
 

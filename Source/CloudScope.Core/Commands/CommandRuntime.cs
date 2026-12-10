@@ -176,7 +176,7 @@ public sealed class CommandRuntime : ICommandExecutor
 
         string name = line.Dequeue();
         if (!_commands.TryGetValue(name, out Descriptor? descriptor))
-            return CommandResult.End($"Unknown command \"{name}\". Press F1 or type HELP.");
+            return new CommandResult(CommandStatus.Failed, $"Unknown command \"{name}\". Press F1 or type HELP.");
 
         return Start(descriptor, line);
     }
@@ -288,16 +288,7 @@ public sealed class CommandRuntime : ICommandExecutor
         if (_pending.Count == 0)
             return false;
 
-        string text;
-        if (step.ConsumesRest)
-        {
-            text = string.Join(' ', _pending);
-            _pending.Clear();
-        }
-        else
-        {
-            text = _pending.Dequeue();
-        }
+        string text = TakeArgument(step, _pending);
 
         if (Satisfy(step, text))
             return true;
@@ -306,6 +297,26 @@ public sealed class CommandRuntime : ICommandExecutor
         // prompts it was never meant for.
         _pending.Clear();
         return false;
+    }
+
+    private static string TakeArgument(PromptStep step, Queue<string> arguments)
+    {
+        if (step.ConsumesRest)
+        {
+            string rest = string.Join(' ', arguments);
+            arguments.Clear();
+            return rest;
+        }
+
+        string value = arguments.Dequeue();
+        if (step is PromptFileStep { Mode: PromptFileMode.OpenFile, MustExist: true })
+        {
+            // Also accept an existing unquoted path with spaces. Quoting the path
+            // disambiguates it when a shorter prefix is itself a file.
+            while (arguments.Count > 0 && !File.Exists(value))
+                value += " " + arguments.Dequeue();
+        }
+        return value;
     }
 
     private static bool Satisfy(PromptStep step, string text)
@@ -340,7 +351,7 @@ public sealed class CommandRuntime : ICommandExecutor
         return CommandResult.Continue(_step.Options, message);
     }
 
-    private readonly Queue<string> _drainQueue = new();
+    private readonly Stack<string> _deferredLines = new();
     private bool _draining;
 
     private CommandResult Complete(Descriptor descriptor)
@@ -363,11 +374,9 @@ public sealed class CommandRuntime : ICommandExecutor
             return CommandResult.Cancel(message.Length > 0 ? message : "*Cancel*");
         }
 
-        // Append to the shared drain queue rather than a local one: a SCRIPT run from inside
-        // another SCRIPT enqueues its lines here too, and the single drain loop below keeps
-        // going until the queue is empty instead of dropping the nested file.
-        foreach (string line in queued)
-            _drainQueue.Enqueue(line);
+        // A nested script runs at the point where its parent invoked it.
+        for (int i = queued.Count - 1; i >= 0; i--)
+            _deferredLines.Push(queued[i]);
 
         if (!descriptor.Flags.HasFlag(CommandFlags.NoHistory))
             LastCompletedCommand = descriptor.Name;
@@ -378,16 +387,16 @@ public sealed class CommandRuntime : ICommandExecutor
 
     private CommandResult DrainQueued(string message)
     {
-        if (_draining || _drainQueue.Count == 0)
+        if (_draining || _deferredLines.Count == 0)
             return CommandResult.End(message);
 
         _draining = true;
         try
         {
             CommandResult last = CommandResult.End(message);
-            while (_drainQueue.Count > 0)
+            while (_deferredLines.Count > 0)
             {
-                CommandResult result = Execute(_drainQueue.Dequeue());
+                CommandResult result = Execute(_deferredLines.Pop());
                 message = Join(message, result.Message);
                 last = result;
 
@@ -396,7 +405,7 @@ public sealed class CommandRuntime : ICommandExecutor
                 // lines a nested SCRIPT had already queued behind it.
                 if (result.Status is CommandStatus.Failed or CommandStatus.Cancelled)
                 {
-                    _drainQueue.Clear();
+                    _deferredLines.Clear();
                     return result with { Message = message };
                 }
             }
@@ -422,7 +431,10 @@ public sealed class CommandRuntime : ICommandExecutor
     /// </summary>
     private CommandResult RunTransparent(Descriptor descriptor, Queue<string> arguments)
     {
-        var editor = new Editor();
+        if (_availability?.Invoke(descriptor.Info) is { Length: > 0 } unavailable)
+            return Prompt(unavailable);
+
+        var editor = new Editor { HasArguments = arguments.Count > 0 };
         var context = new CommandContext(_target, editor);
         CommandStarted?.Invoke(this, new CommandEventArgs(descriptor.Name));
 
@@ -437,16 +449,7 @@ public sealed class CommandRuntime : ICommandExecutor
                     return new CommandResult(CommandStatus.Failed,
                         $"{descriptor.Name} cannot ask questions while another command is active.");
 
-                string text;
-                if (step.ConsumesRest)
-                {
-                    text = string.Join(' ', arguments);
-                    arguments.Clear();
-                }
-                else
-                {
-                    text = arguments.Dequeue();
-                }
+                string text = TakeArgument(step, arguments);
 
                 if (!Satisfy(step, text))
                     return new CommandResult(CommandStatus.Failed, step.Error);

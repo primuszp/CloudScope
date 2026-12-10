@@ -23,6 +23,8 @@ void Check(string name, bool ok, string detail = "")
     if (!ok) failures++;
 }
 
+DataIntegrityChecks.Run(Check);
+
 // ---------- PLY import: coordinates, attributes, format parity and truncation ----------
 {
     string asciiPath = Path.Combine(Path.GetTempPath(), $"cloudscope-{Guid.NewGuid():N}.ply");
@@ -103,6 +105,8 @@ void Check(string name, bool ok, string detail = "")
     finally { File.Delete(path); }
 }
 
+EditingReviewChecks.Run(Check);
+
 // ---------- Thinning preserves source identity and composes with attribute filters ----------
 {
     var points = Enumerable.Range(0, 100).Select(i => new PointData { X = i, R = i / 100f }).ToArray();
@@ -128,6 +132,8 @@ void Check(string name, bool ok, string detail = "")
     dataset.ApplyFilter(null);
     Check("THIN and FILTER clear restore full source", dataset.VisibleCount == 100 && dataset.ViewToSource == null);
 }
+
+RenderingReviewChecks.Run(Check);
 
 // ---------- 1. Registration of the real command set ----------
 await ExchangeChecks.Run(Check);
@@ -224,6 +230,8 @@ catch (Exception ex)
     Console.WriteLine();
 }
 
+ViewerDocumentChecks.Run(Check);
+
 // ---------- 2. Runtime mechanics, against a command class built for it ----------
 var log = new List<string>();
 var probeRuntime = new CommandRuntime(log, new ProbeCommands());
@@ -297,6 +305,12 @@ r = probeRuntime.SupplyPoint(new Vector3(1, 2, 3), 10, 20);
 Check("viewport pick answers point prompt", r.Message == "1,2,3", r.Message);
 r = Run("PICK 4,5,6");
 Check("typed point answers point prompt", r.Message == "4,5,6", r.Message);
+foreach (string invalid in new[] { "1,,3", "NaN,0", "@1e300<30" })
+    Check($"Rejects invalid coordinates {invalid}",
+        !PromptPointStep.TryParsePoint(invalid, Vector3.Zero, 0, out _));
+r = Run("DIRECTIONPOINT 1e300");
+Check("Rejects an overflowing directional point", r.Status == CommandStatus.Prompting, r.Message);
+probeRuntime.CancelActive();
 
 Check("relative Cartesian point uses its base point",
     PromptPointStep.TryParsePoint("@2,-3,4", new Vector3(10, 20, 30), 30, out Vector3 relativePoint)
@@ -361,6 +375,11 @@ var documentClosed = new CommandRuntime(
 r = documentClosed.Execute("DOCONLY");
 Check("document scope blocks commands without a cloud",
     r.Status == CommandStatus.Ended && r.Message.Contains("requires an open point cloud"), r.Message);
+documentClosed.Execute("GREET");
+r = documentClosed.Execute("'DOCONLY");
+Check("Document scope also applies inside a suspended command",
+    r.Message.Contains("requires an open point cloud") && documentClosed.HasActiveCommand, r.Message);
+documentClosed.CancelActive();
 var documentOpen = new CommandRuntime(
     log,
     [new ProbeCommands()],
@@ -696,13 +715,14 @@ float[] retinaGrip = new float[GripOverlayGeometry.FloatsPerGrip];
 GripOverlayGeometry.Fill(endpointMarker, gripCamera, normalGrip, displayScale: 1f);
 GripOverlayGeometry.Fill(endpointMarker, gripCamera, retinaGrip, displayScale: 2f);
 Check("Retina CAD grip keeps its logical size",
-    MathF.Abs(retinaGrip[0]) > MathF.Abs(normalGrip[0]) * 1.99f);
+    normalGrip.Max() > 0f && MathF.Abs(retinaGrip.Max() / normalGrip.Max() - 2f) < 0.001f);
 float[] midpointMarker = new float[GripOverlayGeometry.FloatsPerGrip];
 GripOverlayGeometry.Fill(
     [new GripDescriptor(0, GripKind.Midpoint, Vector3.Zero, Vector3.Zero, GripConstraint.ViewPlane)],
     gripCamera, midpointMarker);
-Check("endpoint and midpoint use distinct CAD marker shapes",
-    !normalGrip.AsSpan().SequenceEqual(midpointMarker));
+Check("endpoint and midpoint share the four-edge CAD point marker",
+    normalGrip.AsSpan().SequenceEqual(midpointMarker)
+    && Enumerable.Range(0, 4).All(i => !normalGrip.AsSpan(i * 6, 3).SequenceEqual(normalGrip.AsSpan(i * 6 + 3, 3))));
 string planarJson = PlanarPolylineFile.Serialize([tapered]);
 PlanarPolyline planarRoundTrip = PlanarPolylineFile.Deserialize(planarJson).Single();
 Check("planar polyline JSON preserves plane, arc and tapered widths",
@@ -777,7 +797,7 @@ sealed class ProbeCommands
     [CommandMethod("PING", Summary = "Replies pong.", Syntax = "PING")]
     public IEnumerable<PromptStep> Ping(CommandContext c) { c.Editor.WriteMessage("pong"); yield break; }
 
-    [CommandMethod("DOCONLY", Scope = CommandScope.Document,
+    [CommandMethod("DOCONLY", Scope = CommandScope.Document, Flags = CommandFlags.Transparent,
         Summary = "Verifies document scope enforcement.", Syntax = "DOCONLY")]
     public IEnumerable<PromptStep> DocumentOnly(CommandContext c)
     {

@@ -203,9 +203,8 @@ public static class PlanarPolylineGeometry
         Vector2 tangent = startTangent.Normalized();
         float cross = tangent.X * chord.Y - tangent.Y * chord.X;
         float dot = Vector2.Dot(tangent, chord);
+        if (cross == 0f) return 0f;
         float angle = 2f * MathF.Atan2(cross, dot);
-        if (angle > MathF.PI) angle -= 2f * MathF.PI;
-        if (angle < -MathF.PI) angle += 2f * MathF.PI;
         return MathF.Abs(angle) < 1e-5f ? 0f : MathF.Tan(angle * 0.25f);
     }
 

@@ -17,12 +17,12 @@ public sealed partial class ViewerCommands
 
     [CommandMethod("OPEN", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Viewer,
-        Summary = "Loads a LAS or LAZ point cloud into memory.",
+        Summary = "Loads an uncompressed LAS point cloud into memory.",
         Syntax = "OPEN <path> [max points]")]
     public IEnumerable<PromptStep> Open(CommandContext context)
     {
         Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter LAS file path:").Filtering("las").Requiring();
+        PromptFileStep path = ed.GetFileNameForOpen("Enter LAS file path:").TakingRest(false).Filtering("las").Requiring();
         yield return path;
         if (!path.IsOk) yield break;
 
@@ -43,7 +43,7 @@ public sealed partial class ViewerCommands
     public IEnumerable<PromptStep> OpenPly(CommandContext context)
     {
         Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter PLY file path:").Filtering("ply").Requiring();
+        PromptFileStep path = ed.GetFileNameForOpen("Enter PLY file path:").TakingRest(false).Filtering("ply").Requiring();
         yield return path;
         if (!path.IsOk) yield break;
 
@@ -60,7 +60,7 @@ public sealed partial class ViewerCommands
     public IEnumerable<PromptStep> OpenXyz(CommandContext context)
     {
         Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter XYZ file path:").Filtering("xyz").Requiring();
+        PromptFileStep path = ed.GetFileNameForOpen("Enter XYZ file path:").TakingRest(false).Filtering("xyz").Requiring();
         yield return path;
         if (!path.IsOk) yield break;
 
@@ -77,7 +77,7 @@ public sealed partial class ViewerCommands
     public IEnumerable<PromptStep> OpenPts(CommandContext context)
     {
         Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter PTS file path:").Filtering("pts").Requiring();
+        PromptFileStep path = ed.GetFileNameForOpen("Enter PTS file path:").TakingRest(false).Filtering("pts").Requiring();
         yield return path;
         if (!path.IsOk) yield break;
         PromptIntegerStep limit = ed.GetInteger("Enter maximum point count <all>:")
@@ -168,7 +168,7 @@ public sealed partial class ViewerCommands
     {
         Editor ed = context.Editor;
 
-        PromptFileStep source = ed.GetFileNameForOpen("Enter LAS file to index:").Filtering("las").Requiring();
+        PromptFileStep source = ed.GetFileNameForOpen("Enter LAS file to index:").TakingRest(false).Filtering("las").Requiring();
         yield return source;
         if (!source.IsOk) yield break;
 
@@ -176,7 +176,7 @@ public sealed partial class ViewerCommands
         // one-argument command in practice.
         string defaultDirectory = Path.ChangeExtension(source.Value, null) + ".cctiles";
         PromptFileStep target = ed
-            .GetDirectory($"Enter store directory <{Path.GetFileName(defaultDirectory)}>:")
+            .GetDirectory($"Enter store directory <{Path.GetFileName(defaultDirectory)}>:").TakingRest(false)
             .WithKeywords(new Keyword("DEFAULT", "Default"))
             .WithDefaultKeyword("DEFAULT");
         yield return target;
@@ -206,7 +206,7 @@ public sealed partial class ViewerCommands
 
             if (option.Is("SCRATCH"))
             {
-                PromptFileStep scratch = ed.GetDirectory("Enter scratch directory:");
+                PromptFileStep scratch = ed.GetDirectory("Enter scratch directory:").TakingRest(false);
                 yield return scratch;
                 if (scratch.IsOk) options = options with { ScratchDirectory = scratch.Value };
                 continue;

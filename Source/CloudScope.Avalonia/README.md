@@ -21,7 +21,7 @@ dotnet run --project Source/CloudScope.Avalonia/CloudScope.Avalonia.csproj
 
 The app uses `Hosting/HostController.cs` to keep renderer lifecycle, point-cloud
 upload, and command handling outside the Avalonia window. Use `Host > Open LAS...`
-to load a `.las`/`.laz` file.
+to load an uncompressed `.las` file.
 
 Embedded host layout:
 
