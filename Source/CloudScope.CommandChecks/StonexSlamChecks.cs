@@ -31,6 +31,9 @@ internal static class StonexSlamChecks
             "GYROBIASFILTER" => new StonexSlamOptions { UseMountCalibration = true, UseGyroBiasFilter = true },
             "GYROSMOOTHED" => new StonexSlamOptions { UseGyroBiasSmoother = true },
             "GYROSMOOTHEDGNSS" => new StonexSlamOptions { UseGyroBiasSmoother = true, SmootherUsesGnss = true },
+            "ADAPTIVEGNSS" => new StonexSlamOptions().WithAdaptiveGnss(),
+            "HYBRIDGNSS" => new StonexSlamOptions().WithAdaptiveGnss(hybrid: true),
+            "WEIGHTEDHYBRIDGNSS" => new StonexSlamOptions().WithAdaptiveGnss(weighted: true),
             // Vendor-engine stages observed in black-box runs: stop-calibrated start, LiDAR-led attitude with a
             // bias that follows a step within seconds, and one rigid levelling to the mean stop vertical.
             "GOPOST" or "GOPOSTSLOW" or "GOPOSTFAST" => new StonexSlamOptions
@@ -96,6 +99,8 @@ internal static class StonexSlamChecks
         }
         var result = StonexSlam.Reconstruct(survey, output, options);
         if (options.UseGnssCourse) ReportCourse(result.CourseFit);
+        if (result.AdaptiveGnssReport is { } report) Console.WriteLine(report);
+        if (result.HybridReport is { } hybrid) Console.WriteLine(hybrid);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied gyro refinement on {result.VehicleRefinedScans} scans.");
         if (options.UseGyroBiasFilter)
@@ -124,24 +129,25 @@ internal static class StonexSlamChecks
     private static void ReportCourse(StonexCourseFit fit) => Console.WriteLine(FormattableString.Invariant(
         $"Applied GNSS course drift {fit.Rate * 180000 / Math.PI:F6} deg/1000 moving seconds; {fit.TrainingBins} training, {fit.ValidationBins} validation windows, {fit.SupportingFolds} supporting omissions."));
 
-    public static void RefineSavedCourse(string survey, string replay, string output)
-    {
-        static IEnumerable<double[]> Rows(string file, string header)
-        {
-            using var reader = File.OpenText(file);
-            if (reader.ReadLine() != header) throw new InvalidDataException($"Unexpected header in {file}");
-            while (reader.ReadLine() is { } line)
-            {
-                var row = line.Split(',').Select(s => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
-                if (row.Length != 8 || !row.All(double.IsFinite)) throw new InvalidDataException($"Invalid row in {file}");
-                yield return row;
-            }
-        }
+    private const string TrajectoryHeader = "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw";
 
-        const string header = "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw";
+    private static IEnumerable<double[]> Rows(string file, string header)
+    {
+        using var reader = File.OpenText(file);
+        if (reader.ReadLine() != header) throw new InvalidDataException($"Unexpected header in {file}");
+        while (reader.ReadLine() is { } line)
+        {
+            var row = line.Split(',').Select(s => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+            if (row.Length != 8 || !row.All(double.IsFinite)) throw new InvalidDataException($"Invalid row in {file}");
+            yield return row;
+        }
+    }
+
+    private static (StonexPose[] Poses, double[] Times) ReadTrack(string path)
+    {
         var poses = new List<StonexPose>();
         var times = new List<double>();
-        foreach (var r in Rows(Path.Combine(replay, "trajectory.csv"), header))
+        foreach (var r in Rows(path, TrajectoryHeader))
         {
             var q = new Quaternion((float)r[4], (float)r[5], (float)r[6], (float)r[7]);
             if (Math.Abs(q.LengthSquared-1) > .0001 || times.Count > 0 && r[0] <= times[^1])
@@ -150,6 +156,35 @@ internal static class StonexSlamChecks
             poses.Add(new(new((float)r[1], (float)r[2], (float)r[3]), q));
         }
         if (poses.Count < 2) throw new InvalidDataException("Expected at least two poses.");
+        return (poses.ToArray(), times.ToArray());
+    }
+
+    private static void WriteTrack(string output, StonexPose[] track, double[] times)
+    {
+        using var writer = new StreamWriter(File.Open(output, FileMode.CreateNew));
+        writer.WriteLine(TrajectoryHeader);
+        for (int i = 0; i < track.Length; i++)
+        {
+            var (p,q) = track[i];
+            writer.WriteLine(FormattableString.Invariant($"{times[i]:F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+        }
+    }
+
+    public static void JointKeyframes(string weighted, string dense, string output)
+    {
+        var (track, times) = ReadTrack(weighted);
+        var (other, epochs) = ReadTrack(dense);
+        var fit = StonexJointKeyframes.Refine(track, times, other, epochs, default);
+        if (fit.Rejection != null) throw new InvalidDataException(fit.ToString());
+        WriteTrack(output, track, times);
+        Console.WriteLine(fit);
+    }
+
+    public static void RefineSavedCourse(string? survey, string replay, string output,
+        (string Gravity, string Gnss)? smoothed = null, (string Adaptive, string Plane)? hybridInput = null,
+        bool measureSupport = false, string? supportCsv = null)
+    {
+        var (track, stamps) = ReadTrack(Path.Combine(replay, "trajectory.csv"));
         var blocks = new List<StonexStationaryBlock>();
         foreach (var r in Rows(Path.Combine(replay, "stationary_imu.csv"),
                      "start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2,body_wx_rad_s,body_wy_rad_s,body_wz_rad_s"))
@@ -158,16 +193,62 @@ internal static class StonexSlamChecks
                 throw new InvalidDataException("Invalid stationary block interval.");
             blocks.Add(new(r[0], r[1], new((float)r[2], (float)r[3], (float)r[4]), new((float)r[5], (float)r[6], (float)r[7])));
         }
-        var track = poses.ToArray();
-        var fit = StonexGnssCourse.Refine(track, times.ToArray(), blocks, StonexGnssCourse.ReadFixes(survey, default), default);
-        using var writer = new StreamWriter(File.Open(output, FileMode.CreateNew));
-        writer.WriteLine(header);
-        for (int i = 0; i < track.Length; i++)
+        if (measureSupport)
         {
-            var (p,q) = track[i];
-            writer.WriteLine(FormattableString.Invariant($"{times[i]:F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+            ArgumentNullException.ThrowIfNull(survey);
+            var support = new StonexPlaneSupport(track, stamps, blocks);
+            var options = new StonexSlamOptions { UseMountCalibration = true, DurationSeconds = 0 };
+            new StonexScanSource(survey, options).Read(options, support.Observe, null, default, readGyro: false);
+            var scores = support.Complete();
+            using var file = new StreamWriter(File.Open(output, FileMode.CreateNew));
+            file.WriteLine("unix_time_utc,plane_support");
+            for (int i = 0; i < stamps.Length; i++)
+                file.WriteLine(FormattableString.Invariant($"{stamps[i]:F6},{scores[i]:R}"));
+            Console.WriteLine(FormattableString.Invariant($"{scores.Length} scans, mean support {scores.Average():F2}."));
+            return;
         }
-        ReportCourse(fit);
+        if (hybridInput is { } hybrid)
+        {
+            LoadMatchingTrack(hybrid.Plane);
+            var planes = track;
+            LoadMatchingTrack(hybrid.Adaptive);
+            double[]? scores = null;
+            if (supportCsv != null)
+            {
+                using var input = File.OpenText(supportCsv);
+                if (input.ReadLine() != "unix_time_utc,plane_support") throw new InvalidDataException("Expected plane support CSV.");
+                scores = new double[track.Length];
+                for (int i = 0; i < stamps.Length; i++)
+                {
+                    if (input.ReadLine()?.Split(',') is not [var time, var value] ||
+                        double.Parse(time, CultureInfo.InvariantCulture) != stamps[i])
+                        throw new InvalidDataException("Plane support timestamps must match the trajectory.");
+                    scores[i] = double.Parse(value, CultureInfo.InvariantCulture);
+                }
+                if (input.ReadLine() != null) throw new InvalidDataException("Trailing plane support rows.");
+            }
+            var hybridFit = StonexHybridRegistration.Refine(track, planes, stamps, blocks, default, scores);
+            Console.WriteLine(hybridFit);
+            hybridFit.Weights?.Write(output + ".weights.csv", default);
+        }
+        else if (survey == null) throw new ArgumentNullException(nameof(survey));
+        else if (smoothed is { } paths)
+        {
+            var fixes = StonexGnssCourse.ReadFixes(survey, default);
+            var support = StonexAdaptiveCourse.Assess(track, stamps, blocks, fixes, default);
+            var chosen = support.Accepted ? paths.Gnss : paths.Gravity;
+            LoadMatchingTrack(Path.Combine(chosen, "trajectory.csv"));
+            Console.WriteLine(StonexAdaptiveCourse.Refine(track, stamps, blocks, fixes, support, default));
+        }
+        else ReportCourse(StonexGnssCourse.Refine(track, stamps, blocks, StonexGnssCourse.ReadFixes(survey, default), default));
+
+        void LoadMatchingTrack(string path)
+        {
+            var (loaded, epochs) = ReadTrack(path);
+            if (!stamps.SequenceEqual(epochs)) throw new InvalidDataException("Replay scan times must match.");
+            track = loaded;
+        }
+        WriteTrack(output, track, stamps);
     }
 
     /// <summary>Adjusts a saved trajectory onto surveyed ground targets, optionally holding one target out.</summary>
@@ -267,12 +348,15 @@ internal static class StonexSlamChecks
         CheckGyroBiasSmoother(check);
         CheckVehicleTrajectory(check);
         CheckGnssCourse(check);
+        CheckAdaptiveGnss(check);
         CheckStopGravity(check);
         CheckControlPoints(check);
         CheckReverseDeskew(check);
         CheckLocalMap(check);
         CheckConstrainedRegistration(check);
         CheckPlaneRegistration(check);
+        CheckHybridRegistration(check);
+        CheckAdaptivePlaneWeights(check);
         CheckSurfaceRegistration(check);
 
         // These independent samples come from held-out laser echoes and poses of SLAM_PRJ_002.
@@ -395,6 +479,14 @@ internal static class StonexSlamChecks
             check("Stonex RMC decoding checks validity, time, speed, bearing and duplicate epochs",
                 read.Length == 1 && read[0].Time == new DateTimeOffset(2026, 7, 7, 12, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds()+.5 &&
                 Math.Abs(read[0].Speed-10*1852d/3600) < 1e-10 && Math.Abs(read[0].Bearing-Math.PI/2) < 1e-10, "");
+            File.AppendAllText(Path.Combine(directory.FullName, "test_Rtk.dfnav"),
+                "\r\n" + Valid(data.Replace("120000", "120001").Replace("01600", "01600.001")) +
+                "\r\n" + Valid(data.Replace("120000", "120002").Replace("4730", "4760")));
+            var positions = StonexGnssCourse.ReadFixes(directory.FullName, default);
+            check("RMC east/north uses minutes and rejects an invalid latitude without losing course",
+                positions.Length == 3 && positions[0].EastNorth == Vector2d.Zero &&
+                positions[1].EastNorth is { X: > 1.24 and < 1.27, Y: > -.001 and < .001 } &&
+                positions[2].EastNorth == null, "");
         }
         finally { directory.Delete(recursive: true); }
 
@@ -430,6 +522,51 @@ internal static class StonexSlamChecks
         check("GNSS course recovers moving-time yaw drift and holds position throughout a stop",
             Math.Abs(fit.Rate-drift) < 1e-6 && fit.SupportingFolds >= 2 &&
             poses[460] == poses[450] && (poses[^1].Position-3*moving*Vector3.UnitX).Length < .2, fit.ToString());
+    }
+
+    private static void CheckAdaptiveGnss(Action<string, bool, string> check)
+    {
+        var times = Enumerable.Range(0, 1201).Select(i => (double)i).ToArray();
+        var truth = times.Select(t => new StonexPose(new((float)(3 * t), 0, 0), Quaternion.Identity)).ToArray();
+        var poses = truth.ToArray();
+        StonexGnssCourse.Reproject(poses, Vector3d.UnitZ, i => i * .000024, default);
+        StonexStationaryBlock[] blocks = [new(0, 5, Vector3.UnitZ, default), new(598, 603, Vector3.UnitZ, default),
+            new(1195, 1200, Vector3.UnitZ, default)];
+        var fixes = times.Select(t => new StonexCourseFix(t, 3, 0)
+            { EastNorth = new Vector2d(300, 3 * t - 120) }).ToArray();
+        var support = StonexAdaptiveCourse.Assess(poses, times, blocks, fixes, default);
+        var track = poses.ToArray();
+        var fit = StonexAdaptiveCourse.Refine(track, times, blocks, fixes, support, default);
+        check("Adaptive course removes slow yaw drift and preserves the local origin and step lengths",
+            support.Accepted && fit.Votes == 3 && fit.AppliedDegrees > 1 && track[0] == poses[0] &&
+            Math.Abs(track[^1].Position.Y) < Math.Abs(poses[^1].Position.Y) * .25 &&
+            Enumerable.Range(1, track.Length - 1).All(i => Math.Abs((track[i].Position - track[i-1].Position).Length - 3) < .001),
+            fit.ToString());
+        var missing = StonexAdaptiveCourse.Assess(poses, times, blocks, [], default);
+        var slow = StonexAdaptiveCourse.Assess(poses, times, blocks,
+            fixes.Select(f => f with { Speed = .5 }).ToArray(), default);
+        var sparse = StonexAdaptiveCourse.Assess(poses, times, [blocks[0], blocks[^1]], fixes, default);
+        var jump = fixes.Select(f => f.Time > 600 ? f with { Bearing = f.Bearing + .4 } : f).ToArray();
+        var conflict = StonexAdaptiveCourse.Assess(poses, times, blocks, jump, default);
+        track = poses.ToArray();
+        StonexAdaptiveCourse.Refine(track, times, blocks, fixes, sparse, default);
+        check("Adaptive course rejects missing bearings, gaps in stop coverage and conflicting later bearings",
+            !missing.Accepted && !slow.Accepted && !sparse.Accepted && !conflict.Accepted && track.SequenceEqual(poses), "");
+        var wrapped = fixes.Select(f => f with { Bearing = 1.5 * Math.PI + .01 - f.Time * .000024 }).ToArray();
+        check("Adaptive course treats the two sides of the bearing wrap as neighbours",
+            StonexAdaptiveCourse.Assess(poses, times, blocks, wrapped, default).Accepted, "");
+        var clean = truth.ToArray();
+        var unchanged = StonexAdaptiveCourse.Refine(clean, times, blocks, fixes, support, default);
+        var noPosition = StonexAdaptiveCourse.Refine(track, times, blocks,
+            fixes.Select(f => f with { EastNorth = null }).ToArray(), support, default);
+        check("Adaptive course leaves exact motion and bearing-only tracks unchanged",
+            unchanged.AppliedDegrees == 0 && clean.SequenceEqual(truth) &&
+            noPosition.PositionWindows == 0 && track.SequenceEqual(poses), unchanged.ToString());
+        var badMinute = fixes.Select(f => f.Time is >= 300 and < 360
+            ? f with { EastNorth = f.EastNorth + new Vector2d(12, 0) } : f).ToArray();
+        var isolated = StonexAdaptiveCourse.Refine(clean, times, blocks, badMinute, support, default);
+        check("One displaced minute of GNSS positions cannot bend an otherwise straight track",
+            isolated.AppliedDegrees == 0 && clean.SequenceEqual(truth), isolated.ToString());
     }
 
     private static void CheckVehicleTrajectory(Action<string, bool, string> check)
@@ -735,6 +872,87 @@ internal static class StonexSlamChecks
             new(Quaternion.Identity, 0));
         check("Point-to-plane registration keeps an orientation fixed by the gyro bound",
             held.Pose.Orientation == Quaternion.Identity && held.Overlap > .9f, held.Pose.ToString());
+    }
+
+    private static void CheckHybridRegistration(Action<string, bool, string> check)
+    {
+        var times = Enumerable.Range(0, 101).Select(i => (double)i).ToArray();
+        StonexStationaryBlock[] stops = [new(0, 2, Vector3.UnitZ, default), new(49, 51, Vector3.UnitZ, default),
+            new(98, 100, Vector3.UnitZ, default)];
+        var original = times.Select(t => new StonexPose(new((float)t, (float)Math.Sin(t / 10) * 10, 0),
+            Quaternion.Identity)).ToArray();
+        var planes = original.Select((p, i) => new StonexPose(
+            p.Position + new Vector3(.3f, -.4f, .01f * p.Position.X + (i == 42 ? .08f : 0)),
+            Quaternion.FromAxisAngle(Vector3.UnitZ, .2f) *
+            Quaternion.FromAxisAngle(Vector3.UnitX, i == 42 ? .02f : 0))).ToArray();
+        var track = original.ToArray();
+        var fit = StonexHybridRegistration.Refine(track, planes, times, stops, default);
+        check("Hybrid transfers vertical detail and tilt without importing a rigid grade, translation or yaw",
+            fit.Rejection == null && track[0].Position == original[0].Position &&
+            Math.Abs(track[^1].Position.Z) < .003 && Math.Abs(track[42].Position.Z - .04) < .003 &&
+            Math.Abs(track[42].Orientation.X) > .003 && track.Select((p, i) => p.Position.Xy == original[i].Position.Xy &&
+                Math.Abs(p.Orientation.Z) < 1e-6 && Math.Abs(p.Orientation.LengthSquared - 1) < 1e-5).All(b => b),
+            fit.ToString());
+        track = original.ToArray();
+        var sparse = StonexHybridRegistration.Refine(track, planes, times, [stops[0], stops[^1]], default);
+        var line = original.Select(p => p with { Position = p.Position.X * Vector3.UnitX }).ToArray();
+        var weak = StonexHybridRegistration.Refine(track, line, times, stops, default);
+        check("Hybrid keeps the original poses with sparse stops or collinear plane geometry",
+            sparse.Rejection != null && weak.Rejection != null && track.SequenceEqual(original), "");
+        var broken = planes.ToArray();
+        broken[90] = broken[90] with { Position = broken[90].Position + Vector3.UnitZ };
+        var rejected = StonexHybridRegistration.Refine(track, broken, times, stops, default);
+        check("Late height discontinuity cannot leave a partially corrected trajectory",
+            rejected.Rejection != null && track.SequenceEqual(original), rejected.ToString());
+        bool cancelled = false;
+        try { StonexHybridRegistration.Refine(track, planes, times, stops, new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check("Cancelled hybrid registration leaves the input intact", cancelled && track.SequenceEqual(original), "");
+    }
+
+    private static void CheckAdaptivePlaneWeights(Action<string, bool, string> check)
+    {
+        var times = Enumerable.Range(0, 301).Select(i => (double)i).ToArray();
+        StonexStationaryBlock[] stops = [new(0, 4, Vector3.UnitZ, default), new(148, 152, Vector3.UnitZ, default),
+            new(296, 300, Vector3.UnitZ, default)];
+        var track = times.Select(t => new StonexPose(new((float)(t * 3), (float)Math.Sin(t / 10) * 10, 0),
+            Quaternion.Identity)).ToArray();
+        var planes = track.Select((p, i) => new StonexPose(p.Position + new Vector3(0, 0, .1f * MathF.Sin(i * .05f)),
+            Quaternion.FromAxisAngle(Vector3.UnitX, .01f))).ToArray();
+        var strong = Enumerable.Repeat(12d, times.Length).ToArray();
+        var weak = strong.Select(s => s * .001).ToArray();
+        StonexHybridWeights Weights(double[] support) => StonexHybridWeights.Estimate(track, planes, times, stops,
+            Vector3d.UnitZ, Vector3d.UnitZ, support, default);
+        var a = Weights(strong);
+        var b = Weights(weak);
+        check("Adaptive height trusts repeatable planes between stops while inconsistent tilt carries little weight",
+            a.Height[75] > a.Height[150] && a.Height[75] > b.Height[75] && a.Tilt[75] < .1 &&
+            a.Height.All(w => w is >= 0 and <= .85) && a.Tilt.All(w => w is >= 0 and <= .5), "");
+        var missing = track.ToArray();
+        var rejected = StonexHybridRegistration.Refine(missing, planes, times, stops, default, new double[times.Length]);
+        check("No overlapping surfaces leaves every adaptive pose untouched",
+            rejected.Rejection != null && missing.SequenceEqual(track), "");
+        var refined = track.ToArray();
+        var fit = StonexHybridRegistration.Refine(refined, planes, times, stops, default, strong);
+        check("Weighted hybrid preserves the initial position and horizontal track while correcting height",
+            fit.Weights != null && fit.HeightRms > 0 && refined[0].Position == track[0].Position &&
+            refined.Select((p, i) => p.Position.Xy == track[i].Position.Xy).All(same => same), fit.ToString());
+        Array.Fill(track, track[119], 120, 10);
+        var held = Weights(strong);
+        check("Distance smoothing freezes the plane shares while the scanner is held",
+            held.Height[119] == held.Height[129] && held.Tilt[119] == held.Tilt[129], "");
+
+        var map = Enumerable.Repeat(StonexPose.Identity, 4).ToArray();
+        var monitor = new StonexPlaneSupport(map, [1, 2, 3, 4], [new(1, 2, Vector3.UnitZ, default)]);
+        for (int i = 0; i < 4; i++)
+        {
+            var points = (from x in Enumerable.Range(1, 5) from y in Enumerable.Range(1, 5)
+                          select new StonexSample(new(x * .15f, i == 3 ? .2f : y * .15f, i == 2 ? .46f : .4f), 1, i + .5)).ToArray();
+            monitor.Observe(new(i, i + 1, points, null));
+        }
+        var scores = monitor.Complete();
+        check("Surface support rewards repeated planes, discounts 6 cm residuals and rejects lines",
+            scores[0] == 0 && scores[1] > .99 && Math.Abs(scores[2] - .2) < .001 && scores[3] == 0, "");
     }
 
     private static void CheckGyroBiasFilter(Action<string, bool, string> check)

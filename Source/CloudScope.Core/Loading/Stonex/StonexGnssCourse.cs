@@ -5,7 +5,10 @@ using OpenTK.Mathematics;
 
 namespace CloudScope.Loading.Stonex;
 
-internal readonly record struct StonexCourseFix(double Time, double Speed, double Bearing);
+internal readonly record struct StonexCourseFix(double Time, double Speed, double Bearing)
+{
+    public Vector2d? EastNorth { get; init; }
+}
 internal readonly record struct StonexCourseFit(double Rate, int TrainingBins, int ValidationBins, int SupportingFolds);
 
 /// <summary>Estimate a constant moving-time yaw drift from straight, moving GNSS observations.</summary>
@@ -21,6 +24,7 @@ internal static class StonexGnssCourse
         string? path = Directory.EnumerateFiles(survey, "*_Rtk.dfnav").SingleOrDefault();
         if (path == null) return [];
         var fixes = new SortedDictionary<double, StonexCourseFix>();
+        (Vector3d Origin, Vector3d East, Vector3d North)? frame = null;
         var rmc = new Regex(@"\$([A-Z]{2}RMC,[^$*\r\n]{1,128})\*([0-9A-Fa-f]{2})");
         foreach (string line in File.ReadLines(path, Encoding.Latin1))
         {
@@ -40,13 +44,34 @@ internal static class StonexGnssCourse
                 double fraction = 0;
                 if (f[1].Length > 6 && (f[1][6] != '.' || !TryNumber(f[1][6..], out fraction))) continue;
                 double time = stamp.ToUnixTimeSeconds() + fraction;
-                fixes[time] = new(time, knots * (1852d / 3600), degrees * Math.PI / 180);
+                fixes[time] = new(time, knots * (1852d / 3600), degrees * Math.PI / 180)
+                {
+                    EastNorth = LocalPosition(f)
+                };
             }
         }
         return fixes.Values.ToArray();
 
         static bool TryNumber(string s, out double value) =>
             double.TryParse(s, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+
+        // Project WGS84 positions onto a common tangent plane. A missing position must not
+        // invalidate an otherwise usable RMC course in the existing heading-only modes.
+        Vector2d? LocalPosition(string[] fields)
+        {
+            if (fields[4] is not ("N" or "S") || fields[6] is not ("E" or "W") ||
+                !TryNumber(fields[3], out double lat) || !TryNumber(fields[5], out double lon) ||
+                lat > 9000 || lon > 18000 || lat % 100 >= 60 || lon % 100 >= 60) return null;
+            static double Radians(double dm) => (Math.Floor(dm / 100) + dm % 100 / 60) * Math.PI / 180;
+            var (sl, cl) = Math.SinCos(Radians(lat) * (fields[4] == "S" ? -1 : 1));
+            var (so, co) = Math.SinCos(Radians(lon) * (fields[6] == "W" ? -1 : 1));
+            const double e2 = .0066943799901413165;
+            double radius = 6378137 / Math.Sqrt(1 - e2 * sl * sl);
+            Vector3d point = radius * new Vector3d(cl * co, cl * so, (1 - e2) * sl);
+            frame ??= (point, new(-so, co, 0), new(-sl * co, -sl * so, cl));
+            var (origin, east, north) = frame.Value;
+            return new(Vector3d.Dot(point - origin, east), Vector3d.Dot(point - origin, north));
+        }
     }
 
     internal static StonexCourseFit Refine(StonexPose[] poses, double[] times,
@@ -95,7 +120,7 @@ internal static class StonexGnssCourse
             if (start - 2 >= split) validation.Add(observation);
         }
         var (rate, support) = ValidatedRate(training, validation, token);
-        if (rate != 0) Reproject(poses, active, up, rate, token);
+        if (rate != 0) Reproject(poses, up, i => -rate * active[i], token);
         return new(rate, training.Count, validation.Count, support);
 
         Vector3d At(double t)
@@ -155,7 +180,7 @@ internal static class StonexGnssCourse
         return slopes.Count == 0 ? 0 : Median(slopes);
     }
 
-    private static void Reproject(StonexPose[] poses, double[] active, Vector3d up, double rate, CancellationToken token)
+    internal static void Reproject(StonexPose[] poses, Vector3d up, Func<int, double> yaw, CancellationToken token)
     {
         var previous = poses[0];
         var position = (Vector3d)previous.Position;
@@ -165,7 +190,7 @@ internal static class StonexGnssCourse
             token.ThrowIfCancellationRequested();
             var original = poses[i];
             Quaterniond q = ToDouble(original.Orientation);
-            Quaterniond corrected = (Quaterniond.FromAxisAngle(up, -rate * active[i]) * q).Normalized();
+            Quaterniond corrected = (Quaterniond.FromAxisAngle(up, yaw(i)) * q).Normalized();
             var mid = Quaterniond.Slerp(previousQ, q, .5);
             var newMid = Quaterniond.Slerp(previousCorrected, corrected, .5);
             position += Vector3d.Transform((Vector3d)original.Position - (Vector3d)previous.Position, newMid * mid.Inverted());
@@ -176,7 +201,20 @@ internal static class StonexGnssCourse
         }
     }
 
-    private static Vector3d? FirstStopUp(StonexPose[] poses, double[] times, IReadOnlyList<StonexStationaryBlock> blocks)
+    // Large gaps leave the gyro bias and the local vertical poorly constrained.
+    internal static bool HasStopCoverage(double[] times, IReadOnlyList<StonexStationaryBlock> blocks)
+    {
+        double previous = times[0], gap = 0;
+        foreach (var block in blocks)
+        {
+            if (block.End < times[0] || block.Start > times[^1]) continue;
+            gap = Math.Max(gap, block.Start - previous);
+            previous = block.End;
+        }
+        return Math.Max(gap, times[^1] - previous) <= (times[^1] - times[0]) / 2;
+    }
+
+    internal static Vector3d? FirstStopUp(StonexPose[] poses, double[] times, IReadOnlyList<StonexStationaryBlock> blocks)
     {
         for (int i = 0; i < blocks.Count;)
         {
@@ -198,7 +236,7 @@ internal static class StonexGnssCourse
         return null;
     }
 
-    private static (int Index, double Fraction) Interval(double[] times, double t)
+    internal static (int Index, double Fraction) Interval(double[] times, double t)
     {
         int right = Array.BinarySearch(times, t);
         right = Math.Clamp(right < 0 ? ~right : right, 1, times.Length - 1);
@@ -212,7 +250,7 @@ internal static class StonexGnssCourse
     private static double CircularCentre(IEnumerable<Observation> rows) =>
         Math.Atan2(rows.Sum(o => Math.Sin(o.Offset)), rows.Sum(o => Math.Cos(o.Offset)));
     private static Quaterniond ToDouble(Quaternion q) => new Quaterniond((Vector3d)q.Xyz, q.W).Normalized();
-    private static double Median(IEnumerable<double> values)
+    internal static double Median(IEnumerable<double> values)
     {
         var sorted = values.Order().ToArray();
         return (sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2;

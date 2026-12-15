@@ -39,6 +39,36 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-joint-keyframes", var weightedTrack, var denseTrack, var jointOutput])
+{
+    try { StonexSlamChecks.JointKeyframes(weightedTrack, denseTrack, jointOutput); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-plane-support", var supportSurvey, var supportReplay, var supportOutput])
+{
+    try { StonexSlamChecks.RefineSavedCourse(supportSurvey, supportReplay, supportOutput, measureSupport: true); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-weighted-hybrid", var weightedFirst, var weightedAdaptive, var weightedPlane, var supportCsv, var weightedOutput])
+{
+    try { StonexSlamChecks.RefineSavedCourse(null, weightedFirst, weightedOutput, hybridInput: (weightedAdaptive, weightedPlane), supportCsv: supportCsv); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-hybrid", var hybridFirstPass, var hybridAdaptive, var hybridPlane, var hybridOutput])
+{
+    try { StonexSlamChecks.RefineSavedCourse(null, hybridFirstPass, hybridOutput, hybridInput: (hybridAdaptive, hybridPlane)); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-adaptive-course", var raw, var firstPass, var gravity, var anchored, var adaptiveOutput])
+{
+    try { StonexSlamChecks.RefineSavedCourse(raw, firstPass, adaptiveOutput, (gravity, anchored)); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-refine-course", var courseSurvey, var courseReplay, var courseOutput])
 {
     try { StonexSlamChecks.RefineSavedCourse(courseSurvey, courseReplay, courseOutput); return 0; }
@@ -104,7 +134,7 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     bool traceRotations = args is ["--stonex-replay", _, _, _, _, _, "--trace-rotations"];
     if (args.Length != count && !traceRotations)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|GyroAttitude|GyroBiasFilter|GyroSmoothed|GyroSmoothedGnss|GOpost|GOpostSlow|GOpostFast|GOpostPlane|VehicleTurnPlane|VehicleTurnLevel|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|GyroAttitude|GyroBiasFilter|GyroSmoothed|GyroSmoothedGnss|AdaptiveGnss|HybridGnss|WeightedHybridGnss|GOpost|GOpostSlow|GOpostFast|GOpostPlane|VehicleTurnPlane|VehicleTurnLevel|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
         string traceOption = args[0] == "--stonex-replay" ? " [--trace-rotations (VehicleTurn modes)]" : "";
         Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}{traceOption}");
         return 2;

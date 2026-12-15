@@ -46,11 +46,18 @@ public sealed record StonexSlamOptions
     public bool UseGyroBiasSmoother { get; init; }
     // Let the smoother also use the GNSS RMC course in straight travel as a heading anchor.
     internal bool SmootherUsesGnss { get; init; }
+    public bool AdaptiveGnss { get; private init; }
+    public bool HybridRegistration { get; private init; }
+    public bool AdaptivePlaneWeights { get; private init; }
+    public StonexSlamOptions WithAdaptiveGnss(bool hybrid = false, bool weighted = false) => this with
+    {
+        UseGyroBiasSmoother = true, AdaptiveGnss = true, HybridRegistration = hybrid || weighted, AdaptivePlaneWeights = weighted
+    };
     // Rotate the finished trajectory as one rigid body so the duration-weighted stop vertical is world up.
     public bool UseGlobalStopLevel { get; init; }
-    // Register each scan point-to-plane against the local map instead of point-to-point.
+    // Refine a usable point-to-point match against the local map's surfaces.
     internal bool UsePlaneRegistration { get; init; }
-    public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UsesSurveyCalibration;
+    public bool ReadGyro => UseGyro || UseMountCalibration || UseTimedDeskew || UseGyroBiasSmoother || UsesSurveyCalibration;
     public bool UsesVehicleEstimator => UseVehicle || UseVehicleTurn || ReverseVehicleReplay;
     public bool UsesSurveyCalibration => UseTwoPass || UsesVehicleEstimator || UseSurfaceFusion || UseGyroAttitude || UseGyroBiasFilter;
     // Used by the headless attitude-ablation check. A normal reconstruction estimates its own poses.
@@ -78,6 +85,10 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     // Online gyro-bias filter: accepted / rejected stops and registered motion windows.
     public (int Stops, int RejectedStops, int Windows, int RejectedWindows) BiasFilterUpdates { get; init; }
     internal StonexGyroBiasSchedule? BiasSchedule { get; init; }
+    internal StonexAdaptiveFit? AdaptiveFit { get; init; }
+    public string? AdaptiveGnssReport => AdaptiveFit?.ToString();
+    internal StonexHybridFit? HybridFit { get; init; }
+    public string? HybridReport => HybridFit?.ToString();
 }
 
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
@@ -130,7 +141,7 @@ public static class StonexSlam
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.UseGyroBiasSmoother) return ReconstructSmoothed(rawDirectory, outputDirectory, options, progress, cancellation);
-        if (options.SmootherUsesGnss) throw new ArgumentException("GNSS course anchoring belongs to the gyro-bias smoother.", nameof(options));
+        if (options.SmootherUsesGnss || options.AdaptiveGnss) throw new ArgumentException("GNSS course anchoring belongs to the gyro-bias smoother.", nameof(options));
         return ReconstructCore(rawDirectory, outputDirectory, options, progress, cancellation, null);
     }
 
@@ -144,6 +155,9 @@ public static class StonexSlam
         if (File.Exists(output) || Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
             throw new IOException("Choose a new or empty Stonex SLAM output directory.");
         IReadOnlyList<StonexSmootherScan>? firstPass = null;
+        StonexPose[]? planeTrack = null;
+        StonexHybridFit? hybridFit = null;
+        int finalPassStart = options.HybridRegistration ? 25 : 45;
         IReadOnlyList<StonexStationaryBlock> blocks = [];
         var first = options with
         {
@@ -154,8 +168,30 @@ public static class StonexSlam
         try
         {
             ReconstructCore(rawDirectory, Path.Combine(scratch.FullName, "pass1"), first,
-                new Progress<int>(p => progress?.Report(p * 45 / 100)), cancellation,
+                new Progress<int>(p => progress?.Report(p * (options.HybridRegistration ? 25 : 45) / 100)), cancellation,
                 (scans, stops) => { firstPass = scans; blocks = stops; });
+            if (options.HybridRegistration && firstPass is { Count: >= 2 } &&
+                StonexGnssCourse.HasStopCoverage(firstPass.Select(s => s.End).ToArray(), blocks))
+            {
+                var planeOptions = options with
+                {
+                    UseGyroBiasSmoother = false, UseVehicleTurn = true, UsePlaneRegistration = true, TrajectoryOnly = true
+                };
+                var planeResult = ReconstructCore(rawDirectory, Path.Combine(scratch.FullName, "planes"), planeOptions,
+                    new Progress<int>(p => progress?.Report(25 + p * 45 / 100)), cancellation,
+                    (scans, _) =>
+                    {
+                        if (scans.Count != firstPass.Count || scans.Where((s, i) => s.End != firstPass[i].End).Any())
+                            throw new InvalidDataException("Hybrid passes must share scan times.");
+                        planeTrack = scans.Select(ToPose).ToArray();
+                    });
+                finalPassStart = 70;
+                if (planeResult.SurfaceRefinedScans == 0)
+                {
+                    planeTrack = null;
+                    hybridFit = new("no usable plane matches");
+                }
+            }
         }
         finally
         {
@@ -163,15 +199,37 @@ public static class StonexSlam
         }
         if (firstPass == null || blocks.Count == 0)
             throw new InvalidDataException("The gyro-bias smoother needs at least one verified stop in the recording.");
-        var fixes = options.SmootherUsesGnss ? StonexGnssCourse.ReadFixes(rawDirectory, cancellation) : null;
-        var schedule = StonexGyroBiasSmoother.Solve(firstPass, blocks, fixes, cancellation);
+        var fixes = options.SmootherUsesGnss || options.AdaptiveGnss ? StonexGnssCourse.ReadFixes(rawDirectory, cancellation) : [];
+        Func<StonexPose[], StonexAdaptiveFit>? refine = null;
+        StonexPlaneSupport? planeSupport = null;
+        bool useCourse = options.SmootherUsesGnss;
+        if (options.AdaptiveGnss)
+        {
+            var times = firstPass.Select(s => s.End).ToArray();
+            if (options.AdaptivePlaneWeights && planeTrack != null)
+                planeSupport = new StonexPlaneSupport(planeTrack, times, blocks);
+            var poses = firstPass.Select(ToPose).ToArray();
+            var support = StonexAdaptiveCourse.Assess(poses, times, blocks, fixes, cancellation);
+            useCourse = support.Accepted;
+            refine = track =>
+            {
+                var fit = StonexAdaptiveCourse.Refine(track, times, blocks, fixes, support, cancellation);
+                if (options.HybridRegistration)
+                    hybridFit ??= planeTrack == null ? new("insufficient stop coverage") :
+                        StonexHybridRegistration.Refine(track, planeTrack, times, blocks, cancellation, planeSupport?.Complete());
+                return fit;
+            };
+        }
+        var schedule = StonexGyroBiasSmoother.Solve(firstPass, blocks, useCourse ? fixes : null, cancellation);
         var second = options with
         {
             UseGyroBiasSmoother = false, SmootherUsesGnss = false, UseMountCalibration = true,
             DiagnosticOrientations = schedule.Integrate(firstPass)
         };
         var result = ReconstructCore(rawDirectory, output, second,
-            new Progress<int>(p => progress?.Report(45 + p * 55 / 100)), cancellation, null);
+            new Progress<int>(p => progress?.Report(finalPassStart + p * (100 - finalPassStart) / 100)),
+            cancellation, null, refine, planeSupport);
+        hybridFit?.Weights?.Write(Path.Combine(output, "hybrid_weights.csv"), cancellation);
         using (var writer = new StreamWriter(Path.Combine(output, "gyro_bias_schedule.csv")))
         {
             writer.WriteLine("unix_time_utc,bx_rad_s,by_rad_s,bz_rad_s");
@@ -181,12 +239,16 @@ public static class StonexSlam
                 writer.WriteLine(FormattableString.Invariant($"{schedule.Knots[k]:F6},{b.X:R},{b.Y:R},{b.Z:R}"));
             }
         }
-        return result with { GravityBlocks = blocks.Count, BiasSchedule = schedule };
+        return result with { GravityBlocks = blocks.Count, BiasSchedule = schedule, HybridFit = hybridFit };
+
+        static StonexPose ToPose(StonexSmootherScan s) =>
+            new((Vector3)s.Position, new Quaternion((Vector3)s.Orientation.Xyz, (float)s.Orientation.W));
     }
 
     private static StonexSlamResult ReconstructCore(string rawDirectory, string outputDirectory, StonexSlamOptions options,
         IProgress<int>? progress, CancellationToken cancellation,
-        Action<IReadOnlyList<StonexSmootherScan>, IReadOnlyList<StonexStationaryBlock>>? capture)
+        Action<IReadOnlyList<StonexSmootherScan>, IReadOnlyList<StonexStationaryBlock>>? capture,
+        Func<StonexPose[], StonexAdaptiveFit>? refine = null, StonexPlaneSupport? planeSupport = null)
     {
         if (!double.IsFinite(options.StartSeconds) || options.StartSeconds < 0 ||
             !double.IsFinite(options.DurationSeconds) || options.DurationSeconds < 0 ||
@@ -286,6 +348,7 @@ public static class StonexSlam
                 StonexGnssCourse.ReadFixes(rawDirectory, cancellation), cancellation)
             : default;
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
+        var adaptiveFit = refine?.Invoke(trajectory);
         int stopGravity = options.UseStopGravity && gravity is { Blocks.Count: > 0 }
             ? StonexStopGravity.Level(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks, cancellation)
             : 0;
@@ -336,6 +399,7 @@ public static class StonexSlam
             GravityConstrainedScans = gravityConstrained,
             VehicleRefinedScans = vehicleRefined,
             CourseFit = courseFit,
+            AdaptiveFit = adaptiveFit,
             StopGravityObservations = stopGravity,
             GlobalLevelObservations = globalLevel,
             GlobalLevelRadians = globalTilt,
@@ -351,6 +415,7 @@ public static class StonexSlam
         void AddScan(StonexScan scan, bool stationary)
         {
             cancellation.ThrowIfCancellationRequested();
+            planeSupport?.Observe(scan);
             if (stationary) stationaryScans++;
             if (scan.GyroAngle.HasValue) gyroCoveredScans++;
             StonexPose pose = StonexPose.Identity;
@@ -491,7 +556,9 @@ public static class StonexSlam
             if (!options.UsePlaneRegistration || !Usable(fit)) return fit;
             // Point-to-point matching fixes the position along featureless corridors; the surfaces then refine it.
             var surface = StonexRegistration.AlignPlanes(points, index, fit.Pose, radius, cancellation, bound);
-            return Usable(surface) ? surface : fit;
+            if (!Usable(surface)) return fit;
+            surfaceRefined++;
+            return surface;
         }
 
         void DetectLoop(Vector3[] points, StonexPose pose, float travelled)

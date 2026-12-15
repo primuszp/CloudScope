@@ -137,7 +137,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
-        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/VehicleTurnDenseGnss/ReverseVehicle/Surface]")]
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/VehicleTurnDenseGnss/AdaptiveGnss/HybridGnss/WeightedHybridGnss/ReverseVehicle/Surface]")]
     public IEnumerable<PromptStep> StonexSlam(CommandContext context)
     {
         Editor editor = context.Editor;
@@ -165,14 +165,19 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/VehicleTurnDenseGnss/ReverseVehicle/Surface] <Lidar>:",
+            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/VehicleTurnDenseGnss/AdaptiveGnss/HybridGnss/WeightedHybridGnss/ReverseVehicle/Surface] <Lidar>:",
                 [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"),
                  new("TWOPASS", "TwoPass"), new("VEHICLE", "Vehicle"), new("VEHICLETURN", "VehicleTurn"),
-                 new("VEHICLETURNDENSEGNSS", "VehicleTurnDenseGnss"), new("REVERSEVEHICLE", "ReverseVehicle"), new("SURFACE", "Surface")])
+                 new("VEHICLETURNDENSEGNSS", "VehicleTurnDenseGnss"), new("ADAPTIVEGNSS", "AdaptiveGnss"),
+                 new("HYBRIDGNSS", "HybridGnss"), new("WEIGHTEDHYBRIDGNSS", "WeightedHybridGnss"),
+                 new("REVERSEVEHICLE", "ReverseVehicle"), new("SURFACE", "Surface")])
                 .WithDefaultKeyword("LIDAR");
             yield return sensors;
             if (sensors.Status != PromptStatus.Keyword) yield break;
-            options = sensors.Is("VEHICLETURNDENSEGNSS") ? options.WithDenseGnssCourse() : options with
+            options = sensors.Is("WEIGHTEDHYBRIDGNSS") ? options.WithAdaptiveGnss(weighted: true) :
+                sensors.Is("HYBRIDGNSS") ? options.WithAdaptiveGnss(hybrid: true) :
+                sensors.Is("ADAPTIVEGNSS") ? options.WithAdaptiveGnss() :
+                sensors.Is("VEHICLETURNDENSEGNSS") ? options.WithDenseGnssCourse() : options with
             {
                 UseGyro = sensors.Is("GYRO"),
                 UseMountCalibration = sensors.Is("CALIBRATED"),
