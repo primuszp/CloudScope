@@ -34,6 +34,10 @@ internal static class StonexSlamChecks
             "ADAPTIVEGNSS" => new StonexSlamOptions().WithAdaptiveGnss(),
             "HYBRIDGNSS" => new StonexSlamOptions().WithAdaptiveGnss(hybrid: true),
             "WEIGHTEDHYBRIDGNSS" => new StonexSlamOptions().WithAdaptiveGnss(weighted: true),
+            "JOINTGNSS" => new StonexSlamOptions().WithJointKeyframes(),
+            "MOTIONGNSS" => new StonexSlamOptions().WithMotionHeight(),
+            "FUSIONGNSS" => new StonexSlamOptions().WithHorizontalFusion(),
+            "LOCALFUSIONGNSS" => new StonexSlamOptions().WithLocalFusion(),
             // Vendor-engine stages observed in black-box runs: stop-calibrated start, LiDAR-led attitude with a
             // bias that follows a step within seconds, and one rigid levelling to the mean stop vertical.
             "GOPOST" or "GOPOSTSLOW" or "GOPOSTFAST" => new StonexSlamOptions
@@ -101,6 +105,7 @@ internal static class StonexSlamChecks
         if (options.UseGnssCourse) ReportCourse(result.CourseFit);
         if (result.AdaptiveGnssReport is { } report) Console.WriteLine(report);
         if (result.HybridReport is { } hybrid) Console.WriteLine(hybrid);
+        if (result.KeyframeReport is { } joint) Console.WriteLine(joint);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied gyro refinement on {result.VehicleRefinedScans} scans.");
         if (options.UseGyroBiasFilter)
@@ -170,14 +175,31 @@ internal static class StonexSlamChecks
         }
     }
 
-    public static void JointKeyframes(string weighted, string dense, string output)
+    public static void JointKeyframes(string primary, string dense, string output, string? stationary = null,
+        string? motionSurvey = null, bool fusion = false, bool allowScale = true, StonexLocalMode localMode = StonexLocalMode.Off)
     {
-        var (track, times) = ReadTrack(weighted);
+        var (track, times) = ReadTrack(primary);
         var (other, epochs) = ReadTrack(dense);
-        var fit = StonexJointKeyframes.Refine(track, times, other, epochs, default);
+        var fixes = fusion && motionSurvey != null ? StonexGnssCourse.ReadFixes(motionSurvey, default) : null;
+        var fit = StonexJointKeyframes.Refine(track, times, other, epochs, stationary == null ? null : ReadStops(stationary),
+            default, motionSurvey, fixes, allowScale, localMode);
         if (fit.Rejection != null) throw new InvalidDataException(fit.ToString());
         WriteTrack(output, track, times);
+        fit.Horizontal?.Local?.Write(output + ".weights.csv", default);
         Console.WriteLine(fit);
+    }
+
+    private static List<StonexStationaryBlock> ReadStops(string path)
+    {
+        var blocks = new List<StonexStationaryBlock>();
+        foreach (var r in Rows(path,
+                     "start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2,body_wx_rad_s,body_wy_rad_s,body_wz_rad_s"))
+        {
+            if (r[1] <= r[0] || blocks.Count > 0 && r[0] < blocks[^1].End-.0001)
+                throw new InvalidDataException("Invalid stationary block interval.");
+            blocks.Add(new(r[0], r[1], new((float)r[2], (float)r[3], (float)r[4]), new((float)r[5], (float)r[6], (float)r[7])));
+        }
+        return blocks;
     }
 
     public static void RefineSavedCourse(string? survey, string replay, string output,
@@ -185,14 +207,7 @@ internal static class StonexSlamChecks
         bool measureSupport = false, string? supportCsv = null)
     {
         var (track, stamps) = ReadTrack(Path.Combine(replay, "trajectory.csv"));
-        var blocks = new List<StonexStationaryBlock>();
-        foreach (var r in Rows(Path.Combine(replay, "stationary_imu.csv"),
-                     "start_unix_time_utc,end_unix_time_utc,body_ax_m_s2,body_ay_m_s2,body_az_m_s2,body_wx_rad_s,body_wy_rad_s,body_wz_rad_s"))
-        {
-            if (r[1] <= r[0] || blocks.Count > 0 && r[0] < blocks[^1].End-.0001)
-                throw new InvalidDataException("Invalid stationary block interval.");
-            blocks.Add(new(r[0], r[1], new((float)r[2], (float)r[3], (float)r[4]), new((float)r[5], (float)r[6], (float)r[7])));
-        }
+        var blocks = ReadStops(Path.Combine(replay, "stationary_imu.csv"));
         if (measureSupport)
         {
             ArgumentNullException.ThrowIfNull(survey);
@@ -357,6 +372,10 @@ internal static class StonexSlamChecks
         CheckPlaneRegistration(check);
         CheckHybridRegistration(check);
         CheckAdaptivePlaneWeights(check);
+        CheckJointKeyframes(check);
+        CheckMotionHeight(check);
+        CheckHorizontalFusion(check);
+        CheckLocalFusion(check);
         CheckSurfaceRegistration(check);
 
         // These independent samples come from held-out laser echoes and poses of SLAM_PRJ_002.
@@ -953,6 +972,167 @@ internal static class StonexSlamChecks
         var scores = monitor.Complete();
         check("Surface support rewards repeated planes, discounts 6 cm residuals and rejects lines",
             scores[0] == 0 && scores[1] > .99 && Math.Abs(scores[2] - .2) < .001 && scores[3] == 0, "");
+    }
+
+    private static void CheckJointKeyframes(Action<string, bool, string> check)
+    {
+        var times = Enumerable.Range(0, 1001).Select(i => i * .2).ToArray();
+        var epochs = Enumerable.Range(0, 2001).Select(i => i * .1).ToArray();
+        static StonexPose Pose(double time)
+        {
+            double s = Math.Clamp(time - 10, 0, 180);
+            return new(new((float)(s * 2), (float)(25 * Math.Sin(s / 25)), 0), Quaternion.Identity);
+        }
+        StonexStationaryBlock[] stops = [new(1, 4, Vector3.UnitZ, default), new(5, 9, Vector3.UnitZ, default),
+            new(192, 196, Vector3.UnitZ, default)];
+        var weighted = times.Select(Pose).ToArray();
+        var frame = new StonexPose(new(2, 3, 5), Quaternion.FromAxisAngle(Vector3.UnitZ, .08f));
+        var rigid = epochs.Select(t => frame.Then(Pose(t))).ToArray();
+        var track = weighted.ToArray();
+        var same = StonexJointKeyframes.Refine(track, times, rigid, epochs, stops, default);
+        check("Joint keyframes remove an arbitrary rigid offset and accept unequal sample rates",
+            same.Rejection == null && same.Count > 30 && same.PeakCorrection < .0001 &&
+            Math.Abs(same.DenseHeightShare - .5) < 1e-6, same.ToString());
+        var bent = epochs.Select(t => Pose(t) with
+        {
+            Position = Pose(t).Position + new Vector3(0, .4f, .4f) * (float)Math.Sin(t / 10),
+            Orientation = Quaternion.FromAxisAngle(Vector3.UnitX, (float)(t * .0002))
+        }).ToArray();
+        track = weighted.ToArray();
+        var fit = StonexJointKeyframes.Refine(track, times, bent, epochs, stops, default);
+        check("Joint refinement preserves stops and attitude and downweights inconsistent verticals",
+            fit.Rejection == null && fit.PeakCorrection > .05 && fit.DenseHeightShare < .1 &&
+            track[0] == weighted[0] && track[0] == track[50] && track[950] == track[^1] &&
+            track.All(p => p.Orientation == Quaternion.Identity), fit.ToString());
+        track = weighted.ToArray();
+        var missing = StonexJointKeyframes.Refine(track, times, rigid, epochs, [], default);
+        var line = epochs.Select(t => new StonexPose(new((float)t, 0, 0), Quaternion.Identity)).ToArray();
+        var singular = StonexJointKeyframes.Refine(track, times, line, epochs, stops, default);
+        bool badTime = false, cancelled = false;
+        try { StonexJointKeyframes.Refine(track, times, rigid[1..], epochs[1..], stops, default); }
+        catch (InvalidDataException) { badTime = true; }
+        try { StonexJointKeyframes.Refine(track, times, rigid, epochs, stops, new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check("Joint refinement rejects missing gravity, degenerate geometry and incomplete coverage atomically",
+            missing.Rejection != null && singular.Rejection != null && badTime && cancelled && track.SequenceEqual(weighted), "");
+    }
+
+    private static void CheckHorizontalFusion(Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions().WithHorizontalFusion();
+        check("FusionGnss uses motion heights and leaves other estimators opt-in",
+            options.HorizontalFusion && options.MotionHeight && options.JointKeyframes && !options.HybridRegistration &&
+            !options.WithMotionHeight().HorizontalFusion && !options.WithJointKeyframes().HorizontalFusion, "");
+
+        var times = Enumerable.Range(0, 1200).Select(i => (double)i).ToArray();
+        var poses = times.Select(t => new StonexPose(new((float)(3 * t), (float)(50 * Math.Sin(t / 100)), 0),
+            Quaternion.Identity)).ToArray();
+        static Vector3d Half(int i) => new(0, 2 * Math.Sin(i / 60d), 0);
+        StonexCourseFix Fix(int i, double share, double scale)
+        {
+            var x = (Vector3d)poses[i].Position + 2 * share * Half(i);
+            return new(times[i], 3, 0) { EastNorth = new Vector2d(100, 200) + new Vector2d(-x.Y, x.X) * scale };
+        }
+        StonexHorizontalFit Fit(StonexCourseFix[] fixes, bool scale = true, CancellationToken token = default) =>
+            StonexHorizontalFusion.Fit(poses, times, Vector3d.UnitZ, Half, fixes, scale, token);
+        var mixed = Enumerable.Range(0, times.Length).Select(i => Fix(i, .7, 1)).ToArray();
+        var fit = Fit(mixed);
+        check("Horizontal fusion recovers an intermediate dense weight after translation and rotation",
+            fit.Windows == 40 && fit.DenseShare == .7 && Math.Abs(fit.ScaleDelta) < 1e-10, fit.ToString());
+        var scaled = Enumerable.Range(0, times.Length).Select(i => Fix(i, .5, .9996)).ToArray();
+        var corrected = Fit(scaled);
+        check("Only stable long chords can change horizontal scale",
+            corrected.DenseShare == .5 && Math.Abs(corrected.ScaleDelta + .0004) < 1e-9 &&
+            Fit(scaled, false).ScaleDelta == 0 && Fit(scaled[..540]).ScaleDelta == 0 &&
+            Fit(Enumerable.Range(0, times.Length).Select(i => Fix(i, .5, 1.01)).ToArray()).ScaleDelta == 0,
+            corrected.ToString());
+        var sparse = Fit(mixed[..90]);
+        var uneven = Fit(mixed.Where((_, i) => i / 60 % 3 != 0).ToArray());
+        bool cancelled = false;
+        try { Fit(mixed, token: new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check("Sparse or missing minutes retain the equal mix and cancellation stops the fit",
+            sparse.DenseShare == .5 && sparse.ScaleDelta == 0 && uneven.DenseShare == .5 &&
+            uneven.ScaleDelta == 0 && Fit([]).Reason != null && cancelled, "");
+    }
+
+    private static void CheckLocalFusion(Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions().WithLocalFusion();
+        check("Local fusion is opt-in and uses the global horizontal and motion estimates",
+            options.LocalFusion && options.HorizontalFusion && options.MotionHeight &&
+            !options.WithHorizontalFusion().LocalFusion && !options.WithAdaptiveGnss().LocalFusion, "");
+
+        var times = Enumerable.Range(0, 1200).Select(i => (double)i).ToArray();
+        var poses = times.Select(t => new StonexPose(new((float)(3 * t), 0, 0), Quaternion.Identity)).ToArray();
+        static Vector3d Half(double t) => new(0, .6 * Math.Sin(t / 45), 0);
+        var keys = Enumerable.Range(0, 361).Select(i => new Vector3d(10 * i, 0, 0)).ToArray();
+        var geometry = new StonexLocalGeometry(times.Select(t => 3 * t).ToArray(), 10, keys,
+            keys.Select(p => Half(p.X / 3)).ToArray());
+        var fixes = times.Select(t => new StonexCourseFix(t, 3, 0)
+        {
+            // Quarter turn and translation, then switch from the primary to the dense estimate.
+            EastNorth = new Vector2d(500 - (t < 600 ? 0 : 2 * Half(t).Y), 100 + 3 * t)
+        }).ToArray();
+        StonexHorizontalFit Fit(StonexCourseFix[] observations, StonexLocalGeometry? geometry) =>
+            StonexHorizontalFusion.Fit(poses, times, Vector3d.UnitZ, i => Half(i), observations, false, default, geometry);
+        var fit = Fit(fixes, geometry);
+        var local = fit.Local;
+        check("Local cross-track shares follow changing evidence while along-track weights stay at the prior",
+            local != null && local.Shares[90].Y < local.Shares[270].Y &&
+            local.Shares.All(w => w.X == fit.DenseShare && w.Y >= 0 && w.Y <= 1) &&
+            local.Corrections[0] == Vector3d.Zero && local.Corrections.All(d => d.Z == 0 && d.X == 0) &&
+            local.Corrections.Any(d => Math.Abs(d.Y) > .01), fit.ToString());
+        var gap = fixes.Where(f => f.Time < 300 || f.Time >= 330).ToArray();
+        var fallback = Fit(gap, geometry);
+        var global = Fit(gap, null);
+        check("A missing RMC window or short trip preserves the global fusion result",
+            fallback.Local == null && fallback.DenseShare == global.DenseShare && fallback.ScaleDelta == global.ScaleDelta &&
+            Fit(fixes[..510], geometry).Local == null, fallback.ToString());
+    }
+
+    private static void CheckMotionHeight(Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions().WithJointKeyframes().WithMotionHeight();
+        check("Motion height combines adaptive and dense tracks without a plane pass",
+            options.MotionHeight && options.JointKeyframes && options.AdaptiveGnss && !options.HybridRegistration &&
+            !options.WithJointKeyframes().MotionHeight && !options.WithAdaptiveGnss().MotionHeight, "");
+
+        var times = Enumerable.Range(0, 1501).Select(i => i * .2).ToArray();
+        var track = times.Select(t => new StonexPose(new((float)Math.Clamp(t - 10, 0, 280), 0, 0), Quaternion.Identity)).ToArray();
+        var vertical = new Vector3d(.01, 0, 1).Normalized();
+        var force = Enumerable.Repeat(9.81 * vertical, times.Length - 1).ToArray();
+        // A 1 m/s velocity change straddles the two midpoints at each end of the drive.
+        force[49] += 2.5 * Vector3d.UnitX;
+        force[50] += 2.5 * Vector3d.UnitX;
+        force[1449] -= 2.5 * Vector3d.UnitX;
+        force[1450] -= 2.5 * Vector3d.UnitX;
+        var dz = StonexMotionHeight.Integrate(track, times, Vector3d.UnitZ, force, default);
+        var localDz = StonexMotionHeight.Integrate(track, times, Vector3d.UnitZ, force, default, StonexMotionHeight.LocalSigma);
+        check("Local motion height preserves stops and integrates a known tilt",
+            localDz != null && localDz[50] == 0 && localDz[^1] == localDz[^51] &&
+            Math.Abs(localDz[^1] - 280 * vertical.X) < .0001, "");
+        check("Motion height integrates projected travel without accumulating drift at rest",
+            dz != null && dz[0] == 0 && dz[50] == 0 && Math.Abs(dz[^1] - 280 * vertical.X) < 1e-5 &&
+            dz[^1] == dz[^51], "");
+
+        // A vehicle accelerating on level ground must not acquire a slope.
+        for (int i = 0; i < track.Length; i++)
+            track[i] = new(new((float)(.01 * times[i] * times[i]), 0, 0), Quaternion.Identity);
+        Array.Fill(force, new Vector3d(.02, 0, 9.81));
+        dz = StonexMotionHeight.Integrate(track, times, Vector3d.UnitZ, force, default);
+        check("Motion height cancels sustained acceleration inside the full Gaussian window",
+            dz != null && Math.Abs(dz[1200] - dz[300]) < .003, "");
+
+        bool cancelled = false;
+        try { StonexMotionHeight.Integrate(track, times, Vector3d.UnitZ, force, new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        force[200] = new(double.NaN, 0, 0);
+        var invalid = StonexMotionHeight.Integrate(track, times, Vector3d.UnitZ, force, default);
+        force[200] = force[0];
+        times[200] += .05;
+        check("Motion height rejects invalid gravity, irregular sampling and cancellation",
+            cancelled && invalid == null && StonexMotionHeight.Integrate(track, times, Vector3d.UnitZ, force, default) == null, "");
     }
 
     private static void CheckGyroBiasFilter(Action<string, bool, string> check)

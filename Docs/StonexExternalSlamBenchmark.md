@@ -529,6 +529,187 @@ dotnet $bin --stonex-weighted-hybrid $firstPassDirectory $adaptiveCsv $planeCsv 
 ```
 
 
+### Közös kulcspózok az SN57/002 felvételen (2026-12-15)
+
+A `JointGnss` kísérleti célja az 1 m alatti térbeli RMS volt a bemért jeltárcsák pályabecslésbe vonása nélkül. A hat tárcsán mért eredmény **0,9397 m**, ebből a vízszintes RMS 0,5644 m, a magassági 0,7513 m. A `WeightedHybridGnss` változathoz viszonyítva a térbeli hiba 15,1%-kal, a vízszintes 31,8%-kal csökkent. A magassági hiba 1,5 cm-rel nőtt.
+
+| Módszer | Vízszintes (m) | Magassági (m) | Térbeli (m) | Legnagyobb 3D hiba (m) |
+|---|---:|---:|---:|---:|
+| VehicleTurnDenseGnss | 0,781 | 0,890 | 1,184 | 1,849 |
+| WeightedHybridGnss | 0,827 | 0,736 | 1,107 | 1,267 |
+| Közös, azonos súly mindhárom irányban | 0,562 | 0,841 | 1,012 | 1,421 |
+| JointGnss, IMU-val súlyozott magasság | 0,564 | 0,751 | **0,940** | 1,219 |
+
+**Becslés.** A [kulcspózok közös optimalizálása](../Source/CloudScope.Core/Loading/Stonex/StonexJointKeyframes.cs) az ugyanabból a mérésből előállított 0,2 s-os súlyozott hibrid és 0,1 s-os sűrű járműpályát használja. Az álló szakaszok túlsúlyának elkerülésére a súlyozott ágon körülbelül 10 méterenként választunk kulcspózt. Mindkét pályát azonos időpontra interpoláljuk. A 463 kulcspózon léptékváltoztatás nélküli, merev 3D illesztéssel közös helyi keretbe hozzuk a két pályát. Ekkor a pályák közti 3D RMS 1,038 m. Ez a két becslés egymástól való eltérése.
+
+A kulcspózok helyzeti korrekcióit együtt számítjuk, a szomszédos korrekciók különbségét 20 m-es simítási hosszal büntetjük. A vízszintes komponensekben a két pálya egyenlő súlyú. A magassághoz a megállási blokkok közepén a két orientációval külön-külön helyi rendszerbe forgatjuk a gyorsulásmérőből kapott egységvektort. Az átlagos függőlegestől vett eltérés RMS-e a hibrid ágon 2,73 mrad, a sűrű ágon 16,26 mrad. A négyzetes eltérések átlagához hozzáadjuk a megállási modell 3 mrad-os zajának négyzetét. Így a fordított variancia szerinti magassági súly a sűrű ágon 5,67%, a hibrid ágon 94,33%. Ez a függőlegessel való egyezésből becsült súly, a két ág hibái korrelálhatnak.
+
+A korrekciót a megtett út szerint interpoláljuk. A hibrid ág orientációja és kezdőpontja megmarad, állás közben a korrekció állandó. A legnagyobb helyzeti korrekció 0,871 m. A program rövid, közel egyenes vagy egymással nem összhangban mozgó pályák esetén elveti a közös becslést.
+
+**Ellenőrzés.** A SLAM-becslés bemenete a két pálya és a megállási IMU-adat. A bemért tárcsák, a gyári pálya és a gyári pontfelhő csak a már elkészült pálya ellenőrzésében szerepelnek. Az eredeti hat tárcsát újra megkerestük a nyers lézerpontokban, mindegyiket egyszer kihagytuk az öt másik tárcsán végzett merev 3D EOV-illesztésből, rögzített léptékkel. A hat térbeli hiba a 49, 3, 19, 27, 31 és 45 azonosítók sorrendjében 0,788 / 0,468 / 1,211 / 0,975 / 0,745 / 1,219 m. A középpontokból külön SVD-alapú számítással ellenőriztük a táblázatot.
+
+Az azonos súlyú kísérlet után a magassági eltérés miatt külön IMU-súlyozást vezettünk be. Az útvonal és az előző tárcsaeredmények ismertek voltak. A tárcsákból sem pozíciókényszert, sem súlyt nem számoltunk. Az eredmény erre az egy felvételre vonatkozik. A 0,940 m a kihagyott pontok RMS-e a többi ponttal végzett tájékozás után, a GNSS önálló abszolút EOV-pontosságát ez a vizsgálat nem méri.
+
+[Összesített eredmények](Reference/Jeltarcsak/sn57_joint_summary.csv) · [Tárcsánkénti eltérések](Reference/Jeltarcsak/sn57_joint_errors.csv) · [Újramért tárcsaközéppontok](Reference/Jeltarcsak/sn57_joint_targets.csv)
+
+**Megismétlés.** Az SN57/002 kísérletben a két teljes pálya mentett köztes feldolgozásaiból indultunk. A GNSS-korrekciók, a súlyozott hibrid és a közös becslés megismétlése bájtra azonos fájlokat adott. A teljes nyers LiDAR-regisztrációt ebben a kísérletben nem futtattuk újra. A `$bin` a Release-ben fordított `CloudScope.CommandChecks.dll` elérési útja.
+
+```powershell
+$weighted = 'artifacts/WeightedHybrid_20261215/57_002_weighted.csv'
+$dense = 'artifacts/GnssCourseStudy/57_refit_course.csv'
+$stops = 'artifacts/FactoryReplay/dense57/stationary_imu.csv'
+dotnet $bin --stonex-joint-keyframes $weighted $dense $stops $outputCsv
+```
+
+A `$stops` elhagyása a külön azonos súlyú kontrollt adja. A teljes nyers feldolgozás parancsa `STONEXSLAM <felvétel> <új kimenet> 0 0 JointGnss`. Ez a súlyozott hibrid mellett egy további sűrű LiDAR-menetet is futtat a pontfelhő előállítása előtt.
+
+
+### Menet közbeni magasságkorrekció (2026-12-15)
+
+Az SN57/002 hat jeltárcsáján a `MotionGnss` **0,655 m térbeli RMS-t** adott. A `JointGnss` 0,940 m-es eredményéhez képest ez 0,285 m (30,3%) javulás. A magassági RMS 0,751-ről 0,243 m-re csökkent (67,6%), a vízszintes 0,564-ről 0,608 m-re nőtt (7,8%). Mind a hat térbeli hiba 1 m alatti. A legnagyobb eltérés a 49-es tárcsán 0,8905 m. A 19-es és a 45-ös tárcsa előjeles magassági hibája +1,151 és +1,142 m-ről +0,236 és +0,380 m-re csökkent.
+
+**Eljárás.** A [magasságkorrekció](../Source/CloudScope.Core/Loading/Stonex/StonexMotionHeight.cs) bemenete az `AdaptiveGnss` pálya, a kalibráció és az I2000 nyers gyorsulásmérése. A [közös kulcspózok](../Source/CloudScope.Core/Loading/Stonex/StonexJointKeyframes.cs) vízszintes megoldásához a `VehicleTurnDenseGnss` pályát is használjuk. A külön pont–sík menet kimarad.
+
+1. Az egymást követő pózok között idő szerint átlagoljuk a fajlagos erőt. Az IMU szerelési forgatásával és az időköz közepére interpolált orientációval a helyi térképrendszerbe forgatjuk. A helyzetkülönbségből ugyanarra az időközre sebességet számolunk.
+2. A fajlagos erő és a sebesség simításához ugyanazt a 15 s szórású, kétoldalt 60 s-ig számított Gauss-szűrőt használjuk. A széleken a legközelebbi mintával folytatjuk a jelet. A simított fajlagos erőből kivonjuk a simított sebesség idő szerinti deriváltját. A deriváltat a szűrő súlyain keresztül számoljuk.
+3. A maradék egységvektora adja a pillanatnyi felfelé irányt. A lépés erre vett vetületéből kivonjuk a megállási függőlegesre vett vetületét. A különbségeket összegezzük, és a megállási függőleges mentén alkalmazzuk. Álló helyzetben a nulla lépéshez nulla növekmény tartozik. Az első pozíció és az adaptív orientációk megmaradnak.
+4. A sűrű pálya csak a vízszintes korrekcióban kap 50% súlyt. A közös becslés korábbi feltételei mellett legalább 60 s-nyi szabályos mintavétel és folytonos IMU-lefedés kell. Ha a simított maradék nagysága legalább 0,3 m/s²-rel eltér a 9,80665 m/s² értéktől, vagy az egységvektorok különbségének hossza eléri a 0,05-öt, a teljes korrekció kimarad. A nyers feldolgozás ilyenkor megtartja az adaptív pályát és jelzi az okot.
+
+**Visszamérés.** A táblázat celláiban a vízszintes / magassági / térbeli RMS szerepel méterben. Minden sorban ugyanazokat a tárcsákat értékeltük. Az összesített RMS az összes kihagyott pont négyzetes hibájából készült.
+
+| Felvétel | Tárcsák | WeightedHybridGnss | JointGnss | MotionGnss | Csak mozgáskorrekció, sűrű ág nélkül |
+|---|---:|---:|---:|---:|---:|
+| SN56/002 | 7 | 0,119 / 0,243 / 0,271 | 0,323 / 0,180 / 0,370 | 0,326 / 0,099 / 0,340 | 0,118 / 0,138 / 0,181 |
+| SN56/003 | 5 | 0,211 / 0,037 / 0,215 | 0,253 / 0,110 / 0,276 | 0,253 / 0,017 / 0,253 | 0,211 / 0,015 / 0,212 |
+| SN56/004 | 6 | 0,439 / 0,330 / 0,549 | 0,383 / 0,367 / 0,531 | 0,362 / 0,367 / 0,515 | 0,418 / 0,387 / 0,569 |
+| SN57/002 | 6 | 0,827 / 0,736 / 1,107 | 0,564 / 0,751 / 0,940 | 0,608 / 0,243 / 0,655 | 0,837 / 0,249 / 0,873 |
+| Összesen | 24 | 0,482 / 0,424 / 0,643 | 0,400 / 0,432 / 0,589 | 0,412 / 0,227 / 0,470 | 0,482 / 0,242 / 0,539 |
+
+Az új mód a `JointGnss` térbeli hibáját mind a négy meneten csökkentette. A sűrű ág az SN57/002-n és az SN56/004-en segített, az SN56/002-n és /003-on rontott. Az utóbbi kettőn a `WeightedHybridGnss` is jobb térbeli eredményt adott a teljes `MotionGnss` módnál. Az SN56/004-en a gyári pálya 0,458 m térbeli RMS-sel továbbra is pontosabb. A 28-as tárcsa 1,027 m-es hibája a `MotionGnss` egyetlen 1 m feletti eltérése a 24 mérésben. A következő vizsgálatban érdemes a sűrű ág vízszintes súlyát független érzékelőadatokkal ellenőrizni.
+
+Az SN57/002-n egy további kontrollban a `JointGnss` pályán csak a megállások függőlegeseit interpoláltuk az időben a pásztázások közötti időközök közepére, és a lépések vetületkülönbségeit összegeztük (`StopIntegral`). Ez 0,600 / 0,412 / 0,728 m-t adott. A folyamatos IMU-val végzett kísérletben a kiinduló pálya is változott, így a két eredmény különbségét nem lehet kizárólag a menet közbeni IMU-nak tulajdonítani.
+
+**Az értékelés határai.** A pályabecslés nem kapott tárcsakoordinátákat, gyári pályát vagy gyári pontfelhőt. A korábban gyári LAS-adatok segítségével meghatározott [szerelési kalibráció](../Source/CloudScope.Core/Loading/Stonex/StonexMountCalibration.cs) változatlan maradt. Az elkészült pályák ellenőrzéséhez a gyári időablakokban újra megkerestük a tárcsaközépeket a nyers lézerpontokból. A kihagyott tárcsa hibáját a többi alapján végzett, rögzített léptékű merev 3D EOV-illesztés után mértük. Ez a pálya alakjának ellenőrzése. Önálló abszolút GNSS-pontosságot nem mér. Az SN57/002 ismert fejlesztési felvétel, az eredményei több kísérlet összevetéséből származnak. A három SN56-felvételen ugyanazzal a szűrővel és súlyozással futott a program.
+
+**Érzékenység a tájékozó pontokra.** Az SN57/002-n mind a [15 tárcsapárt](Reference/Jeltarcsak/sn57_motion_pairs.csv) külön is kihagytuk az EOV-illesztésből. A fennmaradó négy ponttal tájékozva a 30 előrejelzett térbeli eltérés RMS-e a `JointGnss` esetében 2,377 m, a `MotionGnss` esetében 0,955 m. Az új mód 13 párnál javított. A legérzékenyebb eset a két út eleji tárcsa (49 és 3) együttes kihagyása. A négy későbbi pont alapján a két eltérés még az új módban is 3,047 és 2,463 m. Ez a kiegészítő próba ugyanazokat a középpontokat használja. A 0,75 m-es cél az eredeti, egyesével kihagyott tárcsákra teljesült.
+
+Az SN56/003 öt pontja közel egy egyenesre esik. Az SN56/004-en a gyári 26-os találat ismétlési próbája sikertelen volt, így egyik mód RMS-ébe sem került be. Az SN56 külön ellenőrző 27-es tárcsája az RMS-en kívül maradt. A `JointGnss` és a `MotionGnss` térbeli hibája ezen a ponton a három meneten rendre 0,391 → 0,379 m, 0,418 → 0,460 m és 0,391 → 0,278 m. A táblázat minden hibáját külön SVD-alapú merev illesztéssel ellenőriztük.
+
+[Összesített RMS és legnagyobb hibák](Reference/Jeltarcsak/motion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/motion_gnss_targets.csv)
+
+**Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű pályáit, megállási blokkjait és nyers IMU-ját használtuk. A teljes LiDAR-regisztrációt nem ismételtük meg. Mind a négy mentett bemenetből bájtra azonos pálya készült a második futtatáskor. A `$bin` a Release-ben fordított `CloudScope.CommandChecks.dll` elérési útja. A kimenethez új fájlnevet kell megadni.
+
+```powershell
+$survey = 'D:/SLAM_PRJ_002'
+$adaptive = 'artifacts/AdaptiveGnss_20261215/57_002_adaptive.csv'
+$dense = 'artifacts/GnssCourseStudy/57_refit_course.csv'
+$stops = 'artifacts/FactoryReplay/dense57/stationary_imu.csv'
+dotnet $bin --stonex-motion-height $survey $adaptive $dense $stops $outputCsv
+```
+
+A sűrű ág nélküli kontrollhoz (`MotionSingle`) a `$dense` helyén is a `$adaptive` pályát adtuk meg. A két azonos pálya között a vízszintes korrekció nulla. A teljes nyers feldolgozás parancsa `STONEXSLAM <felvétel> <új kimenet> 0 0 MotionGnss`. Az alapértelmezett mód változatlan.
+
+### Adaptív vízszintes pályafúzió (2026-12-15)
+
+A `FusionGnss` a `MotionGnss` magasságbecslését és az adaptív pálya orientációit használja. Két külön döntést hoz az [RMC-pozíciók alapján](../Source/CloudScope.Core/Loading/Stonex/StonexHorizontalFusion.cs). Először a teljes felvételre közös vízszintes súlyt választ. Ezután hosszú pályán ellenőrzi a vízszintes távolságok arányát. A mód választható, az alapbeállítás változatlan.
+
+**A sűrű pálya súlya.** A két becslést közös kulcspózokban mereven illesztjük, majd a korábbi térbeli simítást alkalmazzuk a helyzetkülönbségekre. Az első pozíció rögzített. A program a sűrű ág részesedését 0 és 100% között, 10 százalékpontos lépésekkel vizsgálja. A 0% az adaptív pálya vízszintes helyzetét hagyja meg, az 50% a korábbi keverést adja.
+
+- A vevő és a pályák vízszintes pozícióit azonos időpontokban, 30 másodperces ablakokban átlagoljuk. Ablakonként legalább 15 érvényes RMC-pozíció kell.
+- A perceket sorszámuk szerint körforgásban három csoportba osztjuk. Mindegyiket egyszer kihagyjuk a vízszintes eltolás és elfordulás becsléséből. Az illesztéshez legalább hat, a kiértékeléshez legalább két ablak szükséges, összesen legalább kilenc. A tájékozást minden súlynál és csoportnál újraszámoljuk öt robusztus iterációval.
+- A kihagyott ablakokon a méterben mért vízszintes eltérésből számolt `sqrt(1 + r²) − 1` átlagát vizsgáljuk. A három csoport legjobb súlyának mediánját akkor alkalmazzuk, ha az 50%-os keveréshez képest legalább két csoportban 0,005-nél nagyobb a veszteség csökkenése. Ez döntési küszöb, nem a GNSS mérési pontossága. Gyenge lefedés vagy geometria esetén a `MotionGnss` eredménye marad meg.
+- Ugyanezek az RMC-mérések korábban az irányszög-becslésben is szerepelhettek. A kihagyás csak a vízszintes tájékozásra vonatkozik. A súly kiválasztásához használt GNSS-hibák önmagukban nem igazolják a pontosságjavulást.
+
+**Vízszintes távolságkorrekció.** A kiválasztott súllyal a helyi pályán megkeressük a két legtávolabbi ablak közötti távolságot. Az ennek legalább felét elérő húrokon a GNSS-távolság és a helyi távolság hányadosának mediánja adja a szorzót. A korrekció az első póztól vett vízszintes elmozdulásokra hat. A lézeres távolságmérések és a magassági növekmények változatlanok.
+
+A kísérleti korlát 24–1024 ablak, legalább 2 km kiterjedés és legalább 12 hosszú húr. A korrekció abszolút értéke legfeljebb 1000 ppm. Egy-egy perccsoportot kihagyva a becslésnek mindhárom esetben a teljes korrekció abszolút értékének felénél kisebb eltéréssel kell megismétlődnie. A húrok közös végpontjaik miatt korreláltak. A próba a vízszintes pályára vonatkozik, a műszer távmérőjének kalibrációjára nem ad következtetést.
+
+**SN57/002.** A 76 GNSS-ablak kiterjedése 2787,66 m volt. A 896 hosszú húr mediánja −335,7 ppm korrekciót adott, ez kilométerenként 33,6 cm rövidítés. A perccsoportokat egyenként kihagyva −355,3, −365,1 és −305,2 ppm adódott. A sűrű ág súlya 50% maradt. A csak súlyozást használó kontroll pályája bájtra megegyezik a `MotionGnss` pályájával, így ezen a meneten **a távolságkorrekció adta a javulást**.
+
+A kísérlet előtt ismertük a korábbi tárcsahibákat, és ezekből is láttuk a közös távolságeltérés lehetőségét. A fejlesztés során az SN57/002-n előzetes becsléseket is összevetettünk a tárcsaeredményekkel. A program sem a súlyhoz, sem a távolságkorrekcióhoz nem olvas tárcsakoordinátákat, gyári pályát vagy gyári pontfelhőt. Az új eredmény az ismert felvétel kísérleti eredménye. A távolságkorrekciót másik, legalább 2 km kiterjedésű felvételen még ellenőrizni kell.
+
+**Visszamérés.** A tárcsaközépeket a mentett, időbélyeges nyers lézerpontokból kerestük meg újra. A gyári pálya az ellenőrzés keresési ablakaihoz kellett. Minden tárcsát egyszer kihagytunk a többi alapján végzett, rögzített léptékű merev 3D EOV-illesztésből. Az értékelés nem illesztett további méretarányt. A táblázatban az RMS-értékek méterben szerepelnek.
+
+| Felvétel | Tárcsák | RMC-ablak | Sűrű ág súlya | Vízszintes, Motion → Fusion | Magassági, Motion → Fusion | Térbeli, Motion → Fusion |
+|---|---:|---:|---:|---:|---:|---:|
+| SN56/002 | 7 | 14 | 0% | 0,326 → 0,118 | 0,099 → 0,138 | 0,340 → 0,181 |
+| SN56/003 | 5 | 16 | 0% | 0,253 → 0,211 | 0,017 → 0,015 | 0,253 → 0,212 |
+| SN56/004 | 6 | 11 | 50% | 0,362 → 0,362 | 0,367 → 0,367 | 0,515 → 0,515 |
+| SN57/002 | 6 | 76 | 50% | 0,608 → 0,337 | 0,243 → 0,240 | 0,655 → 0,413 |
+| Összesen | 24 | | | 0,412 → 0,273 | 0,227 → 0,232 | 0,470 → 0,358 |
+
+Az összesített RMS-t a 24 kihagyott pont hibáiból számoltuk. A vízszintes RMS 33,7%-kal, a térbeli 23,8%-kal csökkent, a magassági 2,1%-kal nőtt. Az új módban 21 pont térbeli hibája 0,50 m alatti, korábban 15 ilyen pont volt. A legnagyobb hiba változatlanul 1,027 m az SN56/004 28-as tárcsáján. Ezen a felvételen a gyári pálya 0,458 m térbeli RMS-e kedvezőbb.
+
+Az SN56 három felvételén a távolságkorrekció kimaradt. A 002-n és a 003-on a javulás a vízszintes súlyválasztásból származik. A 002-n a magassági RMS 39 mm-rel nőtt. A 003-on a pontok közel egy egyenesre esnek. A 004-en a gyári 26-os találat ismétlési próbája sikertelen volt, így ezt a pontot mindegyik eredményből kihagytuk. Az RMS-től külön kezelt 27-es tárcsa térbeli hibája a három SN56-felvételen rendre 0,379 → 0,098 m, 0,460 → 0,453 m és 0,278 → 0,278 m. A táblázatot és a külön kontrollpontok hibáit a középpontokból SVD-alapú merev illesztéssel ellenőriztük.
+
+Az SN57/002-n a térbeli RMS 36,9%-kal, a vízszintes 44,6%-kal csökkent. A 49, 3, 19, 27, 31 és 45 azonosítójú tárcsák térbeli hibája rendre 0,314, 0,267, 0,596, 0,304, 0,472 és 0,430 m. A 19-es tárcsa hibája 0,428-ról 0,596 m-re nőtt. A függőleges lépésekre a program nem alkalmazza a vízszintes szorzót. A magassági RMS a tárcsaközéppontok újramérése és a teljes 3D tájékozás miatt ettől még változhat.
+
+Az SN57/002-n a két tárcsát egyszerre kihagyó kiegészítő próbában 15 párból 14 javult. A 30 térbeli eltérés RMS-e 0,955-ről 0,791 m-re csökkent. A 49-es és a 3-as tárcsa együttes kihagyásakor a fennmaradó négy pontból számított tájékozással a két hiba 2,837 és 2,323 m. A 0,50 m-es cél az egyenkénti kihagyásos RMS-re teljesült. A mérésből nem következik ekkora önálló abszolút GNSS-pontosság.
+
+[Összesített RMS](Reference/Jeltarcsak/fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/fusion_gnss_targets.csv) · [Tárcsapárok kihagyása](Reference/Jeltarcsak/sn57_fusion_pairs.csv)
+
+**Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű LiDAR-pályáiból indultunk. Az IMU- és RMC-adatokat újra feldolgoztuk. A teljes nyers LiDAR-regisztrációt nem futtattuk újra. A második futtatás mind a négy meneten bájtra azonos pályát adott. A fenti `MotionGnss` példa bemeneteivel és két új fájlnévvel a teljes korrekció és a csak súlyozást használó kontroll így indítható.
+
+```powershell
+dotnet $bin --stonex-horizontal-fusion $survey $adaptive $dense $stops $outputCsv
+dotnet $bin --stonex-horizontal-fusion $survey $adaptive $dense $stops $weightOnlyCsv --weight-only
+```
+
+A teljes nyers feldolgozás parancsa `STONEXSLAM <felvétel> <új kimenet> 0 0 FusionGnss`. A jelentés kiírja az RMC-ablakok számát, a sűrű ág vízszintes súlyát és a korrekciót ppm-ben.
+
+### Szakaszonkénti vízszintes pályafúzió (2026-12-15)
+
+A `LocalFusionGnss` az SN57/002 hat tárcsáján **0,277 m térbeli RMS-t** adott. Az egyenként kihagyott tárcsákon a 0,30 m-es cél teljesült. A hat tárcsából öt hibája 0,30 m alatti. A legnagyobb eltérés a 19-es ponton 0,440 m. A térbeli hiba mind a hat ponton csökkent.
+
+| SN57/002 változat | Vízszintes RMS (m) | Magassági RMS (m) | Térbeli RMS (m) |
+|---|---:|---:|---:|
+| FusionGnss, teljes menetre közös súly | 0,337 | 0,240 | 0,413 |
+| LocalHorizontal, helyi vízszintes súlyok, 15 s-os magassági simítás | 0,224 | 0,240 | 0,329 |
+| LocalFusionGnss, helyi vízszintes súlyok, 4,8 s-os magassági simítás | 0,224 | 0,163 | 0,277 |
+
+A vízszintes súlyozás önmagában 0,085 m-rel csökkentette a térbeli RMS-t. A rövidebb magassági szűrés további 0,051 m javulást adott. A két időérték a Gauss-szűrő szórása. A szűrőt mindkét oldalon négy szórásig számoljuk.
+
+**Eljárás.** A [helyi becslés](../Source/CloudScope.Core/Loading/Stonex/StonexLocalFusion.cs) a `FusionGnss` teljes menetre meghatározott súlyából és vízszintes méretarányából indul ki. Az SN57/002-n ez 50% és −335,7 ppm. A helyi korrekcióhoz nem illesztünk újabb méretarányt.
+
+1. Az adaptív pálya közel 10 m-enként felvett kulcspózainál az 50 m szórással simított érintő adja a menetirányt. Erre merőlegesen külön számoljuk az oldalirányú súlyt. Ha az érintő iránya bizonytalan, a helyi súly a teljes menetre számított értéken marad.
+2. A 30 másodperces ablakokra átlagolt RMC-pozíciókat mereven illesztjük a vízszintes pályához. Az illesztési maradékból és a két pálya különbségéből levonjuk a 180 s szórással simított trendet. Mindkét jelet felbontjuk menetirányú és oldalirányú összetevőkre.
+3. Irányonként 90 s szórással átlagoljuk a két jel súlyozott szorzatát és a pályakülönbség súlyozott négyzetét. Az előbbit elosztjuk az utóbbi 0,125 m²-rel növelt értékével. A nagy GNSS-maradékok kisebb súlyt kapnak. Így a súlyváltozás kevésbé érzékeny a zajra, ha a két pálya közel azonos. A sűrű ág részesedése 0 és 100% között marad.
+4. A súlyokat megtett út szerint interpoláljuk. A két pálya középértéktől megtisztított eltéréséből számolt helyi korrekciót 50 m szórással simítjuk, majd az első értéket kivonjuk. Álló helyzetben nincs további eltolódás. A pálya orientációit megtartjuk.
+5. Legalább 18 egymást követő félperces RMC-ablak szükséges. A helyi korrekciót elvetjük, ha a változása két szomszédos kulcspóz között eléri a lépés 1%-át. Ha kimarad a helyi becslés, a `FusionGnss` teljes menetre számolt eredménye és 15 s-os magassági szűrője marad érvényben. Elfogadott helyi korrekciónál a [magasságbecslés](../Source/CloudScope.Core/Loading/Stonex/StonexMotionHeight.cs) egy megállási IMU-blokk hosszával, 4,8 s szórással is követi a függőleges változását. Ha ez az IMU-ellenőrzés sikertelen, a program újra megpróbálja a 15 s-os szűrést.
+
+Az SN57/002-n 76 RMC-ablakkal és 463 kulcspózzal a sűrű pálya részesedése menetirányban 6,8–70,2%, oldalirányban 11,5–100,0% között változott. A súlyokat és a helyi korrekciót a nyers feldolgozás `local_weights.csv` fájlba írja. Az utolsó három oszlop a globális keveréshez hozzáadott eltolást tartalmazza a helyi térképrendszerben, a közös vízszintes méretarány alkalmazása előtt.
+
+**Négy felvétel.** Az RMS-ek méterben szerepelnek. Ugyanazokat a tárcsákat hagytuk ki egyenként a rögzített léptékű merev 3D EOV-illesztésből, mint az előző vizsgálatban.
+
+| Felvétel | Tárcsák | RMC-ablak | Vízszintes, Fusion → Local | Magassági, Fusion → Local | Térbeli, Fusion → Local |
+|---|---:|---:|---:|---:|---:|
+| SN56/002 | 7 | 14 | 0,118 → 0,118 | 0,138 → 0,138 | 0,181 → 0,181 |
+| SN56/003 | 5 | 16 | 0,211 → 0,211 | 0,015 → 0,015 | 0,212 → 0,212 |
+| SN56/004 | 6 | 11 | 0,362 → 0,362 | 0,367 → 0,367 | 0,515 → 0,515 |
+| SN57/002 | 6 | 76 | 0,337 → 0,224 | 0,240 → 0,163 | 0,413 → 0,277 |
+| Összesen | 24 | | 0,273 → 0,242 | 0,232 → 0,214 | 0,358 → 0,323 |
+
+A 24 egyenként kihagyott pont térbeli RMS-e 9,6%-kal csökkent. A 0,30 m-nél kisebb térbeli hibák száma 15-ről 19-re nőtt.
+
+Az SN56 három rövidebb felvételén a helyi becsléshez kevés volt az ablak. Mindhárom pálya bájtra azonos a `FusionGnss` pályájával, így ezek a futások a visszaállást ellenőrzik. Az új helyi eljárás hatása egyedül az SN57/002-n mérhető. Az SN56/004-en továbbra is kimarad a gyári ellenőrzésben bizonytalan 26-os találat. Az SN56 külön ellenőrző 27-es tárcsái nincsenek benne az összesítésben.
+
+**Érzékenység és korlátok.** A pályabecslés csak a két saját odometriai pályát, a kalibrációt és az IMU-, illetve GNSS-megfigyeléseket használja. A gyári pálya az ellenőrzés időablakainak kijelöléséhez kell. A bemért tárcsák nem vesznek részt a pálya vagy a súlyok kiszámításában. A szűrési lehetőségeket az ismert SN57/002 felvételen, előzetes tárcsaeredményeket is összevetve választottuk ki. A paraméterek általánosíthatóságát másik hosszú felvételen kell ellenőrizni.
+
+Az SN57/002-n két tárcsát egyszerre kihagyva mind a 15 pár térbeli RMS-e csökkent. A 30 kihagyott eltérés RMS-e 0,791-ről 0,518 m-re javult. A 49-es és a 3-as tárcsa együttes kihagyásakor a többi négy tárcsából visszaszámított két hiba 1,821 és 1,516 m. Az egyenkénti kihagyással mért 0,277 m a pálya alakját jellemzi az öt másik tárcsával végzett tájékozás után. Az önálló abszolút GNSS-pontosságot ez a próba nem méri.
+
+[Összesített RMS](Reference/Jeltarcsak/local_fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/local_fusion_gnss_targets.csv) · [Mind a 15 kihagyott tárcsapár](Reference/Jeltarcsak/sn57_local_fusion_pairs.csv)
+
+**Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű pályájával, a nyers IMU- és RMC-adatokkal futtattuk az új becslést. A teljes nyers LiDAR-regisztrációt nem ismételtük meg. Az időbélyeges nyers lézerpontokból újra megkerestük a tárcsaközéppontokat, és az eredményeket külön SVD-alapú merev illesztéssel ellenőriztük. A második futtatás bájtra azonos pályákat és az SN57/002-n azonos helyi súlyokat adott.
+
+A `MotionGnss` példánál megadott bemenetekkel és új kimeneti fájlnevekkel a teljes változat és a kizárólag helyi vízszintes korrekciót használó kontroll így indítható.
+
+```powershell
+dotnet $bin --stonex-local-fusion $survey $adaptive $dense $stops $outputCsv
+dotnet $bin --stonex-local-fusion $survey $adaptive $dense $stops $horizontalOnlyCsv --horizontal-only
+```
+
+A mentett pályás futásnál a helyi súlyok fájlneve a kimeneti fájlnévhez fűzött `.weights.csv`. A teljes nyers feldolgozás parancsa `STONEXSLAM <felvétel> <új kimenet> 0 0 LocalFusionGnss`. A mód kísérleti, az alapbeállítás változatlan.
+
 ## További gyári adatok a felvételek mellett
 
 Az SN56/002 GOpost-projekt `Ultra_teszt_leNORTK/temp/IMUPOS.bin` állománya 106 603 darab 176 bájtos rekordot tartalmaz. Egy rekord 22 little-endian `float64` értékből áll. A medián mintaköz 4 ms. A rekord első mezője a hét másodperce, az 1–3. index a `yaw, pitch, roll` radiánban, a 4–6. index a térképrendszerbeli sebesség, a 7–9. index a pozíció. A sebességet 100 ms-on differenciált pozícióval ellenőriztük, tengelyenként 0,005–0,009 m/s RMS-eltéréssel. A gyártó kézikönyve az `HF_odometry.txt` állományt nagyfrekvenciás odometriaként, az `optimised_odometry.txt` állományt optimalizált odometriaként írja le. [GOpost kézikönyv](H:/_STONEX/X200GO_szoftverek/GOpost_UserGuide.pdf)

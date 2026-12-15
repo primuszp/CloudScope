@@ -6,6 +6,7 @@
 // run anywhere the solution builds.
 
 using CloudScope.Commands;
+using CloudScope.Loading.Stonex;
 using CloudScope;
 using CloudScope.Ui.Commands;
 using CloudScope.Sections;
@@ -39,9 +40,52 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
-if (args is ["--stonex-joint-keyframes", var weightedTrack, var denseTrack, var jointOutput])
+if (args is ["--stonex-local-fusion", ..])
 {
-    try { StonexSlamChecks.JointKeyframes(weightedTrack, denseTrack, jointOutput); return 0; }
+    if (args.Length != 6 && !(args.Length == 7 && args[6] == "--horizontal-only"))
+    {
+        Console.Error.WriteLine("--stonex-local-fusion <survey> <adaptive.csv> <dense.csv> <stationary_imu.csv> <output.csv> [--horizontal-only]");
+        return 2;
+    }
+    try
+    {
+        StonexSlamChecks.JointKeyframes(args[2], args[3], args[5], args[4], args[1], fusion: true,
+            localMode: args.Length == 6 ? StonexLocalMode.Full : StonexLocalMode.HorizontalOnly);
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-horizontal-fusion", ..])
+{
+    if (args.Length != 6 && !(args.Length == 7 && args[6] == "--weight-only"))
+    {
+        Console.Error.WriteLine("--stonex-horizontal-fusion <survey> <adaptive.csv> <dense.csv> <stationary_imu.csv> <output.csv> [--weight-only]");
+        return 2;
+    }
+    try { StonexSlamChecks.JointKeyframes(args[2], args[3], args[5], args[4], args[1], fusion: true, allowScale: args.Length == 6); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-motion-height", ..])
+{
+    if (args.Length != 6)
+    {
+        Console.Error.WriteLine("--stonex-motion-height <survey> <adaptive.csv> <dense.csv> <stationary_imu.csv> <output.csv>");
+        return 2;
+    }
+    try { StonexSlamChecks.JointKeyframes(args[2], args[3], args[5], args[4], args[1]); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-joint-keyframes", ..])
+{
+    if (args.Length is not (4 or 5))
+    {
+        Console.Error.WriteLine("--stonex-joint-keyframes <weighted.csv> <dense.csv> [stationary_imu.csv] <output.csv> (omit IMU for equal weights)");
+        return 2;
+    }
+    try { StonexSlamChecks.JointKeyframes(args[1], args[2], args[^1], args.Length == 5 ? args[3] : null); return 0; }
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
 }
 
@@ -134,7 +178,7 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     bool traceRotations = args is ["--stonex-replay", _, _, _, _, _, "--trace-rotations"];
     if (args.Length != count && !traceRotations)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|GyroAttitude|GyroBiasFilter|GyroSmoothed|GyroSmoothedGnss|AdaptiveGnss|HybridGnss|WeightedHybridGnss|GOpost|GOpostSlow|GOpostFast|GOpostPlane|VehicleTurnPlane|VehicleTurnLevel|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
+        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|GyroAttitude|GyroBiasFilter|GyroSmoothed|GyroSmoothedGnss|AdaptiveGnss|HybridGnss|WeightedHybridGnss|JointGnss|MotionGnss|FusionGnss|LocalFusionGnss|GOpost|GOpostSlow|GOpostFast|GOpostPlane|VehicleTurnPlane|VehicleTurnLevel|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
         string traceOption = args[0] == "--stonex-replay" ? " [--trace-rotations (VehicleTurn modes)]" : "";
         Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}{traceOption}");
         return 2;

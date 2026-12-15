@@ -97,6 +97,7 @@ public sealed partial class ViewerController
                 (options.ReadGyro ? $"Gyro coverage {result.GyroCoveredScans:N0}/{result.Scans:N0} scans. " : "") +
                 DescribeBias(result) + (result.AdaptiveGnssReport is { } report ? report + " " : "") +
                 (result.HybridReport is { } hybrid ? hybrid + " " : "") +
+                (result.KeyframeReport is { } joint ? joint + " " : "") +
                 (options.UseGnssCourse ? $"Applied GNSS drift {result.GnssDriftDegreesPer1000Seconds:F3} deg/1000 moving seconds. " : "") +
                 (options.UseSurfaceFusion ? $"Surface refined {result.SurfaceRefinedScans:N0} scans, {result.SurfaceScansWithoutPlanes:N0} without planar support. " : "") +
                 (options.UsesVehicleEstimator ? $"{(options.UseVehicleTurn ? "VehicleTurn" : "Vehicle")} gyro refinement on {result.VehicleRefinedScans} scans. " : "") +

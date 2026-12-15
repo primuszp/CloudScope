@@ -49,9 +49,18 @@ public sealed record StonexSlamOptions
     public bool AdaptiveGnss { get; private init; }
     public bool HybridRegistration { get; private init; }
     public bool AdaptivePlaneWeights { get; private init; }
+    public bool JointKeyframes { get; private init; }
+    public bool MotionHeight { get; private init; }
+    public bool HorizontalFusion { get; private init; }
+    public bool LocalFusion { get; private init; }
+    public StonexSlamOptions WithLocalFusion() => WithHorizontalFusion() with { LocalFusion = true };
+    public StonexSlamOptions WithHorizontalFusion() => WithMotionHeight() with { HorizontalFusion = true };
+    public StonexSlamOptions WithMotionHeight() => WithAdaptiveGnss() with { JointKeyframes = true, MotionHeight = true };
+    public StonexSlamOptions WithJointKeyframes() => WithAdaptiveGnss(weighted: true) with { JointKeyframes = true };
     public StonexSlamOptions WithAdaptiveGnss(bool hybrid = false, bool weighted = false) => this with
     {
-        UseGyroBiasSmoother = true, AdaptiveGnss = true, HybridRegistration = hybrid || weighted, AdaptivePlaneWeights = weighted
+        UseGyroBiasSmoother = true, AdaptiveGnss = true, HybridRegistration = hybrid || weighted,
+        AdaptivePlaneWeights = weighted, JointKeyframes = false, MotionHeight = false, HorizontalFusion = false, LocalFusion = false
     };
     // Rotate the finished trajectory as one rigid body so the duration-weighted stop vertical is world up.
     public bool UseGlobalStopLevel { get; init; }
@@ -89,6 +98,8 @@ public readonly record struct StonexSlamResult(int Points, int Scans, int Statio
     public string? AdaptiveGnssReport => AdaptiveFit?.ToString();
     internal StonexHybridFit? HybridFit { get; init; }
     public string? HybridReport => HybridFit?.ToString();
+    internal StonexKeyframeFit? KeyframeFit { get; init; }
+    public string? KeyframeReport => KeyframeFit?.ToString();
 }
 
 /// <summary>Experimental local LiDAR SLAM for the observed Stonex X200GO raw recording layout.</summary>
@@ -156,8 +167,11 @@ public static class StonexSlam
             throw new IOException("Choose a new or empty Stonex SLAM output directory.");
         IReadOnlyList<StonexSmootherScan>? firstPass = null;
         StonexPose[]? planeTrack = null;
+        (StonexPose[] Track, double[] Times)? dense = null;
+        StonexKeyframeFit? keyframeFit = null;
         StonexHybridFit? hybridFit = null;
-        int finalPassStart = options.HybridRegistration ? 25 : 45;
+        int firstEnd = options.JointKeyframes ? 15 : options.HybridRegistration ? 25 : 45;
+        int finalPassStart = firstEnd;
         IReadOnlyList<StonexStationaryBlock> blocks = [];
         var first = options with
         {
@@ -168,7 +182,7 @@ public static class StonexSlam
         try
         {
             ReconstructCore(rawDirectory, Path.Combine(scratch.FullName, "pass1"), first,
-                new Progress<int>(p => progress?.Report(p * (options.HybridRegistration ? 25 : 45) / 100)), cancellation,
+                new Progress<int>(p => progress?.Report(p * firstEnd / 100)), cancellation,
                 (scans, stops) => { firstPass = scans; blocks = stops; });
             if (options.HybridRegistration && firstPass is { Count: >= 2 } &&
                 StonexGnssCourse.HasStopCoverage(firstPass.Select(s => s.End).ToArray(), blocks))
@@ -177,20 +191,33 @@ public static class StonexSlam
                 {
                     UseGyroBiasSmoother = false, UseVehicleTurn = true, UsePlaneRegistration = true, TrajectoryOnly = true
                 };
+                int planeEnd = options.JointKeyframes ? 40 : 70;
                 var planeResult = ReconstructCore(rawDirectory, Path.Combine(scratch.FullName, "planes"), planeOptions,
-                    new Progress<int>(p => progress?.Report(25 + p * 45 / 100)), cancellation,
+                    new Progress<int>(p => progress?.Report(firstEnd + p * (planeEnd - firstEnd) / 100)), cancellation,
                     (scans, _) =>
                     {
                         if (scans.Count != firstPass.Count || scans.Where((s, i) => s.End != firstPass[i].End).Any())
                             throw new InvalidDataException("Hybrid passes must share scan times.");
                         planeTrack = scans.Select(ToPose).ToArray();
                     });
-                finalPassStart = 70;
+                finalPassStart = planeEnd;
                 if (planeResult.SurfaceRefinedScans == 0)
                 {
                     planeTrack = null;
                     hybridFit = new("no usable plane matches");
                 }
+            }
+            if (options.JointKeyframes && firstPass is { Count: >= 2 })
+            {
+                int start = finalPassStart;
+                var denseOptions = options.WithDenseGnssCourse() with
+                {
+                    UseGyroBiasSmoother = false, TrajectoryOnly = true
+                };
+                ReconstructCore(rawDirectory, Path.Combine(scratch.FullName, "dense"), denseOptions,
+                    new Progress<int>(p => progress?.Report(start + p * (80 - start) / 100)), cancellation,
+                    (scans, _) => dense = (scans.Select(ToPose).ToArray(), scans.Select(s => s.End).ToArray()));
+                finalPassStart = 80;
             }
         }
         finally
@@ -217,6 +244,10 @@ public static class StonexSlam
                 if (options.HybridRegistration)
                     hybridFit ??= planeTrack == null ? new("insufficient stop coverage") :
                         StonexHybridRegistration.Refine(track, planeTrack, times, blocks, cancellation, planeSupport?.Complete());
+                if (dense is { } other)
+                    keyframeFit = StonexJointKeyframes.Refine(track, times, other.Track, other.Times, blocks, cancellation,
+                        options.MotionHeight ? rawDirectory : null, options.HorizontalFusion ? fixes : null,
+                        localMode: options.LocalFusion ? StonexLocalMode.Full : StonexLocalMode.Off);
                 return fit;
             };
         }
@@ -230,6 +261,7 @@ public static class StonexSlam
             new Progress<int>(p => progress?.Report(finalPassStart + p * (100 - finalPassStart) / 100)),
             cancellation, null, refine, planeSupport);
         hybridFit?.Weights?.Write(Path.Combine(output, "hybrid_weights.csv"), cancellation);
+        keyframeFit?.Horizontal?.Local?.Write(Path.Combine(output, "local_weights.csv"), cancellation);
         using (var writer = new StreamWriter(Path.Combine(output, "gyro_bias_schedule.csv")))
         {
             writer.WriteLine("unix_time_utc,bx_rad_s,by_rad_s,bz_rad_s");
@@ -239,7 +271,7 @@ public static class StonexSlam
                 writer.WriteLine(FormattableString.Invariant($"{schedule.Knots[k]:F6},{b.X:R},{b.Y:R},{b.Z:R}"));
             }
         }
-        return result with { GravityBlocks = blocks.Count, BiasSchedule = schedule, HybridFit = hybridFit };
+        return result with { GravityBlocks = blocks.Count, BiasSchedule = schedule, HybridFit = hybridFit, KeyframeFit = keyframeFit };
 
         static StonexPose ToPose(StonexSmootherScan s) =>
             new((Vector3)s.Position, new Quaternion((Vector3)s.Orientation.Xyz, (float)s.Orientation.W));
