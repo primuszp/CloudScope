@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="hu">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudScope · Stonex járműmaszk</title>
+<style>
+*{box-sizing:border-box}
+body{background:#121920;color:#e9f1f5;font:16px/1.5 system-ui;margin:2.5% auto;padding:0 3%;max-width:1640px}
+header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(22px,3vw,34px);margin:0 auto 0 0}
+p{color:#c3d2db;margin:.75em 0}
+button{color:inherit;background:#253643;border:1px solid #536a78;border-radius:6px;padding:.65em 1em;font:inherit;cursor:pointer}
+#save{background:#74dfc8;border-color:#74dfc8;color:#11292c;font-weight:650}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:18px;margin:20px 0}
+section{background:#1b2731;border-radius:10px;overflow:hidden}
+h2{font-size:16px;margin:10px 16px}
+svg{display:block;width:100%;touch-action:none}
+polygon{fill:#ff4d44;fill-opacity:.38;stroke:#ff7361;stroke-width:3}
+circle{fill:white;stroke:#182733;stroke-width:2;cursor:grab}
+circle:active{cursor:grabbing}
+.hidden g{visibility:hidden}
+code{color:#80ead9}
+</style>
+<header><h1>Stonex járműmaszk</h1>
+<nav><button id="toggle">Maszk elrejtése</button><button id="reset">Alaphelyzet</button>
+<button id="save">Maszk letöltése</button></nav></header>
+<p>A piros területekről a program nem vesz színt. Húzd a fehér pontokat a karosszéria és a tartók szélén túlra.
+Hagyj rá néhány képpontot. A vonalak ne keresztezzék egymást.</p>
+<main>
+<section><h2>1. kamera · bal</h2>
+<svg viewBox="0 0 1000 1000" id="corcam_1">
+<image href="data:image/jpeg;base64,CAMERA_1_JPEG" width="1000" height="1000"/><g/></svg></section>
+<section><h2>2. kamera · jobb</h2>
+<svg viewBox="0 0 1000 1000" id="corcam_2">
+<image href="data:image/jpeg;base64,CAMERA_2_JPEG" width="1000" height="1000"/><g/></svg></section>
+</main>
+<p>Mindkét videóban a FRAME_INDEX. képkocka látható, nullától számozva. A letöltött fájlt mentsd
+a felvétel <code>COLOR_CAM/vehicle-mask.json</code> útvonalára, majd futtasd a <code>STONEXCOLOR</code> parancsot.</p>
+<script>
+const original = MASK_JSON;
+let masks = structuredClone(original);
+function draw(svg) {
+    const layer = svg.querySelector('g');
+    layer.replaceChildren();
+    function shape(name) {
+        const node = document.createElementNS(svg.namespaceURI, name);
+        layer.append(node);
+        return node;
+    }
+    for (const vertices of masks[svg.id]) {
+        const polygon = shape('polygon');
+        const handles = vertices.map(() => shape('circle'));
+        function update() {
+            polygon.setAttribute('points', vertices.map(([x,y]) => [x*1000,y*1000].join(',')).join(' '));
+            handles.forEach((handle,i) => {
+                handle.setAttribute('cx',vertices[i][0]*1000);
+                handle.setAttribute('cy',vertices[i][1]*1000);
+            });
+        }
+        handles.forEach((handle,i) => {
+            handle.setAttribute('r',11);
+            handle.onpointerdown = e => handle.setPointerCapture(e.pointerId);
+            handle.onpointermove = e => {
+                if (!handle.hasPointerCapture(e.pointerId)) return;
+                const p = new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+                vertices[i] = [p.x,p.y].map(v => Math.max(0,Math.min(1,Math.round(v*10)/10000)));
+                update();
+            };
+        });
+        update();
+    }
+}
+const render = () => document.querySelectorAll('svg').forEach(draw);
+render();
+document.querySelector('#reset').onclick = () => { masks = structuredClone(original); render(); };
+document.querySelector('#toggle').onclick = e => {
+    e.target.textContent = document.body.classList.toggle('hidden') ? 'Maszk megjelenítése' : 'Maszk elrejtése';
+};
+document.querySelector('#save').onclick = () => {
+    const link = document.createElement('a');
+    link.download = 'vehicle-mask.json';
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(masks,null,2)], {type:'application/json'}));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+};
+</script>
+</html>

@@ -134,10 +134,78 @@ public sealed partial class ViewerCommands
         if (directory.IsOk) context.Editor.WriteMessage(StonexPointCloudProject.DescribeRawFiles(directory.Value));
     }
 
+    [CommandMethod("STONEXMODES", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory,
+        Group = CommandGroup.Inquiry, Scope = CommandScope.Application,
+        Summary = "Lists experimental Stonex presets by calibration and validation scope.",
+        Syntax = "STONEXMODES")]
+    public IEnumerable<PromptStep> StonexModes(CommandContext context)
+    {
+        context.Editor.WriteMessage(StonexSlamMode.Describe());
+        yield break;
+    }
+
+    [CommandMethod("STONEXCALIBRATE", Flags = CommandFlags.NoUndoMarker,
+        Group = CommandGroup.File, Scope = CommandScope.Application,
+        Summary = "Estimates local LiDAR rotor geometry from two stationary sweeps (experimental).",
+        Syntax = "STONEXCALIBRATE <raw directory> <new.json> [stationary start seconds]")]
+    public IEnumerable<PromptStep> StonexCalibrate(CommandContext context)
+    {
+        Editor editor = context.Editor;
+        var source = editor.GetDirectory("Raw SLAM200 survey directory:").Requiring();
+        yield return source;
+        if (!source.IsOk) yield break;
+        var output = editor.GetFileNameForSave("New rotor profile (cloudscope-rotor.json):").Filtering("json").Requiring();
+        yield return output;
+        if (!output.IsOk) yield break;
+        double? start = null;
+        if (editor.HasPendingArguments)
+        {
+            var from = editor.GetDouble("Start of a stationary 3.2 s interval:").WithRange(0, double.MaxValue);
+            yield return from;
+            if (!from.IsOk) yield break;
+            start = from.Value;
+        }
+        editor.WriteMessage(context.GetTarget<ViewerController>().CalibrateStonex(source.Value, output.Value, start));
+    }
+
+    [CommandMethod("STONEXCOLOR", Flags = CommandFlags.NoUndoMarker,
+        Group = CommandGroup.File, Scope = CommandScope.Application,
+        Summary = "Colors timed X200GO returns from masked camera video using a measured-mount trajectory (experimental).",
+        Syntax = "STONEXCOLOR <raw directory> <trajectory.csv> <new.ply> [start seconds] [duration seconds]")]
+    public IEnumerable<PromptStep> StonexColor(CommandContext context)
+    {
+        Editor editor = context.Editor;
+        var source = editor.GetDirectory("Raw Stonex X200GO project directory:").Requiring();
+        yield return source;
+        if (!source.IsOk) yield break;
+        var track = editor.GetFileNameForOpen("Measured-mount trajectory CSV for this survey:").Filtering("csv").Requiring();
+        yield return track;
+        if (!track.IsOk) yield break;
+        var output = editor.GetFileNameForSave("New colored PLY file:").Filtering("ply").Requiring();
+        yield return output;
+        if (!output.IsOk) yield break;
+        double start = 0, duration = 30;
+        if (editor.HasPendingArguments)
+        {
+            var from = editor.GetDouble("Start seconds from the first LiDAR packet <0>:").WithRange(0, double.MaxValue);
+            yield return from;
+            if (!from.IsOk) yield break;
+            start = from.Value;
+        }
+        if (editor.HasPendingArguments)
+        {
+            var length = editor.GetDouble("Duration in seconds <30>, 0 for remaining recording:").WithRange(0, double.MaxValue);
+            yield return length;
+            if (!length.IsOk) yield break;
+            duration = length.Value;
+        }
+        editor.WriteMessage(context.GetTarget<ViewerController>().ColorStonexSurvey(source.Value, track.Value, output.Value, start, duration));
+    }
+
     [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
-        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/VehicleTurnDenseGnss/AdaptiveGnss/HybridGnss/WeightedHybridGnss/JointGnss/MotionGnss/FusionGnss/LocalFusionGnss/ReverseVehicle/Surface]")]
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [mode]")]
     public IEnumerable<PromptStep> StonexSlam(CommandContext context)
     {
         Editor editor = context.Editor;
@@ -148,7 +216,8 @@ public sealed partial class ViewerCommands
         yield return output;
         if (!output.IsOk) yield break;
 
-        var options = new StonexSlamOptions();
+        var mode = StonexSlamMode.Find("Lidar");
+        var options = mode.Options;
         if (editor.HasPendingArguments)
         {
             var start = editor.GetDouble("Start seconds from the first LiDAR packet <0>:").WithRange(0, double.MaxValue);
@@ -165,36 +234,15 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Sensors [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/VehicleTurnDenseGnss/AdaptiveGnss/HybridGnss/WeightedHybridGnss/JointGnss/MotionGnss/FusionGnss/LocalFusionGnss/ReverseVehicle/Surface] <Lidar>:",
-                [new("LIDAR", "Lidar"), new("GYRO", "Gyro"), new("CALIBRATED", "Calibrated"), new("TIMED", "Timed"),
-                 new("TWOPASS", "TwoPass"), new("VEHICLE", "Vehicle"), new("VEHICLETURN", "VehicleTurn"),
-                 new("VEHICLETURNDENSEGNSS", "VehicleTurnDenseGnss"), new("ADAPTIVEGNSS", "AdaptiveGnss"),
-                 new("HYBRIDGNSS", "HybridGnss"), new("WEIGHTEDHYBRIDGNSS", "WeightedHybridGnss"),
-                 new("JOINTGNSS", "JointGnss"), new("MOTIONGNSS", "MotionGnss"), new("FUSIONGNSS", "FusionGnss"),
-                 new("LOCALFUSIONGNSS", "LocalFusionGnss"),
-                 new("REVERSEVEHICLE", "ReverseVehicle"), new("SURFACE", "Surface")])
+            var sensors = editor.GetKeywords("Local modes [Lidar/Gyro/Auto/FactoryYaml], research presets in STONEXMODES <Lidar>:",
+                StonexSlamMode.All.Select(m => new Keyword(m.Name.ToUpperInvariant(), m.Name)).ToArray())
                 .WithDefaultKeyword("LIDAR");
             yield return sensors;
             if (sensors.Status != PromptStatus.Keyword) yield break;
-            options = sensors.Is("LOCALFUSIONGNSS") ? options.WithLocalFusion() :
-                sensors.Is("FUSIONGNSS") ? options.WithHorizontalFusion() :
-                sensors.Is("MOTIONGNSS") ? options.WithMotionHeight() :
-                sensors.Is("JOINTGNSS") ? options.WithJointKeyframes() :
-                sensors.Is("WEIGHTEDHYBRIDGNSS") ? options.WithAdaptiveGnss(weighted: true) :
-                sensors.Is("HYBRIDGNSS") ? options.WithAdaptiveGnss(hybrid: true) :
-                sensors.Is("ADAPTIVEGNSS") ? options.WithAdaptiveGnss() :
-                sensors.Is("VEHICLETURNDENSEGNSS") ? options.WithDenseGnssCourse() : options with
-            {
-                UseGyro = sensors.Is("GYRO"),
-                UseMountCalibration = sensors.Is("CALIBRATED"),
-                UseTimedDeskew = sensors.Is("TIMED"),
-                UseTwoPass = sensors.Is("TWOPASS"),
-                UseVehicle = sensors.Is("VEHICLE"),
-                UseVehicleTurn = sensors.Is("VEHICLETURN"),
-                ReverseVehicleReplay = sensors.Is("REVERSEVEHICLE"),
-                UseSurfaceFusion = sensors.Is("SURFACE")
-            };
+            mode = StonexSlamMode.Find(sensors.Keyword);
+            options = mode.Options with { StartSeconds = options.StartSeconds, DurationSeconds = options.DurationSeconds };
         }
+        editor.WriteMessage($"{mode.Name}: {StonexSlamMode.Label(mode.Group)}.");
         editor.WriteMessage(context.GetTarget<ViewerController>().ReconstructStonexSurvey(source.Value, output.Value, options));
     }
 

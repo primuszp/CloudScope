@@ -60,6 +60,37 @@ The C# implementation expresses the reference numerical algorithm independently,
 
 ## Stonex surveys
 
+See the [processing and vehicle mask guide (HU)](StonexFeldolgozas.md) for validation scope, video and raw file checks. `STONEXMODES` lists the interactive presets. None of the raw reconstruction presets has been independently validated for general survey accuracy.
+
+The [SLAM200 calibration guide (HU)](StonexCalibration.md) describes the experimental `Auto` preset and `STONEXCALIBRATE`. A local mounting profile takes precedence over the built-in profile. The measured-mount examples below use the original X200GO2601217 configuration.
+
+<details>
+<summary>Experimental reconstruction modes and links to the four-survey comparisons</summary>
+
+`STONEXSLAM` estimates an experimental local map and trajectory from X200GO LiDAR and rotor data. Its `Gyro` mode reads synchronized I2000 rotations. For the measured X200GO mounting profile, `Calibrated` uses the rotor axis and three-axis gyro rotation. `Timed` adds firing-time gyro compensation and denser LiDAR sampling. `TwoPass` uses stationary IMU measurements from the entire raw recording to estimate gyro bias and constrain tilt during reconstruction. For a rigidly mounted scanner, `Vehicle` uses the calibrated gyro to estimate roll about the measured direction of travel. `VehicleTurn` also weights heading toward the gyro as the measured body rotation rate increases. `ReverseVehicle` estimates the trajectory from the other end of the raw recording for comparison at shared scan times and stops. The experimental `Surface` mode weights scan-matching rotation by the directions constrained by nearby surfaces.
+
+The following GNSS variants share a measured mounting profile and development surveys. Use their reported errors as internal comparisons.
+
+- For the X200GO, `AdaptiveGnss` checks RMC headings and stop coverage before gyro smoothing, then tests slow yaw corrections against withheld minutes of GNSS positions. Use `STONEXSLAM <project> <output> 0 0 AdaptiveGnss` for the whole recording. [Four-survey accuracy results](StonexExternalSlamBenchmark.md#adaptív-gnss-irányszög-korrekció-2026-12-15).
+- The optional `HybridGnss` mode adds a point-to-point and point-to-plane registration pass for height and tilt when stops provide enough coverage. [Hybrid registration results](StonexExternalSlamBenchmark.md#hibrid-pontpont-és-pontsík-regisztráció-2026-12-15).
+- Use `STONEXSLAM <project> <output> 0 0 WeightedHybridGnss` to weight height and tilt separately from repeated surfaces and stationary IMU measurements. Accepted corrections include a per-scan `hybrid_weights.csv`. [Weighted hybrid results](StonexExternalSlamBenchmark.md#adaptív-magassági-és-dőlési-súlyozás-2026-12-15).
+- The experimental `JointGnss` mode combines weighted hybrid and dense odometry at shared keyframes using stationary IMU measurements to weight height. [SN57/002 keyframe experiment](StonexExternalSlamBenchmark.md#közös-kulcspózok-az-sn57002-felvételen-2026-12-15).
+- Use `STONEXSLAM <project> <output> 0 0 MotionGnss` to estimate height from motion-compensated accelerometer readings and combine horizontal positions from adaptive and dense odometry. [Four-survey motion results](StonexExternalSlamBenchmark.md#menet-közbeni-magasságkorrekció-2026-12-15).
+- The experimental `FusionGnss` mode selects a horizontal odometry weight using GNSS positions. It can also correct horizontal distance scale on routes spanning at least 2 km. [Horizontal fusion and scale results](StonexExternalSlamBenchmark.md#adaptív-vízszintes-pályafúzió-2026-12-15).
+- Use `STONEXSLAM <project> <output> 0 0 LocalFusionGnss` to estimate separate along-track and cross-track weights on long recordings. With insufficient continuous GNSS coverage the mode preserves the global fusion result. [Local fusion and height filter results](StonexExternalSlamBenchmark.md#szakaszonkénti-vízszintes-pályafúzió-2026-12-15).
+- Use `STONEXSLAM <project> <output> 0 0 PoseFusionGnss` to fit local rigid transforms to both odometry tracks and refine the scan positions and orientations after local fusion. [Pose refinement and accuracy checks](StonexExternalSlamBenchmark.md#helyi-helyzet--és-orientációkorrekció-2026-12-15).
+- Use `STONEXSLAM <project> <output> 0 0 LateralGnss` for the experimental vehicle constraint. It checks signed lateral corrections against GNSS positions and verifies heading consistency in bends. [Vehicle model and target checks](StonexExternalSlamBenchmark.md#oldalirányú-mozgáskorlátozás-kanyarokban-2026-12-15).
+- Use `STONEXSLAM <project> <output> 0 0 SubmapGnss` to refine the lateral trajectory with local LiDAR planes. This experimental mode keeps the input trajectory when held-out planes show too little improvement. [Submap registration and target checks](StonexExternalSlamBenchmark.md#helyi-lidar-térképek-újraillesztése-2026-12-15).
+- The optional `LongRangeGnss` mode adds longer LiDAR baselines and tilt compensation. [Accuracy and sensitivity tests](StonexExternalSlamBenchmark.md#hosszabb-lidar-illesztés-és-magasságkorrekció-2026-12-16).
+- The optional `PlaneConfidenceGnss` mode weights plane pairs by scan support and surface geometry and accounts for bends in the tilt estimate. [Accuracy and sensitivity across four recordings](StonexExternalSlamBenchmark.md#a-síkpárok-adaptív-súlyozása-2026-12-16).
+- The experimental `ContinuousGnss` mode estimates the IMU time shift and integrates motion between scan poses. [Motion compensation, accuracy and limits](StonexExternalSlamBenchmark.md#folytonos-mozgáskompenzáció-és-az-imu-időeltolása-2026-12-16).
+- The experimental `MultiScaleGnss` mode combines two pose grids on long routes and checks for horizontal scale drift on shorter routes. [Surveyed target results and limitations](StonexExternalSlamBenchmark.md#robusztus-többfelbontású-pályaoptimalizálás-2026-12-16).
+- The experimental `DeformGnss` mode jointly refines local position and attitude using plane residuals and stationary tilt constraints. [Accuracy and sensitivity to plane selection](StonexExternalSlamBenchmark.md#lokális-térbeli-pályadeformáció-és-dőlési-bizonytalanság-2026-12-16).
+- The experimental `RobustGnss` mode tests directional horizontal corrections against held-out LiDAR planes. [Results across 60 trials](StonexExternalSlamBenchmark.md#robusztus-vízszintes-pályabecslés-2026-12-16).
+- The experimental `StrainGnss` mode estimates local scale changes and vertical drift together. [Surveyed target results and 80 sensitivity trials](StonexExternalSlamBenchmark.md#lokális-méretarány-és-magassági-sodródás-együttes-javítása-2026-12-16).
+
+</details>
+
 Use **File → Import → Stonex survey folder** or run:
 
 ```text

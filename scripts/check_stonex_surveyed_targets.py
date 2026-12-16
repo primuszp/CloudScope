@@ -109,6 +109,9 @@ def main(args):
     eov = np.array([survey[i] for i in args.ids])
     factory = np.array([[float(matches[i]["local_"+k]) for k in "xyz"] for i in args.ids])
     index = scan_index(args.returns)
+    if args.scan_parity is not None:
+        # Split the raw stream before cropping, keeping the same scan numbers for every replay.
+        index = index[args.scan_parity::2]
     epochs = []
     factory_verified = factory.copy()
     for k, (i, centre) in enumerate(zip(args.ids, factory)):
@@ -173,4 +176,6 @@ if __name__ == "__main__":
     parser.add_argument("--reference-minus-utc", type=float, required=True)
     parser.add_argument("--cell", type=float, choices=(.01, .02), default=CELL, help="intensity raster spacing in metres")
     parser.add_argument("--verify-weak", action="store_true", help="allow contrast 5 to 8 if alternate scan groups agree within 3 cm")
+    parser.add_argument("--scan-parity", type=int, choices=(0, 1),
+                        help="use only even (0) or odd (1) raw scans, numbered from zero, for replay detection")
     main(parser.parse_args())

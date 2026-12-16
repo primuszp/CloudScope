@@ -1,6 +1,6 @@
 # Stonex X200GO fájlleltár és a gyári feldolgozás
 
-**Állapot 2026. november 30-án, az SN57/002 (`D:/SLAM_PRJ_002`) felvétel alapján.** A cél a nyers mérési fájlok teljes megértése, majd a gyári `REAL_SLAM` eredmény reprodukálása. A pálya javítása ezután következik.
+**Az eredeti leltár az SN57/002 (`D:/SLAM_PRJ_002`) felvételre épül.** A kameraadatok 2026. december 16-i kiegészítése már négy felvételt vizsgál. Az aktuális [feldolgozási útmutató](StonexFeldolgozas.md) külön jelzi a készülékhez kötött és a mérési adatokon hangolt módszereket.
 
 ## Nyers fájlok
 
@@ -14,21 +14,21 @@ Minden `fm*` fájl `feimarobotics-slam-…` fejléccel kezdődik. A második né
 | `*_Rtk.dfnav` | 0,4 MB | NMEA-szöveg: GGA és RMC, kb. 1 Hz. | **Olvasva** (Python-szkriptek, `STONEXINFO`). Mind a 2294 GGA önálló (minőségkód 1). |
 | `*_Rtk.fmnav` | 8,7 MB | NovAtel bináris BESTPOS (42) és BESTVEL (99), 20 Hz, mindkettőből 45 897 üzenet. | **Most azonosítva.** Mind `SINGLE` megoldás. Medián σ: 2,6 m (szélesség), 1,5 m (hosszúság), 2,7 m (magasság). 33 műhold látszik, ebből 24 vesz részt a megoldásban. |
 | `*_Rtk.fmcompb` | 21,6 MB | NovAtel RANGECMP nyers kód- és fázismérés, 5 Hz. | **RTKLIB `convbin` olvassa.** Utólagos PPK-hoz bázisállomás kell. A GLONASS-fázis visszaállítása nyitott. |
-| `COLOR_CAM/corcam_{1,2}.h265` | 3,8 + 4,0 GB | Két színes kamera H.265-videója. | Nem dekódoljuk. |
-| `COLOR_CAM/corcam_{1,2}.ts` | 0,5 MB | Képkockánkénti GPS-hét másodperc szövegesen, kb. 15 kép/s. | Nem olvassuk. |
+| `COLOR_CAM/corcam_{1,2}.h265` | 3,8 + 4,0 GB | Két színes, 3000 × 3000 képpontos H.265-videó. | A `STONEXCOLOR` FFmpeg segítségével olvassa. |
+| `COLOR_CAM/corcam_{1,2}.ts` | 0,5 MB | Szöveges másodpercérték képkockánként, kb. 15 kép/s. A vizsgált adatokon az UTC szerinti vasárnaphoz illeszkedik. | A `STONEXINFO` jelzi az ismétlődést, a 100 ms-nál nagyobb hézagot és a kamerák kezdési eltérését. |
 | `slam_calib.yaml` | 5,7 KB | Hardverkalibráció és kamera-paraméterek. | Részben használt, lásd lent. |
-| `pano_calib.yaml` | 19,8 KB | Kamerakalibráció AprilTag-célpont-azonosítókkal és pixelkoordinátákkal (OpenCV YAML). | Nem használjuk. |
+| `pano_calib.yaml` | 19,8 KB | Jelölőazonosítók és képi pontok (OpenCV YAML). A 6000 × 3000-es gömbpanoráma illik legjobban a vizsgált rácsokra. | A `STONEXINFO` összeveti a műszerszámokat. A [panoráma-ellenőrzés](StonexPanoCalibration.md) vizsgálja a pontokat. A nyers vetítés alapja a `slam_calib.yaml`. |
 | `Description_File.txt` | 1,3 KB | Fájllista, tartalom, méret és CRC64. | Nem ellenőrizzük. Az `.fmlidar` sorában a méret hibásan 2048. |
 
 ### `slam_calib.yaml`
 
 | Mező | Jelentés | Használat |
 |---|---|---|
-| `lidar2rasterR`, `raster2bodyR` | Fej–rotor és rotor–test forgatás (kvaternió, 1,74° és 0,39°). | `StonexScanSource` olvassa. |
-| `pcl2imuR`, `pcl2imuT` | Pontfelhő–IMU forgatás (1,31°) és eltolás: (0,05813; −0,00216; 0,10276) m. | **Nem olvassuk.** A `StonexMountCalibration` egy SHA-256 alapján kiválasztott, a gyári LAS-hoz illesztett profilt használ. Ennek eltolása (0,0563; −0,0101; 0,1025) m, közel a gyárihoz. |
+| `lidar2rasterR`, `raster2bodyR` | Fej–rotor és rotor–test forgatás (kvaternió, 1,74° és 0,39°). | `StonexDeviceCalibration` olvassa, a `FactoryYaml` az encoder két különböző oldalán alkalmazza őket. |
+| `pcl2imuR`, `pcl2imuT` | A gyári pályatengelyekről a YAML IMU-tengelyeire vivő forgatás (1,31°), az IMU-tól a lézerhez mutató vektor a pálya tengelyein (58,13 / −2,16 / 102,76 mm). | A [tengelypróbák](StonexPclFrame.md) igazolták a Q⁻¹ · Ry(16,5°) · Rx(180°) nyers IMU-tengelyváltást. A `STONEXINFO` jelzi a vektort. |
 | `lidarCorrect` | [2,0; 0,010649; 0,001506]. Jelentése ismeretlen, talán távolság- vagy időkorrekció. | Nem használjuk. |
 | `code` | Base64, 817 db float32, az első 32 bites egész 2. Benne van 31 elevációszerű érték −20,817° és +19,345° között, összekevert helyeken. A névlegestől való eltérésük három csoportot alkot: az 1–6. csatornán kb. −0,15°, a 7–25.-en kb. −0,09°, a 26–32.-n kb. −0,03°. A 0° körüli csatorna és az esetleges azimutkorrekciók a 426 kis érték (±0,12°) között lehetnek. Ezek sorrendje nem fejthető vissza egyértelműen. | **Nem használjuk, és a mérés szerint nem is érdemes.** Lásd lent. |
-| `mountTolaserTransform_*`, `camera_instrinsic_*`, `T_imu2*cam*_refine` | Két kamera belső paraméterei és rögzítése. | Nem használjuk. |
+| `camera_instrinsic_*`, `T_imu2*cam*_refine` | Két kamera belső paraméterei és rögzítése. | A `StonexCamera` kísérleti halszemvetítéséhez használjuk. A `mountTolaserTransform_*` jelentését külön kell igazolni. |
 
 ### A `code` szögeinek próbája a gyári LAS-on
 
@@ -97,7 +97,7 @@ Az SN57 végpontjának romlása nem a helyi geometria hibája. A végponteltér�
 ## Javasolt következő lépések a reprodukcióhoz
 
 1. ~~A `code` mező szögeinek használata.~~ A gyári LAS-on végzett próba szerint nem javít, lásd fent.
-2. ~~A rögzítési profil levezetése a `slam_calib.yaml`-ból.~~ Egyetlen műszerrel nem ellenőrizhető. Az SN56 és SN57 mappák **ugyanazt a műszert** jelölik (X200GO2601217, azonos `slam_calib.yaml`). A tapasztalati profilban a rotortengely a fej xy-síkjában fekszik (eleváció 0,05°), de a fej −Y tengelyétől 19,0°-kal elfordulva. Ez egy azimut-nullpont konvenció, amelyet a fájl nem tartalmaz. A `lidar2rasterR` (1,74°) és `raster2bodyR` (0,39°) kis forgatásait egy ilyen öt szabadsági fokú konvenció pontosan elnyelné, ezért két különböző műszer kalibrációja nélkül nem dönthető el, hogy a lánc helyes-e. A `pcl2imuR` közel egység (1,31°), tehát a gyári pontfelhő-rendszer gyakorlatilag az IMU-rendszer. A tapasztalati eltolás a `pcl2imuT`-től 1,8 / 7,9 / 0,2 mm-re van. Az álló kezdés 10 s-án a gyári LAS-hoz számolt merev illesztés még 0,18°-os forgatást és 14 mm-es eltolást talált a tapasztalati profilhoz képest. Ezért a rögzítést a gyári LAS-hoz finomítottuk, lásd fent.
+2. A [gyári koordinátarendszer](StonexPclFrame.md) és a [teljes forgatási lánc](StonexFactoryYaml.md) az X200GO `FactoryYaml` módjában próbálható ki. A 107,55°-os effektív azimut-nullpont és a gyári konvenció másik műszeren még ellenőrizendő.
 3. **Gyárihoz hasonló keretezés**: 0,1 s-os keretek, minden csomag, 1 Hz-es kulcskocka-kimenet.
 4. **Reprodukciós mérce**: a pozíció mellett az orientáció időbeli egyezése (dőlés és irányszög), valamint pontfelhő–pontfelhő eltérés a gyári LAS-hoz (`scripts/check_stonex_map.py`).
 5. **Bemért ellenőrzőpontok (jeltárcsák)** az abszolút pontossághoz, a gyári eredménytől függetlenül.

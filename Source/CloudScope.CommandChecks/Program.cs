@@ -40,6 +40,71 @@ if (args is ["--survey-benchmark", var surveyInput, var surveyOutput])
     catch (Exception error) { Console.Error.WriteLine(error); return 1; }
 }
 
+if (args is ["--stonex-continuous" or "--stonex-multiscale" or "--stonex-deform" or "--stonex-robust" or "--stonex-strain", ..])
+{
+    bool shifted = args.Length == 7 && args[6] == "--check-shifted";
+    bool splits = shifted || args.Length == 7 && args[6] == "--check-splits";
+    if (args.Length != 6 && !splits)
+    {
+        Console.Error.WriteLine($"{args[0]} <survey> <lateral.csv> <returns.bin> <stationary_imu.csv> <output.csv> [--check-splits|--check-shifted]");
+        return 2;
+    }
+    try
+    {
+        StonexSlamChecks.Submap(args[2], args[3], args[4], args[5], true, splits, true, args[1],
+            multiScale: args[0] != "--stonex-continuous", deform: args[0] == "--stonex-deform", shifted: shifted, robust: args[0] == "--stonex-robust", strain: args[0] == "--stonex-strain");
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-submap" or "--stonex-long-range" or "--stonex-plane-confidence", ..])
+{
+    bool planeConfidence = args[0] == "--stonex-plane-confidence";
+    bool longRange = planeConfidence || args[0] == "--stonex-long-range";
+    bool splits = longRange && args.Length == 6 && args[5] == "--check-splits";
+    if (args.Length != 5 && !splits)
+    {
+        Console.Error.WriteLine($"{args[0]} <lateral.csv> <returns.bin> <stationary_imu.csv> <output.csv>" +
+            (longRange ? " [--check-splits]" : ""));
+        return 2;
+    }
+    try { StonexSlamChecks.Submap(args[1], args[2], args[3], args[4], longRange, splits, planeConfidence); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-lateral", ..])
+{
+    if (args.Length != 6)
+    {
+        Console.Error.WriteLine("--stonex-lateral <survey> <adaptive.csv> <dense.csv> <stationary_imu.csv> <output.csv>");
+        return 2;
+    }
+    try
+    {
+        StonexSlamChecks.JointKeyframes(args[2], args[3], args[5], args[4], args[1], fusion: true,
+            localMode: StonexLocalMode.Lateral);
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-pose-fusion", ..])
+{
+    if (args.Length != 6 && !(args.Length == 7 && args[6] == "--positions-only"))
+    {
+        Console.Error.WriteLine("--stonex-pose-fusion <survey> <adaptive.csv> <dense.csv> <stationary_imu.csv> <output.csv> [--positions-only]");
+        return 2;
+    }
+    try
+    {
+        StonexSlamChecks.JointKeyframes(args[2], args[3], args[5], args[4], args[1], fusion: true,
+            localMode: args.Length == 6 ? StonexLocalMode.Pose : StonexLocalMode.PosePositionsOnly);
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--stonex-local-fusion", ..])
 {
     if (args.Length != 6 && !(args.Length == 7 && args[6] == "--horizontal-only"))
@@ -131,24 +196,79 @@ if (args is ["--stonex-export-head", var headSurvey, var headOutput, var headSta
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
 }
 
-if (args is ["--stonex-export-returns", var returnsSurvey, var returnsFile, var returnsDuration])
+if (args is ["--stonex-calibrate", ..])
 {
-    try { StonexScanExport.Run(returnsSurvey, returnsFile, returnsDuration, "1", factoryReturns: true); return 0; }
+    if (args.Length is not (3 or 4))
+    {
+        Console.Error.WriteLine("--stonex-calibrate <survey> <new.json> [stationary start seconds]");
+        return 2;
+    }
+    try
+    {
+        Console.WriteLine(StonexRotorCalibration.Save(args[1], args[2], args.Length == 4 ?
+            double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : null));
+        return 0;
+    }
     catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
 }
 
-if (args is ["--stonex-export-scans" or "--stonex-export-imu", ..])
+if (args is ["--stonex-info", var infoDirectory])
 {
-    bool imu = args[0] == "--stonex-export-imu";
+    try { Console.WriteLine(StonexPointCloudProject.DescribeRawFiles(infoDirectory)); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-color", ..])
+{
+    bool baseline = args is [_, _, _, _, _, _, "--baseline"];
+    bool previousFusion = args is [_, _, _, _, _, _, "--previous-fusion"];
+    bool lensStudy = args is [_, _, _, _, _, _, "--lens-study", _];
+    if (args.Length != 6 && !baseline && !previousFusion && !lensStudy)
+    {
+        Console.Error.WriteLine("--stonex-color <survey> <trajectory.csv> <new.ply> <start seconds> <duration seconds> [--baseline|--previous-fusion|--lens-study <lenses.json>]");
+        return 2;
+    }
+    try
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        double start = double.Parse(args[4], culture), duration = double.Parse(args[5], culture);
+        Console.WriteLine(lensStudy
+            ? StonexVideoColorizer.Trial(args[1], args[2], args[3], start, duration,
+                System.Text.Json.JsonSerializer.Deserialize<double[][]>(File.ReadAllText(args[7])) ?? [])
+            : StonexVideoColorizer.Run(args[1], args[2], args[3], start, duration, baseline: baseline, previousFusion: previousFusion));
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-export-returns", ..])
+{
+    if (args.Length != 4 && args.Length != 6)
+    {
+        Console.Error.WriteLine("--stonex-export-returns <survey> <output> <duration seconds> [<start seconds> <Calibrated|FactoryYaml>]");
+        return 2;
+    }
+    try
+    {
+        StonexScanExport.Run(args[1], args[2], args[3], "1", factoryReturns: true,
+            start: args.Length == 6 ? args[4] : "0", mode: args.Length == 6 ? args[5] : "Calibrated");
+        return 0;
+    }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
+if (args is ["--stonex-export-scans" or "--stonex-export-imu" or "--stonex-export-raw-imu", ..])
+{
+    bool imu = args[0] != "--stonex-export-scans";
     if (args.Length != (imu ? 3 : 5))
     {
-        Console.Error.WriteLine(imu ? "--stonex-export-imu <survey> <output.imu>" :
+        Console.Error.WriteLine(imu ? $"{args[0]} <survey> <output.imu>" :
             "--stonex-export-scans <survey> <output.bin> <duration seconds, 0 = full> <packet stride>");
         return 2;
     }
     try
     {
-        if (imu) StonexScanExport.ExportImu(args[1], args[2]);
+        if (imu) StonexScanExport.ExportImu(args[1], args[2], rawAxes: args[0] == "--stonex-export-raw-imu");
         else StonexScanExport.Run(args[1], args[2], args[3], args[4]);
         return 0;
     }
@@ -178,7 +298,10 @@ if (args is ["--stonex-replay" or "--stonex-attitude-diagnostic" or "--stonex-bi
     bool traceRotations = args is ["--stonex-replay", _, _, _, _, _, "--trace-rotations"];
     if (args.Length != count && !traceRotations)
     {
-        string modes = args[0] == "--stonex-replay" ? "Calibrated|Timed|TwoPass|Vehicle|VehicleTurn|GyroAttitude|GyroBiasFilter|GyroSmoothed|GyroSmoothedGnss|AdaptiveGnss|HybridGnss|WeightedHybridGnss|JointGnss|MotionGnss|FusionGnss|LocalFusionGnss|GOpost|GOpostSlow|GOpostFast|GOpostPlane|VehicleTurnPlane|VehicleTurnLevel|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnDenseGnss|VehicleTurnGravity|ReverseVehicle|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion|Surface" : "Calibrated|Timed";
+        string modes = args[0] == "--stonex-replay"
+            ? string.Join("|", StonexSlamMode.All.Select(m => m.Name)) +
+              "|GyroAttitude|GyroBiasFilter|GyroSmoothed|GyroSmoothedGnss|GOpost|GOpostSlow|GOpostFast|GOpostPlane|VehicleTurnPlane|VehicleTurnLevel|VehicleTurnDense|VehicleTurnDenseHalf|VehicleTurnGravity|DenseVehicle|DenseReverseVehicle|DenseVehicleFixedMotion"
+            : "Calibrated|Timed";
         string traceOption = args[0] == "--stonex-replay" ? " [--trace-rotations (VehicleTurn modes)]" : "";
         Console.Error.WriteLine($"{args[0]} <survey> <output> <start seconds> <duration seconds> <{modes}>{extra}{traceOption}");
         return 2;
@@ -341,6 +464,7 @@ void Check(string name, bool ok, string detail = "")
 // ---------- 1. Registration of the real command set ----------
 await ExchangeChecks.Run(Check);
 StonexChecks.Run(Check);
+StonexDeviceChecks.Run(Check);
 StonexSlamChecks.Run(Check);
 try { PerformanceChecks.Run(Check); SurveyChecks.Run(Check); OwnershipChecks.Run(Check); ConsolidationChecks.Run(Check); ProjectChecks.Run(Check); EngineeringChecks.Run(Check); AlgorithmQualityChecks.Run(Check); ProcessingChecks.Run(Check); FrameResourceChecks.Run(Check); StreamingChecks.Run(Check); PersistenceChecks.Run(Check); LasChecks.Run(Check); LazChecks.Run(Check); ImportCancellationChecks.Run(Check); ReviewChecks.Run(Check); NativeInteractionChecks.Run(Check); ViewerWorkflowChecks.Run(Check); await BackgroundOperationChecks.Run(Check); }
 catch (Exception ex) { Check("Review regression checks", false, ex.ToString()); }

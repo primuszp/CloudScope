@@ -1,0 +1,20 @@
+{
+  "serial": "X200GO2601217",
+  "pano_sha256": "2646b19162e66325a83dfd39ea6cfd7f8ca65c6b893e1ff04643cbd7dc07ad38",
+  "left": 221,
+  "right": 239,
+  "common": 198,
+  "epipolar_median_px": 0.16451030881296597,
+  "epipolar_p90_px": 0.4088737131265996,
+  "epipolar_outliers_over_5px": [
+    23
+  ],
+  "median_bearing_deg": [
+    91.50211740745338,
+    91.38453579473706
+  ],
+  "pairs_in_both_active_fields": 1,
+  "ids_in_both_active_fields": [
+    23
+  ]
+}

@@ -16,6 +16,7 @@ usage: smooth_stonex_gyro_bias.py run_dir out_csv [knot_s] [rw] [grav_sigma_m_s2
 import sys
 import numpy as np
 from scipy.spatial.transform import Rotation as R
+from stonex_reference import REFERENCE_MOUNT
 
 run, out = sys.argv[1:3]
 KNOT = float(sys.argv[3]) if len(sys.argv) > 3 else 30.0
@@ -28,7 +29,7 @@ sys.path.insert(0, "D:/Repositories/CloudScope/scripts")
 STOP_SIGMA = 1e-4
 ABSIG = .05
 
-M = R.from_quat([.98918350, -.00419304, -.14599624, -.01354720])
+M = R.from_quat(REFERENCE_MOUNT["imuToBody"])
 g = np.genfromtxt(f"{run}/gyro_deltas.csv", delimiter=",", skip_header=1)
 t = np.genfromtxt(f"{run}/trajectory.csv", delimiter=",", skip_header=1)
 raw = M * R.from_quat(g[:, 2:]) * M.inv()

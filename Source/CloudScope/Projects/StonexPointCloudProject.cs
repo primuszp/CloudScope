@@ -85,7 +85,8 @@ internal static partial class StonexPointCloudProject
             return $"{extension}: {files.Length} file(s), {files.Sum(file => file.Length):N0} bytes{sample}";
         });
         return $"Stonex {device ?? "survey"} files: {string.Join("; ", entries)}. " +
-            $"SLAM calibration: {(File.Exists(Path.Combine(directory, "slam_calib.yaml")) ? "present" : "missing")}.";
+            $"SLAM calibration: {(File.Exists(Path.Combine(directory, "slam_calib.yaml")) ? "present" : "missing")}. " +
+            StonexVideo.Inspect(directory);
     }
 
     private static string InspectGnssFixes(string path)

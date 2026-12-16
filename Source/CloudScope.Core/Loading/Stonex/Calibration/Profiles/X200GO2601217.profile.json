@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "serial": "X200GO2601217",
+  "calibrationSha256": "764A22E3D883F3BB2A71C2D62D1225E7E307B45E8DD73F6F9618820CC4BA347D",
+  "headAtZero": [0.33210925, -0.63000216, 0.61975238, 0.32970853],
+  "rotorAxis": [0.96527386, -0.00593144, 0.26117274],
+  "offsetMeters": [0.06062923, -0.00118092, 0.10515433],
+  "imuToBody": [0.98918350, -0.00419304, -0.14599624, -0.01354720],
+  "video": {
+    "maskResource": "Stonex.vehicle-mask.json",
+    "leftRotationRadians": [0.008451684, 0.002826913, -0.000816799],
+    "rightRotationRadians": [0.008592938, 0.001486357, -0.001369712],
+    "exposureLagSeconds": 0.022348241
+  }
+}

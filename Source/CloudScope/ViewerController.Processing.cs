@@ -86,6 +86,26 @@ public sealed partial class ViewerController
         return "Indexing point cloud...";
     }
 
+    public string CalibrateStonex(string source, string output, double? start)
+    {
+        if (_disposed) return "The viewer is closed.";
+        if (!_processing.Start("Stonex rotor calibration", (cancellation, _) =>
+            StonexRotorCalibration.Save(source, output, start, cancellation),
+            result => BackgroundMessage?.Invoke($"{result} Saved {output}."), requiresDocument: false))
+            return "Another processing operation is already running.";
+        return "Checking stationary LiDAR sweeps for rotor calibration...";
+    }
+
+    public string ColorStonexSurvey(string source, string track, string output, double start, double duration)
+    {
+        if (_disposed) return "The viewer is closed.";
+        if (!_processing.Start("Stonex video color", (cancellation, progress) =>
+            StonexVideoColorizer.Run(source, track, output, start, duration, progress, cancellation),
+            result => BackgroundMessage?.Invoke($"{result} OPENPLY opens {output}."), requiresDocument: false))
+            return "Another processing operation is already running.";
+        return "Coloring Stonex returns from video with vehicle masks (experimental)...";
+    }
+
     public string ReconstructStonexSurvey(string source, string output, StonexSlamOptions options)
     {
         if (_disposed) return "The viewer is closed.";
@@ -94,10 +114,12 @@ public sealed partial class ViewerController
             result => BackgroundMessage?.Invoke(
                 $"Experimental Stonex map: {result.Points:N0} points, {result.Scans:N0} poses ({result.StationaryScans:N0} held), " +
                 $"{result.Loops:N0} loop closure(s). " +
+                (result.CalibrationReport == null ? "" : result.CalibrationReport + " ") +
                 (options.ReadGyro ? $"Gyro coverage {result.GyroCoveredScans:N0}/{result.Scans:N0} scans. " : "") +
                 DescribeBias(result) + (result.AdaptiveGnssReport is { } report ? report + " " : "") +
                 (result.HybridReport is { } hybrid ? hybrid + " " : "") +
                 (result.KeyframeReport is { } joint ? joint + " " : "") +
+                (result.SubmapReport is { } submaps ? submaps + " " : "") +
                 (options.UseGnssCourse ? $"Applied GNSS drift {result.GnssDriftDegreesPer1000Seconds:F3} deg/1000 moving seconds. " : "") +
                 (options.UseSurfaceFusion ? $"Surface refined {result.SurfaceRefinedScans:N0} scans, {result.SurfaceScansWithoutPlanes:N0} without planar support. " : "") +
                 (options.UsesVehicleEstimator ? $"{(options.UseVehicleTurn ? "VehicleTurn" : "Vehicle")} gyro refinement on {result.VehicleRefinedScans} scans. " : "") +

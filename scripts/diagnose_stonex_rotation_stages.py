@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
+from stonex_reference import REFERENCE_MOUNT
 
 from check_stonex_trajectory import read_trajectories
 from diagnose_stonex_gyro import rotation_prefix
@@ -58,7 +59,7 @@ def gyro_steps(folder, poses, final_step):
     held = np.all(np.diff(poses[:, 1:4], axis=0) == 0, axis=1) & (final_step.magnitude() < 1e-12)
     moving = ~held
     if moving.any():
-        mount = Rotation.from_quat([.98918350, -.00419304, -.14599624, -.01354720])
+        mount = Rotation.from_quat(REFERENCE_MOUNT["imuToBody"])
         measured = mount * quaternions(raw[1:, 2:][moving]) * mount.inv()
         correction = Rotation.from_rotvec(-np.diff(times)[moving, None] * bias)
         values[moving] = (measured * correction).as_quat()

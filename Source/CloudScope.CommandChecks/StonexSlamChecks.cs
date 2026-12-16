@@ -16,9 +16,6 @@ internal static class StonexSlamChecks
     {
         var options = mode.ToUpperInvariant() switch
         {
-            "CALIBRATED" => new StonexSlamOptions { UseMountCalibration = true },
-            "VEHICLE" => new StonexSlamOptions { UseVehicle = true },
-            "VEHICLETURN" => new StonexSlamOptions { UseVehicleTurn = true },
             // Levelled output for georeferencing: one rigid turn onto the mean stop vertical.
             "VEHICLETURNLEVEL" => new StonexSlamOptions { UseVehicleTurn = true, UseGlobalStopLevel = true },
             "VEHICLETURNPLANE" => new StonexSlamOptions { UseVehicleTurn = true, UsePlaneRegistration = true },
@@ -31,13 +28,6 @@ internal static class StonexSlamChecks
             "GYROBIASFILTER" => new StonexSlamOptions { UseMountCalibration = true, UseGyroBiasFilter = true },
             "GYROSMOOTHED" => new StonexSlamOptions { UseGyroBiasSmoother = true },
             "GYROSMOOTHEDGNSS" => new StonexSlamOptions { UseGyroBiasSmoother = true, SmootherUsesGnss = true },
-            "ADAPTIVEGNSS" => new StonexSlamOptions().WithAdaptiveGnss(),
-            "HYBRIDGNSS" => new StonexSlamOptions().WithAdaptiveGnss(hybrid: true),
-            "WEIGHTEDHYBRIDGNSS" => new StonexSlamOptions().WithAdaptiveGnss(weighted: true),
-            "JOINTGNSS" => new StonexSlamOptions().WithJointKeyframes(),
-            "MOTIONGNSS" => new StonexSlamOptions().WithMotionHeight(),
-            "FUSIONGNSS" => new StonexSlamOptions().WithHorizontalFusion(),
-            "LOCALFUSIONGNSS" => new StonexSlamOptions().WithLocalFusion(),
             // Vendor-engine stages observed in black-box runs: stop-calibrated start, LiDAR-led attitude with a
             // bias that follows a step within seconds, and one rigid levelling to the mean stop vertical.
             "GOPOST" or "GOPOSTSLOW" or "GOPOSTFAST" => new StonexSlamOptions
@@ -50,20 +40,16 @@ internal static class StonexSlamChecks
                 UseMountCalibration = true, UseGyroAttitude = true,
                 GyroAttitudeRefinementRadiansPerSecond = StonexSlam.GyroRefinementRadiansPerSecond * (mode.EndsWith("10") ? .1f : .3f)
             },
-            "VEHICLETURNDENSEGNSS" => new StonexSlamOptions { TrajectoryOnly = true }.WithDenseGnssCourse(),
             "VEHICLETURNDENSE" or "VEHICLETURNDENSEHALF" => new StonexSlamOptions
             {
                 UseVehicleTurn = true, FrameSeconds = .1, ReconstructionPacketStride = 1, TrajectoryOnly = true,
                 HalveVehicleIcpCorrection = mode.Equals("VehicleTurnDenseHalf", StringComparison.OrdinalIgnoreCase)
             },
             "VEHICLETURNGRAVITY" => new StonexSlamOptions { UseVehicleTurn = true, UseStopGravity = true },
-            "REVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true },
             "DENSEVEHICLE" or "DENSEVEHICLEFIXEDMOTION" => new StonexSlamOptions { UseVehicle = true, ReconstructionPacketStride = 5 },
             "DENSEREVERSEVEHICLE" => new StonexSlamOptions { ReverseVehicleReplay = true, ReconstructionPacketStride = 5 },
-            "SURFACE" => new StonexSlamOptions { UseSurfaceFusion = true },
-            "TWOPASS" => new StonexSlamOptions { UseTwoPass = true },
-            "TIMED" => new StonexSlamOptions { UseTimedDeskew = true },
-            _ => throw new ArgumentException($"Unknown Stonex replay mode '{mode}'.")
+            "VEHICLETURNDENSEGNSS" => StonexSlamMode.Find(mode).Options with { TrajectoryOnly = true },
+            _ => StonexSlamMode.Find(mode).Options
         };
         options = options with
         {
@@ -106,6 +92,7 @@ internal static class StonexSlamChecks
         if (result.AdaptiveGnssReport is { } report) Console.WriteLine(report);
         if (result.HybridReport is { } hybrid) Console.WriteLine(hybrid);
         if (result.KeyframeReport is { } joint) Console.WriteLine(joint);
+        if (result.SubmapReport is { } submaps) Console.WriteLine(submaps);
         if (options.UseSurfaceFusion) Console.WriteLine($"Surface refined {result.SurfaceRefinedScans} scans, {result.SurfaceScansWithoutPlanes} without planar support.");
         if (options.UsesVehicleEstimator) Console.WriteLine($"{mode} applied gyro refinement on {result.VehicleRefinedScans} scans.");
         if (options.UseGyroBiasFilter)
@@ -123,6 +110,7 @@ internal static class StonexSlamChecks
                 $"Gyro-bias smoother: {schedule.Knots.Length} knots, {schedule.Stops} stops, {schedule.LidarScans} LiDAR scans, {schedule.CourseSamples} course samples, {schedule.Iterations} iterations; gravity mismatch median {schedule.GravityMedian:F4} max {schedule.GravityMax:F4} m/s^2; accelerometer bias {a.X:F4} {a.Y:F4} {a.Z:F4} m/s^2; course offset {schedule.CourseOffset * 180 / Math.PI:F2} deg, residual median {schedule.CourseMedianDegrees:F2} deg."));
             Console.WriteLine("Bias mrad/s min/max: " + string.Join(" ", Enumerable.Range(0, 3).Select(k => Range(schedule.Bias.Select(b => k == 0 ? b.X : k == 1 ? b.Y : b.Z)))));
         }
+        if (result.CalibrationReport != null) Console.WriteLine(result.CalibrationReport);
         if (options.UseStopGravity) Console.WriteLine($"Stop gravity levelling used {result.StopGravityObservations} pose observations.");
         if (options.UseGlobalStopLevel) Console.WriteLine(FormattableString.Invariant(
             $"Global stop levelling used {result.GlobalLevelObservations} pose observations and turned the map by {result.GlobalLevelRadians * 180 / Math.PI:F4} deg."));
@@ -172,6 +160,74 @@ internal static class StonexSlamChecks
         {
             var (p,q) = track[i];
             writer.WriteLine(FormattableString.Invariant($"{times[i]:F6},{p.X:R},{p.Y:R},{p.Z:R},{q.X:R},{q.Y:R},{q.Z:R},{q.W:R}"));
+        }
+    }
+
+    private static void ReadReturns(string returns, Action<StonexScan> observe)
+    {
+        using var reader = new BinaryReader(new BufferedStream(File.OpenRead(returns), 1 << 20));
+        if (!reader.ReadBytes(8).AsSpan().SequenceEqual("X200XYZI"u8)) throw new InvalidDataException("Expected X200XYZI returns.");
+        var buffer = Array.Empty<byte>();
+        while (reader.BaseStream.Position < reader.BaseStream.Length)
+        {
+            double start = reader.ReadDouble(), end = reader.ReadDouble();
+            int count = reader.ReadInt32();
+            if (!double.IsFinite(start) || !double.IsFinite(end) || !(end > start) || end - start > .101)
+                throw new InvalidDataException("Expected 100 ms LiDAR blocks.");
+            if (count < 1 || count > 1000000) throw new InvalidDataException("Invalid return count.");
+            int bytes = 17 * count;
+            if (buffer.Length < bytes) buffer = new byte[bytes];
+            reader.BaseStream.ReadExactly(buffer.AsSpan(0, bytes));
+            int n = Math.Min(StonexSubmaps.MaxPoints, count);
+            var points = new StonexSample[n];
+            for (int i = 0; i < n; i++)
+            {
+                int j = 17 * StonexSubmaps.SampleIndex(i, count);
+                points[i] = new(new(BitConverter.ToSingle(buffer, j), BitConverter.ToSingle(buffer, j + 4),
+                    BitConverter.ToSingle(buffer, j + 8)), buffer[j + 16], start + BitConverter.ToSingle(buffer, j + 12));
+            }
+            observe(new(start, end, points, null));
+        }
+    }
+
+    internal static void Submap(string trajectory, string returns, string stationary, string output,
+        bool longRange, bool splits, bool planeConfidence, string? survey = null, bool multiScale = false,
+        bool deform = false, bool shifted = false, bool robust = false, bool strain = false)
+    {
+        var (track, times) = ReadTrack(trajectory);
+        var stops = ReadStops(stationary);
+        var maps = StonexSubmaps.Build(track, times, stops, longRange, planeConfidence, survey,
+            observe => ReadReturns(returns, observe), default, out var motion);
+        if (motion != null) Console.WriteLine(maps.ClockReport(multiScale));
+        var original = splits ? track.ToArray() : null;
+        var fit = StonexSubmapSolver.Refine(maps, track, times, stops, default, multiScale, deform, robust, strain);
+        if (motion == null) WriteTrack(output, track, times);
+        else
+        {
+            WriteTrack(output + ".anchors.csv", track, times);
+            motion.Write(output, track, times, default);
+        }
+        Console.WriteLine(fit);
+        if (original == null) return;
+
+        // Keep validation observations fixed. Drop one spatial group from training
+        // at a time and always solve from the same uncorrected trajectory.
+        var reduced = new StonexSubmaps(original, times, longRange, planeConfidence, motion);
+        for (int group = 0; group < 10; group++)
+        {
+            reduced.Matches.Clear();
+            foreach (var m in maps.Matches)
+            {
+                var p = shifted ? m.Centre + new Vector3d(.5, .5, .5) : m.Centre;
+                uint hash = StonexSubmaps.SpatialHash((int)Math.Floor(p.X), (int)Math.Floor(p.Y), (int)Math.Floor(p.Z));
+                if (m.Holdout || hash / 5 % 10 != group) reduced.Matches.Add(m);
+            }
+            var candidate = original.ToArray();
+            var split = StonexSubmapSolver.Refine(reduced, candidate, times, stops, default, multiScale, deform, robust, strain);
+            string file = output + $".omit-{group}.csv";
+            if (motion == null) WriteTrack(file, candidate, times);
+            else motion.Write(file, candidate, times, default);
+            Console.WriteLine($"Omit {group}: {split}");
         }
     }
 
@@ -376,10 +432,17 @@ internal static class StonexSlamChecks
         CheckMotionHeight(check);
         CheckHorizontalFusion(check);
         CheckLocalFusion(check);
+        CheckPoseFusion(check);
+        CheckLateralConstraint(check);
+        CheckSubmaps(check);
+        CheckContinuousMotion(check);
+        CheckMultiScale(check);
+        CheckRobustHorizontal(check);
+        CheckLocalStrain(check);
         CheckSurfaceRegistration(check);
 
         // These independent samples come from held-out laser echoes and poses of SLAM_PRJ_002.
-        var mount = StonexMountCalibration.X200Go2601217;
+        var mount = StonexDeviceProfile.Registered.Single(x => x.Serial == "X200GO2601217").Mount;
         Vector3 body = mount.Project(new(-14.390874f, 2.582684f, -2.683417f), 3.784927f);
         check("Calibrated head and encoder geometry recover a matched LAS return in body coordinates",
             (body - new Vector3(-.365090f, -10.982891f, 10.135977f)).Length < .10f, body.ToString());
@@ -1056,6 +1119,478 @@ internal static class StonexSlamChecks
             uneven.ScaleDelta == 0 && Fit([]).Reason != null && cancelled, "");
     }
 
+    private static void CheckLocalStrain(Action<string, bool, string> check)
+    {
+        var mode = new StonexSlamOptions().WithStrainGnss();
+        check("StrainGnss enables robust refinement and resets with earlier modes",
+            mode.StrainGnss && mode.RobustGnss && mode.MultiScaleGnss &&
+            !mode.WithRobustGnss().StrainGnss && !mode.WithAdaptiveGnss().StrainGnss, "");
+        var up = new Vector3d(0, .6, .8);
+        var side = Vector3d.Cross(up, Vector3d.UnitX);
+        var route = Enumerable.Range(0, 101).Select(k => 6 * k * Vector3d.UnitX).ToArray();
+        var shifts = route.Select(p => .001 * p + .003 * p.X * up + 2 * side).ToArray();
+        var axial = StonexSubmapSolver.IntegratedStrain(route, shifts, up, 6, 40);
+        check("Signed strain rejects vertical drift and rigid translation in a tilted frame",
+            axial[0] == Vector3d.Zero && (axial[^1] - .6 * Vector3d.UnitX).Length < 1e-10, "");
+        for (int i = 0; i < route.Length; i++)
+            shifts[i] = Math.Min(i, 100 - i) * .006 * Vector3d.UnitX;
+        var local = StonexSubmapSolver.IntegratedStrain(route, shifts, up, 6, 40);
+        check("Opposite local scale errors cancel globally but remain visible halfway along the route",
+            local[50].X > .24 && local[50].X < .3 && local[^1].Length < 1e-10, "");
+        var vertical = StonexSubmapSolver.IntegratedStrain(route.Select(p => up * p.X).ToArray(), shifts, up, 6, 40);
+        check("Vertical segments supply no horizontal strain", vertical.All(v => v.Length < 1e-10), "");
+        Vector3d[] peak = [Vector3d.Zero, .02 * side, .093 * side, .03 * side, Vector3d.Zero];
+        StonexSubmapSolver.LimitStrainRate(peak, 6);
+        check("Local strain rate limits preserve endpoints and bound the intermediate deformation",
+            peak[0] == Vector3d.Zero && peak[^1] == Vector3d.Zero &&
+            peak.Zip(peak.Skip(1)).All(pair => (pair.Second - pair.First).Length <= .06), "");
+    }
+
+    private static void CheckRobustHorizontal(Action<string, bool, string> check)
+    {
+        var mode = new StonexSlamOptions().WithRobustGnss();
+        check("RobustGnss adds directional refinement only when selected",
+            mode.RobustGnss && mode.DeformGnss && mode.MultiScaleGnss &&
+            !mode.WithDeformGnss().RobustGnss && !mode.WithAdaptiveGnss().RobustGnss, "");
+
+        var up = new Vector3d(0, .6, .8);
+        var across = Vector3d.Cross(up, Vector3d.UnitX);
+        var tangent = Vector3d.UnitX + .3 * up;
+        var delta = 2 * tangent + .01 * across - up;
+        var small = StonexSubmapSolver.CrossTrack(delta, tangent, up, 6);
+        var large = StonexSubmapSolver.CrossTrack(delta * 1000, tangent, up, 6);
+        check("Cross-track correction respects tilted gravity and is independent of travel direction",
+            Math.Abs(Vector3d.Dot(small, up)) < 1e-12 && Math.Abs(Vector3d.Dot(small, tangent)) < 1e-12 &&
+            (small - StonexSubmapSolver.CrossTrack(delta, -tangent, up, 6)).Length < 1e-12 &&
+            Vector3d.Dot(small, across) > .009, "");
+        check("Cross-track outliers saturate and vertical motion has no horizontal tangent",
+            large.Length > .059 && large.Length < .06 &&
+            StonexSubmapSolver.CrossTrack(delta, up, up, 6) == Vector3d.Zero, "");
+    }
+
+    private static void CheckMultiScale(Action<string, bool, string> check)
+    {
+        var mode = new StonexSlamOptions().WithMultiScaleGnss();
+        check("MultiScaleGnss is opt-in and resets with the parent modes",
+            mode.MultiScaleGnss && mode.ContinuousGnss && !mode.WithContinuousGnss().MultiScaleGnss &&
+            !mode.WithPlaneConfidence().MultiScaleGnss && !mode.WithAdaptiveGnss().MultiScaleGnss, "");
+
+        var times = Enumerable.Range(0, 121).Select(i => (double)i).ToArray();
+        var track = times.Select(t => new StonexPose(new((float)t, 0, 0), Quaternion.Identity)).ToArray();
+        var maps = new StonexSubmaps(track, times, true, true);
+        StonexStationaryBlock[] stops = [new(0, 2, Vector3.UnitZ, default), new(50, 52, Vector3.UnitZ, default),
+            new(117, 119, Vector3.UnitZ, default)];
+        // All three baseline ranges support a shortening of 800 ppm.
+        for (int k = 1; k < maps.Centres.Length; k++)
+        for (int gap = 1; gap <= Math.Min(k, 4); gap++)
+        for (int j = 0; j < 20; j++)
+            maps.Matches.Add(new(k - gap, k, new(6 * k - 3 * gap, 0, 0), Vector3d.UnitX,
+                6 * gap * .0008, 0, 6 * (k - gap), 6 * k, j % 4 == 0));
+
+        var poses = track.ToArray();
+        var scaleFit = StonexSubmapSolver.Refine(maps, poses, times, stops, default, multiScale: true);
+        check("Multi-scale correction shortens an elongated trajectory exactly once without changing height",
+            scaleFit.ScaleFit is { } scale && Math.Abs(scale.Delta + .0008) < 1e-8 &&
+            Math.Abs(poses[^1].Position.X - 119.904) < .00001 && poses[0].Position == track[0].Position &&
+            poses.All(p => p.Position.Z == 0), scaleFit.ToString());
+        var vertical = StonexHorizontalScale.Estimate(maps, Vector3d.UnitX, default, out _);
+        check("A vertical span supplies no horizontal scale information", vertical.Delta == 0, vertical.ToString());
+
+        for (int i = 0; i < maps.Matches.Count; i++)
+        {
+            var m = maps.Matches[i];
+            maps.Matches[i] = m with { Error = 3 * m.Error };
+        }
+        var capped = StonexHorizontalScale.Estimate(maps, Vector3d.UnitZ, default, out _);
+        check("Large changes are limited to one metre per kilometre", capped.Delta == -.001, capped.ToString());
+        for (int i = 0; i < maps.Matches.Count; i++)
+        {
+            var m = maps.Matches[i];
+            if (m.Holdout && m.To - m.From >= 12) maps.Matches[i] = m with { Error = -m.Error };
+        }
+        var veto = StonexHorizontalScale.Estimate(maps, Vector3d.UnitZ, default, out _);
+        check("Contradictory held-out long baselines veto scale without changing the training estimate",
+            veto.Delta == 0 && veto.All == capped.All && veto.Long == capped.Long, veto.ToString());
+
+        // The odd number of fine intervals requires interpolation at both grid boundaries.
+        var epochs = Enumerable.Range(0, 1027).Select(i => (double)i).ToArray();
+        var path = epochs.Select(t => new StonexPose(new((float)t, 0, 0), Quaternion.Identity)).ToArray();
+        // The last 180 m need no shortening even though the route as a whole does.
+        var partial = new StonexSubmaps(path[..601], epochs[..601], true, true);
+        for (int k = 3; k < partial.Centres.Length; k++)
+        for (int j = 0; j < 8; j++)
+            partial.Matches.Add(new(k - 3, k, new(6 * k - 9, 0, 0), Vector3d.UnitX,
+                k <= 70 ? .018 : 0, 0, 6 * (k - 3), 6 * k, j % 4 == 0));
+        var tapered = StonexHorizontalScale.Estimate(partial, Vector3d.UnitZ, default, out var offsets);
+        check("Scale fades where the measured planes already agree",
+            offsets != null && offsets[1].X < -.003 && offsets[^1] == offsets[^2] &&
+            tapered.MeanDelta > tapered.Delta && tapered.MeanDelta < 0, tapered.ToString());
+
+        var motion = new StonexIntraScan(epochs.Length, 0);
+        motion.Integrate(0, .01, Quaternion.Identity, Quaternion.Identity, Vector3d.UnitZ,
+            Enumerable.Repeat(Quaterniond.Identity, StonexIntraScan.Steps).ToArray(),
+            Enumerable.Repeat(Vector3d.UnitZ * 9.80665, StonexIntraScan.Steps).ToArray());
+        var longMaps = new StonexSubmaps(path, epochs, true, true, motion);
+        for (int k = 1; k < longMaps.Centres.Length; k++)
+        for (int gap = 1; gap <= Math.Min(k, 3); gap++)
+        for (int j = 0; j < 20; j++)
+        {
+            double arm = j % 2 == 0 ? 8 : -8;
+            double yaw = .001 * (Math.Sin(.3 * k) - Math.Sin(.3 * (k - gap)));
+            longMaps.Matches.Add(new(k - gap, k, new(6 * k - 3 * gap, arm, 0), Vector3d.UnitX,
+                arm * yaw, 0, 6 * (k - gap), 6 * k, j % 5 == 0));
+        }
+        var fit = StonexSubmapSolver.Refine(longMaps, path, epochs, stops, default, multiScale: true);
+        check("Both pose resolutions preserve endpoint anchors and reduce the held-out heading errors",
+            longMaps.Continuous && fit.Rejection == null && fit.ScaleFit == null && fit.LongRmsAfter < fit.LongRmsBefore &&
+            path[0].Position == Vector3.Zero && path[^1].Position == new Vector3(1026, 0, 0) &&
+            path[30].Orientation.Z > .0002, fit.ToString());
+        CheckLocalDeformation(check, longMaps, epochs, stops);
+    }
+
+    private static void CheckLocalDeformation(Action<string, bool, string> check, StonexSubmaps maps,
+        double[] times, StonexStationaryBlock[] stops)
+    {
+        var mode = new StonexSlamOptions().WithDeformGnss();
+        check("DeformGnss enables both resolutions and resets when a parent mode is selected",
+            mode.MultiScaleGnss && mode.DeformGnss && !mode.WithMultiScaleGnss().DeformGnss &&
+            !mode.WithContinuousGnss().DeformGnss && !mode.WithAdaptiveGnss().DeformGnss, "");
+
+        var centres = maps.Centres;
+        var angles = centres.Select(p => new Vector3d(0, .002 * Math.Sin(.04 * p.X), .001 * Math.Cos(.04 * p.X))).ToArray();
+        var weights = centres.Select(_ => 1d).ToArray();
+        var field = StonexSubmapSolver.LocalRotationField(centres, angles, weights, 3);
+        var moved = centres.Select(p => p + new Vector3d(100, 200, -50)).ToArray();
+        var shifted = StonexSubmapSolver.LocalRotationField(moved, angles, weights, 3);
+        check("Local rotations transfer tilt and heading independently of the coordinate origin",
+            field.Max(v => Math.Abs(v.Y)) > .001 && field.Max(v => Math.Abs(v.Z)) > .001 &&
+            field.Zip(shifted).All(p => (p.First - p.Second).Length < 1e-10), "");
+
+        StonexPose[] Straight() => times.Select(t => new StonexPose(new((float)t, 0, 0), Quaternion.Identity)).ToArray();
+        // A vertical ripple gives the six-component solve a residual that the yaw fit cannot remove.
+        for (int k = 2; k < centres.Length; k++)
+            for (int j = 0; j < 20; j++)
+                maps.Matches.Add(new(k - 2, k, new(6 * k - 6, 0, 0), Vector3d.UnitZ,
+                    .005 * Math.Sin(.7 * k), 0, 6 * (k - 2), 6 * k, j % 5 == 0));
+        var original = Straight();
+        var revised = Straight();
+        var parent = StonexSubmapSolver.Refine(maps, original, times, stops, default, multiScale: true);
+        var fit = StonexSubmapSolver.Refine(maps, revised, times, stops, default, deform: true);
+        check("Joint deformation must improve both held-out RMS values and preserve endpoints and stop tilt",
+            fit.Deformed && fit.After < parent.After && fit.RmsAfter < parent.RmsAfter &&
+            fit.LongRmsAfter < parent.LongRmsAfter && revised[0].Position == original[0].Position &&
+            revised[^1].Position == original[^1].Position && Math.Abs(revised[51].Orientation.Y) < 1e-7 &&
+            revised.Any(p => Math.Abs(p.Orientation.Y) > 1e-5), fit.ToString());
+        var robust = Straight();
+        var directional = StonexSubmapSolver.Refine(maps, robust, times, stops, default, robust: true);
+        check("Directional refinement retains stop height and cannot worsen the validated solution",
+            directional.Rejection == null && directional.After <= fit.After &&
+            directional.LongRmsAfter <= fit.LongRmsAfter && directional.RmsAfter <= fit.RmsAfter &&
+            new[] { 1, 51, 118 }.All(i => Math.Abs(robust[i].Position.Z - revised[i].Position.Z) < 1e-6),
+            directional.ToString());
+        var strain = Straight();
+        var adjusted = StonexSubmapSolver.Refine(maps, strain, times, stops, default, strain: true);
+        check("Local strain preserves long route endpoints and the accepted validation bounds",
+            adjusted.Rejection == null && adjusted.After <= directional.After &&
+            adjusted.LongRmsAfter <= directional.LongRmsAfter && adjusted.RmsAfter <= directional.RmsAfter &&
+            strain[0].Position == robust[0].Position && strain[^1].Position == robust[^1].Position,
+            adjusted.ToString());
+        maps.Matches.RemoveAll(m => m.Holdout);
+        var unchanged = Straight();
+        var rejected = StonexSubmapSolver.Refine(maps, unchanged, times, stops, default, deform: true);
+        check("Missing validation planes reject local deformation without modifying any pose",
+            !rejected.Deformed && rejected.Rejection != null && unchanged.SequenceEqual(Straight()), rejected.ToString());
+        var noSupport = StonexSubmapSolver.Refine(maps, unchanged, times, stops, default, strain: true);
+        check("Local strain requires independent validation planes",
+            !noSupport.Deformed && noSupport.Rejection != null && unchanged.SequenceEqual(Straight()), noSupport.ToString());
+    }
+
+    private static void CheckContinuousMotion(Action<string, bool, string> check)
+    {
+        var mode = new StonexSlamOptions().WithContinuousGnss();
+        check("ContinuousGnss adds time compensation only to the selected plane-confidence replay",
+            mode.ContinuousGnss && mode.PlaneConfidence && mode.LongRangeRegistration &&
+            !mode.WithPlaneConfidence().ContinuousGnss && !mode.WithAdaptiveGnss().ContinuousGnss, "");
+
+        // A quadratic minimum at +3 ms, with a second independent estimate on the same side.
+        var lag = StonexImuSync.Estimate(new Vector3d(169, 9, 49), 200);
+        check("Clock correction recovers an interior minimum and rejects flat or conflicting probes",
+            Math.Abs(lag - .003) < 1e-10 && StonexImuSync.Select(lag, .0031, .00305) == .003 &&
+            StonexImuSync.Select(lag, -.002, 0) == 0 && StonexImuSync.Select(lag, .009, .006) == 0 &&
+            StonexImuSync.Select(.011, .011, .011) == 0 &&
+            double.IsNaN(StonexImuSync.Estimate(Vector3d.One, 200)) &&
+            double.IsNaN(StonexImuSync.Estimate(new(169, 9, 49), 2)), lag.ToString());
+
+        const int steps = StonexIntraScan.Steps;
+        const double dt = .2 / steps;
+        var motion = new StonexIntraScan(3, 0);
+        var turns = Enumerable.Repeat(Quaterniond.Identity, steps).ToArray();
+        var gravity = 9.80665 * Vector3d.UnitZ;
+        var force = Enumerable.Repeat(gravity + 2 * Vector3d.UnitX, steps).ToArray();
+        var a = StonexPose.Identity;
+        var b = new StonexPose(new(.04f, 0, 0), Quaternion.Identity);
+        motion.Integrate(0, dt, a.Orientation, b.Orientation, Vector3d.UnitZ, turns, force);
+        var mid = motion.At(a, b, 0, .5);
+        check("Intra-scan acceleration reproduces quadratic displacement while preserving both anchor positions",
+            Math.Abs(mid.Position.X - .01) < 1e-7 && motion.At(a, b, 0, 0).Position == a.Position &&
+            motion.At(a, b, 0, 1).Position == b.Position && Math.Abs(motion.At(a, b, 1, .5).Position.X - .02) < 1e-7,
+            mid.Position.ToString());
+
+        for (int i = 0; i < steps; i++)
+        {
+            // Add a constant angular bias to a forward turn followed by a reverse turn.
+            turns[i] = Quaterniond.FromAxisAngle(Vector3d.UnitZ, dt * (i < steps / 2 ? 1.01 : -.99));
+            force[i] = gravity;
+        }
+        motion.Integrate(1, dt, a.Orientation, b.Orientation, Vector3d.UnitZ, turns, force);
+        var point = motion.At(a, b, 1, .5).Transform(Vector3.UnitX);
+        check("Continuous deskew removes a constant angular drift and retains the intermediate turn",
+            Math.Abs(point.Y - Math.Sin(.1)) < 1e-6 && motion.At(a, b, 1, 1).Orientation == b.Orientation,
+            point.ToString());
+    }
+
+    private static void CheckSubmaps(Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions().WithSubmapRegistration();
+        check("SubmapGnss extends lateral fusion only when requested",
+            options.SubmapRegistration && options.LateralConstraint && !options.WithLateralConstraint().SubmapRegistration &&
+            !options.WithAdaptiveGnss().SubmapRegistration, "");
+        check("Submaps suppress unsupported travel along a wall and ignore horizontal ground",
+            StonexSubmapSolver.SupportedDirection(new(0, 0, 1), Vector2d.UnitX) == Vector2d.Zero &&
+            StonexSubmapSolver.SupportedDirection(default, Vector2d.UnitY) == Vector2d.Zero &&
+            StonexSubmapSolver.SupportedDirection(new(1, 0, 0), Vector2d.One) == Vector2d.UnitX, "");
+
+        var times = Enumerable.Range(0, 121).Select(i => (double)i).ToArray();
+        var original = times.Select(t => new StonexPose(new((float)t, 0, 0), Quaternion.Identity)).ToArray();
+        var poses = original.ToArray();
+        var maps = new StonexSubmaps(poses, times);
+        StonexStationaryBlock[] stops = [new(0, 2, Vector3.UnitZ, default), new(50, 52, Vector3.UnitZ, default),
+            new(117, 119, Vector3.UnitZ, default)];
+        check("Submaps leave an unsupported trajectory untouched",
+            StonexSubmapSolver.Refine(maps, poses, times, stops, default).Rejection != null && poses.SequenceEqual(original), "");
+
+        // The same wall observed on either side of a submap boundary with 20 mm of drift.
+        foreach (double t in new[] { .1, .2, .3, 6.1, 6.2, 6.3 })
+        {
+            var points = new StonexSample[16];
+            for (int i = 0; i < points.Length; i++)
+                points[i] = new(new((float)(11.2 - t + (t > 6 ? .02 : 0)), .05f + .12f * (i % 4),
+                    .05f + .12f * (i / 4)), 0, t);
+            maps.Observe(new(t, t + .1, points, null), default);
+        }
+        maps.Complete(default);
+        check("Both submap resolutions recover the signed plane separation and share the validation split",
+            maps.Matches.Count == 2 && maps.Matches.All(m => Math.Abs(Math.Abs(m.Error) - .02) < 1e-5 &&
+            m.Holdout == maps.Matches[0].Holdout), maps.Matches.Count.ToString());
+
+        // Opposite lever arms isolate yaw. Reversing only held-out errors must veto the same fit.
+        foreach (bool reversed in new[] { true, false })
+        {
+            maps.Matches.Clear();
+            for (int k = 1; k < maps.Centres.Length; k++)
+            for (int r = 0; r < 100; r++)
+            {
+                double y = r % 2 == 0 ? 9 : -9;
+                bool held = r % 5 == 0;
+                double yaw = .002 * (Math.Sin(.5 * k) - Math.Sin(.5 * (k - 1)));
+                maps.Matches.Add(new(k - 1, k, new(6 * k - 3, y, 0), Vector3d.UnitX,
+                    y * yaw * (held && reversed ? -1 : 1), 0, 6 * (k - 1), 6 * k, held));
+            }
+            var fit = StonexSubmapSolver.Refine(maps, poses, times, stops, default);
+            if (reversed)
+                check("Held-out planes can veto an adjustment without partial pose changes",
+                    fit.After > fit.Before && fit.Rejection != null && poses.SequenceEqual(original), fit.ToString());
+            else
+                check("Submap plane adjustment recovers heading and keeps endpoint positions",
+                    fit.Rejection == null && fit.RmsAfter < .3 * fit.RmsBefore && poses[18].Orientation.Z > .0005 &&
+                    poses[0].Position == original[0].Position && poses[^1].Position == original[^1].Position, fit.ToString());
+        }
+
+        var extended = options.WithLongRangeRegistration();
+        check("LongRangeGnss can be disabled without changing the original submap mode",
+            extended.LongRangeRegistration && extended.SubmapRegistration && !options.LongRangeRegistration &&
+            !extended.WithSubmapRegistration().LongRangeRegistration && !extended.WithLateralConstraint().SubmapRegistration, "");
+        var longMaps = new StonexSubmaps(original, times, true);
+        var adaptive = extended.WithPlaneConfidence();
+        check("Plane confidence is opt-in and resets with the parent replay modes",
+            adaptive.PlaneConfidence && adaptive.LongRangeRegistration && !extended.PlaneConfidence &&
+            !adaptive.WithLongRangeRegistration().PlaneConfidence && !adaptive.WithAdaptiveGnss().PlaneConfidence, "");
+        var weightedMaps = new StonexSubmaps(original, times, planeConfidence: true);
+        // A wall 30 m of travel apart. Cell x=5 is held out, x=6 is training.
+        // Only the latter may contribute to the new 2 m fit.
+        foreach (double t in new[] { .1, .2, .3, 30.1, 30.2, 30.3 })
+        {
+            var points = new StonexSample[32];
+            for (int i = 0; i < points.Length; i++)
+                points[i] = new(new((float)(5.2 + i / 16 - t), .05f + .12f * (i % 4),
+                    .05f + .12f * (i / 4 % 4)), 0, t);
+            longMaps.Observe(new(t, t + .1, points, null), default);
+            weightedMaps.Observe(new(t, t + .1, points, null), default);
+        }
+        longMaps.Complete(default);
+        weightedMaps.Complete(default);
+        check("Three scans per wall determine support without changing held-out planes",
+            weightedMaps.Matches.Count == 5 && weightedMaps.Matches.Zip(longMaps.Matches).All(pair =>
+                pair.First.Holdout ? pair.First == pair.Second :
+                Math.Abs(pair.First.SupportWeight - Math.Sqrt(.3)) < 1e-10 &&
+                pair.First.FitVariance is >= 0 and < .000001), "");
+        check("Distant 2 m planes exclude held-out child cells",
+            longMaps.Matches.Count == 5 && longMaps.Matches.Count(m => m.Holdout) == 2 &&
+            longMaps.Matches.All(m => m.Holdout == (m.Centre.X < 6) && m.B - m.A == 5), longMaps.Matches.Count.ToString());
+        longMaps.Matches.Clear();
+        longMaps.Matches.AddRange(maps.Matches);
+        poses = original.ToArray();
+        var missing = StonexSubmapSolver.Refine(longMaps, poses, times, stops, default);
+        check("LongRangeGnss requires held-out observations at long baselines",
+            missing.LongPairs == 0 && missing.Rejection != null && poses.SequenceEqual(original), missing.ToString());
+
+        // Pairs between the most widely separated cells exercise the full matrix band.
+        foreach (bool reversed in new[] { true, false })
+        {
+            longMaps.Matches.RemoveAll(m => m.B - m.A > 1);
+            for (int k = longMaps.Horizon; k < longMaps.Centres.Length; k++)
+            for (int r = 0; r < 20; r++)
+            {
+                int i = k - longMaps.Horizon;
+                double y = r % 2 == 0 ? 9 : -9;
+                bool held = r % 5 == 0;
+                double yaw = .002 * (Math.Sin(.5 * k) - Math.Sin(.5 * i));
+                longMaps.Matches.Add(new(i, k, new(3 * (i + k), y, 0), Vector3d.UnitX,
+                    y * yaw * (held && reversed ? -1 : 1), 0, 6 * i, 6 * k, held));
+            }
+            var fit = StonexSubmapSolver.Refine(longMaps, poses, times, stops, default);
+            if (reversed)
+                check("Deteriorating distant planes veto an otherwise supported solution",
+                    fit.LongRmsAfter > fit.LongRmsBefore && fit.Rejection != null && poses.SequenceEqual(original), fit.ToString());
+            else
+                check("LongRangeGnss preserves endpoints while correcting the synthetic heading",
+                    fit.Rejection == null && fit.LongRmsAfter < fit.LongRmsBefore && poses[18].Orientation.Z > .0005 &&
+                    poses[0].Position == original[0].Position && poses[^1].Position == original[^1].Position,
+                    $"{fit} Yaw component {poses[18].Orientation.Z}, end {poses[^1].Position}");
+        }
+
+        // Move the lever arm to the vertical axis to produce pitch instead of yaw.
+        for (int i = 0; i < longMaps.Matches.Count; i++)
+        {
+            var m = longMaps.Matches[i];
+            longMaps.Matches[i] = m with { Centre = new(m.Centre.X, 0, -m.Centre.Y) };
+        }
+        poses = original.ToArray();
+        var tiltFit = StonexSubmapSolver.Refine(longMaps, poses, times, stops, default);
+        check("LongRangeGnss transfers tilt to height and holds the measured stop tilt",
+            tiltFit.Rejection == null && poses.Any(p => Math.Abs(p.Position.Z) > .0001) &&
+            Math.Abs(poses[51].Orientation.Y) < 1e-6 && poses[0].Position.Z == 0 && poses[^1].Position.Z == 0,
+            tiltFit.ToString());
+        var line = StonexSubmapSolver.TurnWeights(longMaps.Centres);
+        var bend = StonexSubmapSolver.TurnWeights([new(-2, 0, 0), new(-1, 0, 0), default, new(0, 1, 0), new(0, 2, 0)]);
+        check("Straight runs retain tilt support and a bend increases it locally",
+            line.All(v => v == .01) && bend[2] > bend[1] && bend[1] > bend[0] && bend[0] == bend[^1], "");
+        var scatter = Enumerable.Range(0, 90).Select(i =>
+            new Vector2d(1, i < 30 ? 0 : i < 60 ? .0004 : .01)).ToArray();
+        var gains = StonexSubmapSolver.TransportGains(scatter, 6);
+        check("Horizontal gains are relative, bounded and neutral without measurements",
+            gains[0] == 2 && gains[^1] == .5 && Math.Abs(gains[45] - 1) < 1e-10 &&
+            StonexSubmapSolver.TransportGains(new Vector2d[20], 6).All(g => g == 1), "");
+        weightedMaps.Matches.Clear();
+        weightedMaps.Matches.AddRange(longMaps.Matches);
+        poses = original.ToArray();
+        var weightedFit = StonexSubmapSolver.Refine(weightedMaps, poses, times, stops, default);
+        check("Confidence weighting preserves stationary tilt and both endpoint positions",
+            weightedFit.Rejection == null && weightedFit.LongRmsAfter < weightedFit.LongRmsBefore &&
+            Math.Abs(poses[51].Orientation.Y) < 1e-6 && poses[0].Position == original[0].Position &&
+            poses[^1].Position == original[^1].Position, weightedFit.ToString());
+    }
+
+    private static void CheckLateralConstraint(Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions().WithLateralConstraint();
+        check("LateralGnss is opt-in and builds on pose fusion",
+            options.LateralConstraint && options.PoseFusion && !options.WithPoseFusion().LateralConstraint &&
+            !options.WithLocalFusion().LateralConstraint && !options.WithAdaptiveGnss().LateralConstraint, "");
+
+        var lengths = Enumerable.Repeat(10d, 80).ToArray();
+        var residuals = Enumerable.Range(0, 80).Select(i => .02 * Math.Sin(i * .15)).ToArray();
+        var angle = StonexLateralConstraint.SolveYaw(lengths, residuals, 3);
+        double error = residuals.Select((v, i) => Math.Pow(v - 2 * angle[i] - 8 * angle[i + 1], 2)).Sum();
+        check("Lateral heading solve reduces turn residuals and preserves zero motion",
+            error < residuals.Sum(v => v * v) / 4 &&
+            StonexLateralConstraint.SolveYaw(lengths, new double[80], 3).All(v => v == 0), "");
+
+        // Simulate a scanner three metres ahead of the axle, moving through bends.
+        // Only the measured positions receive the extra lateral oscillation.
+        var times = Enumerable.Range(0, 4501).Select(i => i * .2).ToArray();
+        var observations = new StonexPose[times.Length];
+        var distance = new double[times.Length];
+        var fixes = new List<StonexCourseFix>();
+        var axle = Vector3d.Zero;
+        for (int i = 0; i < times.Length; i++)
+        {
+            double t = times[i];
+            static double Heading(double t) => .45 * Math.Sin(t / 12);
+            if (i > 0) axle += Vector3d.Transform(.5 * Vector3d.UnitX, Quaterniond.FromAxisAngle(Vector3d.UnitZ, Heading(t - .1)));
+            var q = Quaterniond.FromAxisAngle(Vector3d.UnitZ, Heading(t)) *
+                Quaterniond.FromAxisAngle(Vector3d.UnitX, .02 * Math.Sin(t / 4));
+            var point = axle + Vector3d.Transform(new Vector3d(3, 0, 1), q);
+            if (i % 5 == 0) fixes.Add(new(t, 2.5, 0) { EastNorth = new(point.X, point.Y) });
+            point += .3 * Math.Sin(t / 35) * Vector3d.UnitY;
+            observations[i] = new((Vector3)point, new Quaternion((Vector3)q.Xyz, (float)q.W));
+            distance[i] = i * .5;
+        }
+        StonexStationaryBlock[] blocks = [new(0, 1, Vector3.UnitZ, default)];
+        var track = observations.ToArray();
+        var result = StonexLateralConstraint.Refine(track, times, distance, Vector3d.UnitZ, blocks, fixes, default);
+        check("Lateral fusion distinguishes real scanner motion in bends from imposed side drift",
+            result.Rejection == null && result.Gain < 0 && Math.Abs(result.YawArm - 3) < .15 &&
+            result.TurnAfter < result.TurnBefore && track[0].Position == observations[0].Position &&
+            track.Select((p, i) => p.Position.Z == observations[i].Position.Z).All(v => v), result.ToString());
+        track = observations.ToArray();
+        var sparse = StonexLateralConstraint.Refine(track, times, distance, Vector3d.UnitZ, blocks, fixes.Take(100).ToArray(), default);
+        bool cancelled = false;
+        try { StonexLateralConstraint.Refine(track, times, distance, Vector3d.UnitZ, blocks, fixes, new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check("Lateral fusion retains all input poses on insufficient coverage or cancellation",
+            sparse.Rejection != null && cancelled && track.SequenceEqual(observations), sparse.ToString());
+    }
+
+    private static void CheckPoseFusion(Action<string, bool, string> check)
+    {
+        var options = new StonexSlamOptions().WithPoseFusion();
+        check("Pose fusion is opt-in and requires local fusion",
+            options.PoseFusion && options.LocalFusion && options.HorizontalFusion && options.MotionHeight &&
+            !options.WithLocalFusion().PoseFusion && !options.WithAdaptiveGnss().PoseFusion, "");
+
+        const int n = 181;
+        var times = Enumerable.Range(0, n + 4).Select(i => (double)i).ToArray();
+        var distance = times.Select(t => 10 * Math.Clamp(t - 2, 0, n - 1)).ToArray();
+        var source = Enumerable.Range(0, n).Select(i => new Vector3d(10 * i, 0, 0)).ToArray();
+        var local = new StonexLocalFit(10, new Vector2d[n], new Vector3d[n], Enumerable.Repeat(Vector3d.UnitX, n).ToArray());
+        var turn = Quaterniond.FromAxisAngle(Vector3d.UnitZ, .01);
+        var original = distance.Select(s => new StonexPose(
+            (Vector3)(new Vector3d(3, 5, 1) + Vector3d.Transform(new Vector3d(s, 0, 0), turn)), Quaternion.Identity)).ToArray();
+        StonexStationaryBlock[] stops = [new(0, 2, Vector3.UnitZ, default), new(89, 91, Vector3.UnitZ, default),
+            new(182, 184, Vector3.UnitZ, default)];
+        var track = original.ToArray();
+        var fit = StonexPoseRefinement.Refine(track, times, stops, distance, source, source, local, Vector3d.UnitZ, false, default);
+        check("Pose fusion follows a known yaw and preserves repeated positions and the starting point",
+            fit.Rejection == null && track[0].Position == original[0].Position && track[0] == track[2] &&
+            track[^1] == track[^3] && Math.Abs(track[90].Orientation.Z - Math.Sin(.005)) < .0001 &&
+            track.All(p => Math.Abs(p.Orientation.LengthSquared - 1) < 1e-6), fit.ToString());
+        var control = original.ToArray();
+        var baseline = StonexPoseRefinement.Refine(control, times, stops, distance, source, source, local, Vector3d.UnitZ, true, default);
+        check("Position-only control isolates the effect of rotating the scan",
+            baseline.Rejection == null && control.All(p => p.Orientation == Quaternion.Identity) &&
+            control.Select(p => p.Position).SequenceEqual(track.Select(p => p.Position)), baseline.ToString());
+
+        track = original.ToArray();
+        var bent = source.Select(v => v + Vector3d.UnitZ * (.5 * Math.Sin(v.X / 200))).ToArray();
+        var bad = StonexPoseRefinement.Refine(track, times, stops, distance, bent, bent, local, Vector3d.UnitZ, false, default);
+        bool cancelled = false;
+        try { StonexPoseRefinement.Refine(track, times, stops, distance, source, source, local, Vector3d.UnitZ, false, new CancellationToken(true)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check("Pose fusion rejects degraded gravity alignment and cancellation without modifying the track",
+            bad.Rejection?.Contains("tilt") == true && cancelled && track.SequenceEqual(original), bad.ToString());
+    }
+
     private static void CheckLocalFusion(Action<string, bool, string> check)
     {
         var options = new StonexSlamOptions().WithLocalFusion();
@@ -1376,9 +1911,13 @@ internal static class StonexSlamChecks
                 gyro.Integrate(time + .019, time + .024, default, out var gapAcceleration) == null && gapAcceleration == null &&
                 gyro.Integrate(time + .025, time + .030, default).HasValue &&
                 gyro.Integrate(time + .031, time + .045, default) == null, "");
+            using var shifted = new StonexGyroRecording(path, time, readAcceleration: true, offset: .007);
+            check("Positive IMU shift queries later samples, including gaps and accelerometer coverage",
+                shifted.Integrate(time + .012, time + .017, default, out var gap) == null && gap == null &&
+                shifted.Integrate(time + .019, time + .024, default, out var valid) != null && valid != null, "");
         }
         Write(0, 50, reverseAt: 21);
-        var mount = StonexMountCalibration.X200Go2601217;
+        var mount = StonexDeviceProfile.Registered.Single(x => x.Serial == "X200GO2601217").Mount;
         using (var gyro = new StonexGyroRecording(path, sunday))
         {
             var profile = StonexScanRotations.Read(gyro, mount, sunday + .001, sunday + .041, default, out var delta);

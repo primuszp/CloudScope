@@ -1,0 +1,5 @@
+survey,serial,replay_start_s,duration_s,poses,points,static_start_s,yaw_deg,tilt_deg,check_yaw_deg,check_tilt_deg,dice_percent,check_voxels_zero,check_voxels_fit,axis_diff_reference_deg,imu_train,imu_check,imu_relative_rms_percent,imu_split_diff_deg,imu_saved,imu_diff_reference_deg
+SN56/002,X200GO2601217,310,120,600,708181,1,18.92,-0.16,18.92,-0.16,39.86,75034,55934,0.1508,28,10,20.9,2.83,false,
+SN56/003,X200GO2601217,25,120,600,1196260,1,19.08,-0.08,19.08,-0.08,32.72,70775,55579,0.0296,24,8,13.4,3.57,true,1.3372
+SN56/004,X200GO2601217,180,120,600,1365319,1,19.12,-0.12,19.08,-0.16,35.41,69940,53037,0.0776,40,14,8.2,7.10,false,
+SN57/002,X200GO2601217,1560,120,600,1059500,1,19.08,-0.12,19.04,-0.08,35.49,67521,50602,0.0457,38,13,20.4,3.32,false,

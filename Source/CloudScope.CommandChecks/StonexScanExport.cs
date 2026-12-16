@@ -4,12 +4,14 @@ using OpenTK.Mathematics;
 
 internal static class StonexScanExport
 {
-    public static void ExportImu(string survey, string file)
+    public static void ExportImu(string survey, string file, bool rawAxes = false)
     {
         using var lidar = new StonexLidarRecording(Directory.GetFiles(survey, "*.fmlidar").Single());
-        var mount = StonexMountCalibration.ForCalibrationFile(Path.Combine(survey, "slam_calib.yaml"));
-        var rotation = new Quaterniond((Vector3d)mount.ImuToBody.Xyz, mount.ImuToBody.W).Normalized();
-        using var imu = StonexGyroRecording.Open(survey, lidar.Read(0).UnixTime, readAcceleration: true);
+        // Calibration checks need the original sensor axes and clock even if a local profile exists.
+        var mount = rawAxes ? null : StonexDeviceProfile.MountFor(survey);
+        var rotation = mount == null ? Quaterniond.Identity :
+            new Quaterniond((Vector3d)mount.ImuToBody.Xyz, mount.ImuToBody.W).Normalized();
+        using var imu = StonexGyroRecording.Open(survey, lidar.Read(0).UnixTime, readAcceleration: true, offset: mount?.ImuOffsetSeconds ?? 0);
         using var output = new BinaryWriter(File.Open(file, FileMode.CreateNew));
         imu.ReadSamples((time, rate, acceleration) =>
         {
@@ -31,7 +33,6 @@ internal static class StonexScanExport
     {
         var options = new StonexSlamOptions
         {
-            UseMountCalibration = true,
             StartSeconds = double.Parse(start, CultureInfo.InvariantCulture),
             DurationSeconds = double.Parse(duration, CultureInfo.InvariantCulture),
             ReconstructionPacketStride = 1
@@ -59,15 +60,19 @@ internal static class StonexScanExport
         Console.WriteLine($"Exported {count} head-frame returns.");
     }
 
-    public static void Run(string survey, string file, string duration, string stride, bool factoryReturns = false)
+    public static void Run(string survey, string file, string duration, string stride, bool factoryReturns = false,
+        string start = "0", string mode = "Calibrated")
     {
         double seconds = double.Parse(duration, CultureInfo.InvariantCulture);
+        double from = double.Parse(start, CultureInfo.InvariantCulture);
         int packetStride = int.Parse(stride, CultureInfo.InvariantCulture);
         if (!double.IsFinite(seconds) || seconds < 0 || packetStride < 1)
             throw new ArgumentException("Expected a nonnegative duration (0 = full survey) and a positive packet stride.");
-        var options = new StonexSlamOptions
+        if (!double.IsFinite(from) || from < 0 || StonexSlamMode.Find(mode).Name is not ("Calibrated" or "FactoryYaml"))
+            throw new ArgumentException("Expected a nonnegative start and either Calibrated or FactoryYaml geometry.");
+        var options = StonexSlamMode.Find(mode).Options with
         {
-            UseMountCalibration = true, DurationSeconds = seconds, ReconstructionPacketStride = packetStride,
+            StartSeconds = from, DurationSeconds = seconds, ReconstructionPacketStride = packetStride,
             FrameSeconds = factoryReturns ? .1 : .2
         };
         using var output = new BinaryWriter(File.Open(file, FileMode.CreateNew));

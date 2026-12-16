@@ -51,6 +51,11 @@ internal static class StonexChecks
             viewer.BackgroundMessage += messages.Add;
             string command = $"OPENSTONEX \"{survey}\" \"{cache}\"";
             string rawInfo = commands.Execute($"STONEXINFO \"{survey}\"").Message;
+            string modes = commands.Execute("STONEXMODES").Message;
+            check("Stonex separates baseline, mount experiments and survey-tuned vehicle modes",
+                modes.Contains("Lidar, Gyro") && modes.Contains("Calibrated") && modes.Contains("StrainGnss") &&
+                modes.Contains("no independent validation") && rawInfo.Contains("No matching measured mount"), modes);
+            StonexVideoChecks.Run(survey, check);
             check("Stonex diagnostics read raw LiDAR distances and report missing files",
                 rawInfo.Contains("X200GO") && rawInfo.Contains("1 Hesai v6.1 packets") &&
                 rawInfo.Contains("2/192 nonzero ranges, 10–20 m") &&

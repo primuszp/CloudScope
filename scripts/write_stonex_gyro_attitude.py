@@ -1,8 +1,9 @@
 """Integrate per-scan body gyro deltas with a bias schedule; write the attitude diagnostic CSV."""
 import sys, numpy as np
 from scipy.spatial.transform import Rotation as R
+from stonex_reference import REFERENCE_MOUNT
 run, sched, out = sys.argv[1:4]
-M = R.from_quat([.98918350, -.00419304, -.14599624, -.01354720])
+M = R.from_quat(REFERENCE_MOUNT["imuToBody"])
 g = np.genfromtxt(f"{run}/gyro_deltas.csv", delimiter=",", skip_header=1)
 raw = (M * R.from_quat(g[:, 2:]) * M.inv()).as_matrix()
 dt = g[:, 1] - g[:, 0]; tm = (g[:, 0] + g[:, 1]) / 2

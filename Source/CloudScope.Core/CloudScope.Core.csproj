@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CloudScope.CommandChecks" />
+    <EmbeddedResource Include="Loading/Stonex/Calibration/Profiles/vehicle-mask.json" LogicalName="Stonex.vehicle-mask.json" />
+    <EmbeddedResource Include="Loading/Stonex/Calibration/Profiles/*.profile.json" LogicalName="Stonex.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <Import Project="NativeDecoder.targets" />

@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import lsq_linear
 from scipy.spatial.transform import Rotation, Slerp
+from stonex_reference import REFERENCE_MOUNT
 
 from check_stonex_trajectory import read_estimate, read_trajectories
 from diagnose_stonex_gyro import rotation_prefix, stop_bias_knots
@@ -42,7 +43,7 @@ class Replay:
         # the gyro innovation and the fitted rate correction out of held steps.
         held = np.all(motion == 0, axis=1) & (step.magnitude() < 1e-12)
         good &= ~held
-        mount = Rotation.from_quat([.98918350, -.00419304, -.14599624, -.01354720])
+        mount = Rotation.from_quat(REFERENCE_MOUNT["imuToBody"])
         _, bias = stop_bias_knots(stationary)
         measured = mount * Rotation.from_quat(gyro[1:, 2:][good]) * mount.inv()
         measured *= Rotation.from_rotvec(-self.dt[good, None] * bias[0])
