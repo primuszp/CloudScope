@@ -54,6 +54,27 @@ A motort a `slamtool` mappából kell indítani, mert relatív úton olvassa a `
 
 A paraméterek mért hatását a [StonexExternalSlamBenchmark.md](StonexExternalSlamBenchmark.md) „A gyári SLAM-motor parancssorból” fejezete és a [sn56_002_engine_sweep.csv](Reference/Jeltarcsak/sn56_002_engine_sweep.csv) tartalmazza.
 
+### Egy futás menete a napló alapján
+
+A napló sorai ` I ` (információ) vagy ` E ` (hiba) jellel kezdődnek. Egy SN56/002-futás menete:
+
+1. **Bemenet beolvasása.** A motor kiírja a verziót és a parancssort (`I input:`). Beolvassa a `slam_calib.yaml`-t, és elkészíti a három adatfolyam értelmezőjét: Hp IMU, rotorjeladó (raster) és Hesai XT32M2X LiDAR. Ezután kiírja az adatok időtartományát (`I data from … to …`, GPS-hét másodperce).
+2. **Térképezés** (`update st 1` → `st 3`). Másodpercenként egy `cpu … data … stamp … remain` sor jelzi a haladást. A kulcskockák egy LevelDB-tárba (`SLAM-TEMP-*\*.ldb`) kerülnek. Az „odometry server disconnected” sor szerint a motor a futó pályát hálózaton is közzéteszi a GOpost felületének, amely parancssori futásnál nem figyel. Az `E gcp file wrong!!!` illesztőpont-fájl nélkül is megjelenik, ártalmatlan.
+3. **Utólagos optimalizálás** (`st 5`). Hurokzárás keresése (`Got loop N`). A gyári beállítással N = 0.
+4. **Fúzió** (`st 7` → `st 8`, `FusionV2 type 2`). A nagyfrekvenciás pálya elkészítése. Ebből lesz az `IMUPOS.bin` és a `HF_odometry.txt`.
+5. **Mentés** (`st 9` → `st 11`). Kulcskocka-pózok (`optimised_*.bin`), LAS-felhő, áttekintő kép, végül `I exit`.
+
+A napló végén szakaszidők állnak másodpercben. Az SN56/002-n: `A1` térképezés 652, `B` hurokkeresés 2, `C` fúzió 45, `D` LAS-mentés 25, `T0` összesen 729.
+
+| Kimenet | Tartalom |
+| --- | --- |
+| `optimised_*.bin` | 52 bájtos kulcskocka-rekordok, kb. 0,9 s-onként: `u4` sorszám, `f8` GPS-heti idő, 3×`f8` hely, 4×`f4` xyzw kvaternió. |
+| `IMUPOS.bin` | 22 `f8` mintánként, 250 Hz. A 0. oszlop az idő, az 1–3. a z-y-x Euler-szögek (rad), a 7–9. a hely. A többi szűrőállapot, lásd `diagnose_stonex_imupos.py`. |
+| `optimised_*.las` | LAS 1.2, 3-as pontformátum, 0,1 mm lépték, helyi rendszer. Az RGB üres, osztályozás nincs. |
+| `optimised_*.fmi` | A GOpost saját pontfelhő-formátuma (`FeimaLiDAR` fejléc, befoglaló doboz, kb. 34 bájt/pont). A nézegetője ezt használja. |
+| `temp\HF_odometry.txt`, `tiepoint.txt`, `overview_map.png` | Szöveges nagyfrekvenciás pálya, kötőpontok, áttekintő kép a jelentéshez. |
+| `output.yaml` | Csak a `tmp_data_path` (a `SLAM-TEMP-*` mappa). |
+
 ### Konfigurációs állományok
 
 - `slamtool\config.ini`: licencazonosítók (`[FTL]` szakasz).
@@ -80,8 +101,8 @@ Ezek pozicionális argumentumokat várnak, súgójuk nincs. Pontos hívásukat a
 | `image_processor.exe` | `image_processor <eredeti képek mappa> <maszkok mappa> <kimeneti mappa>` | Képek maszkolása. |
 | `PoseRefine_slam100.exe`, `PoseRefine_slam200.exe` (`20250807_v1`) | COLMAP-parancsfelület: `colmap <parancs> [kapcsolók]`, például `feature_extractor`, `exhaustive_matcher`, `mapper` | Módosított COLMAP a kamerapózok finomításához a SLAM-pályán (SLAM100/SLAM200). |
 | `gyro2bb-windows64.exe` (`v0.2.8`) | `gyro2bb <input> [-d] [--imuo <tengelysorrend>]` | Nyílt forrású Gyroflow-segédprogram: kamera-giroszkópadat kinyerése (Sony, GoPro, Insta360) Betaflight blackbox CSV-be. |
-| `ImageMatcher.exe`, `PostRefine.exe` | nem ír súgót | Képillesztés, utólagos finomítás. |
-| `3dgs_pre.exe`, `3dgs_fish.exe` | nem próbáltuk | Gaussian-splatting előkészítés, halszemoptika. |
+| `ImageMatcher.exe`, `PostRefine.exe` | nem ír súgót; beágyazott COLMAP-kapcsolók: `--database_path`, `--image_path`, `--gps_path`, `--input_path`, `--output_path` | Módosított COLMAP. Az `ImageMatcher` a `sfm_pos\sfm_data.txt` pózelőzetessel párosít, a `PostRefine` az `IMUPOS.txt`-ből `refine_pose.txt`-t számol. |
+| `3dgs_pre.exe`, `3dgs_fish.exe` | `3dgs_fish.exe Project_path 3dgs_raw_ply_path output_path` (beágyazott használati sor); a `3dgs_pre` PyInstaller-csomag | Gaussian-splatting előkészítés. A `3dgs_fish` a projekt `gcp\IMUPOS.bin`-je alapján 7 paraméteres transzformációt becsül (`Translation.txt`, `Rotation.txt`). |
 
 ## Sűrítés és maszkolás (`densetool\`)
 
@@ -112,7 +133,7 @@ Ezek pozicionális argumentumokat várnak, súgójuk nincs. Pontos hívásukat a
 | Program | Szerep |
 | --- | --- |
 | `GOpost.exe` (`2.5.1`), `Launcher\GOpost.exe` (`3.0.0`) | Fő kezelőfelület és indító. |
-| `utility\fmtool_001.exe` | Nem ír súgót, szerepe ismeretlen. |
+| `utility\fmtool_001.exe` | Panorámavideó-eszköz (Insta360 MediaSDK-ra épül): `-inputs`, `-output`, `-bitrate`, `-output_size` (alapérték 1920x960), `-image_sequence_dir`. Videót vagy képsorozatot ír, villódzásszűrővel. |
 | `utility\ffmpeg\ffmpeg.exe`, `ffprobe.exe` | Videókezelés. |
 | `license\licenceGui.exe` | Licenckezelés (Sentinel HASP). |
 | `parfait_crash_handler.exe` | Hibajelentő. |
@@ -128,3 +149,62 @@ A `.sprj` XML-állomány a projekt bemeneteit rögzíti:
 - kimeneti mappa.
 
 A SLAM-motor paraméterei nincsenek benne. Azokat a futásnapló `I input:` sora tartalmazza.
+
+## A GOpost feldolgozási lánca
+
+A lánc a felület gombjaihoz tartozó lépésekből áll, ezeket a GOpost egymás után indítja. A sorrendet az Ultra projekt mappáiból és időbélyegeiből (`D:\SN_00056\Ultra_teszt_leNORTK`) raktuk össze. Egy lépés neve a projektmappa almappája.
+
+| # | Lépés (mappa) | Program | Bemenet → kimenet | Idő (SN56/002) |
+| --- | --- | --- | --- | --- |
+| 1 | SLAM (`temp\`) | `SlamCoreV1.exe` a gyári kapcsolókkal | felvétel → `optimised_*.bin/.las/.fmi`, `IMUPOS.bin`, napló, `processing_report.pdf` | 13,5 perc |
+| 2 | Pályák szövegben (`odometer\`) | GOpost | `HF_odometry.txt` (250 Hz, = `IMUPOS.bin`), `optimised_odometry.txt` (= `optimised_*.bin`), `RTK_odometry.txt` (a `.fmnav` 20 Hz-es GNSS-e: hét, idő, hossz, szél, magasság, minőség), `LF_odometry.txt` (üres) | |
+| 3 | Megállók (`gcp\`) | GOpost | `local_benchmark.txt`: megállóhelyek a helyi rendszerben, kezdő és záró GPS-idővel. A `_org` változat az antennaeltolás levonása előtti. Ezekhez lehet illesztőpontot rendelni a `SLAM-Nonrigid`-hez. | |
+| 4 | Pontfelhő-optimalizálás (`optimizer\`) | GOpost (`FmDataProcess.dll`, feltételezés) | `optimised_*.las` → `optimize_*.las/.fmi`. Kivágás és ritkítás: SN56/002-n 152 → 46 millió pont, 1 mm lépték, a magas és távoli pontok kimaradnak. | 8 perc |
+| 5 | Kameraképek (`frames\`, `pos\`) | GOpost, időszinkron feltehetően `TimeMatch_Gyro`-val | kb. 1 s-onként kockák mindkét halszemkamerából (`frames\0`, `frames\1`). `camera_map.txt` párosítja a két kamerát, `blk_pos_*.txt` a kiválasztott kockák helye. A `pos\camera_pos.txt` (Euler) és `camera_pos_opk.txt` (omega-phi-kappa) a képek pózai. | |
+| 6 | Színezés (`texture\`) | GOpost (`log\texture\*_time.txt`) | `optimize_*` felhő + képek → `texture_*.fmi`. Blokkokban dolgozik, 5 cm-es voxelritkítással és rejtettpont-szűréssel (HPR). | 62 perc |
+| 7 | Opcionális | `SLAM-Nonrigid` (GCP/RTK-kiegyenlítés), `LidarDynamicObjFilter` (mozgó tárgyak), `SLAM_MultiDataFusion` (több felvétel), `sfmtool\` (COLMAP-finomítás, 3DGS), `densetool\` (sűrítés, maszkolás) | Az Ultra projektben ezek mappái (`fusion`, `register`, `transform`, `filter`, `denoise`, `clip`, `subdiv`, `pano`, `dimages`) üresek maradtak. | |
+
+Ebből következik, hogy a pálya minőségét egyedül az 1. lépés dönti el. A 2–6. lépés a SLAM-pályát csak formázza, vágja és színezi. GNSS a gyári láncban nem szól bele a pályába (`rtk opt fail`, `Got loop 0`); a GNSS-be illesztés a 7. lépés `SLAM-Nonrigid` programjának feladata.
+
+## Python-könyvtár (`scripts/gopost`)
+
+Kutatáshoz és fejlesztéshez. A `scripts/` mappából futtatható, mert a meglévő olvasókat (pózok, GGA, IMU-keretek, hasonlósági illesztés) újrahasznosítja. A telepítés helyét a `GOPOST_HOME` környezeti változó módosítja.
+
+```
+python -m gopost tools                                   # a programok, ismert hívásuk, megvannak-e
+python -m gopost slam D:/SN_00056/SLAM_PRJ_002 D:/runs/rmax50 --set range_max=50 --dry-run
+python -m gopost slam D:/SN_00056/SLAM_PRJ_002 D:/runs/rmax50 --set range_max=50
+python -m gopost info D:/SN_00056/Ultra_teszt_leNORTK    # projekt vagy futás összefoglalója
+python -m gopost compare <referencia .bin> <becslés .bin|.csv>
+```
+
+Pythonból:
+
+```python
+from gopost import Recording, SlamRun, run_slam, run_tool, compare_poses, read_imu
+
+out = run_slam(Recording.find("D:/SN_00056/SLAM_PRJ_002"), "D:/runs/loop", loop_score_min=0.1)
+run = SlamRun(out)
+print(run.log()["times"], len(run.poses()))
+print(compare_poses("D:/SN_00056/Ultra_teszt_leNORTK/temp/optimised_2026-07-08_08-41-49_261.bin", run.poses_file))
+t, acc, gyro = read_imu(Recording.find("D:/SN_00056/SLAM_PRJ_002").imu)   # 1 kHz, m/s², rad/s
+r = run_tool("las2point3d", "-i", "in.las", "-o", "points3D.bin")      # bármely nem grafikus eszköz
+```
+
+| Elem | Feladat |
+| --- | --- |
+| `Recording.find` | Megkeresi a felvétel mappájában a LiDAR-, IMU-, raster-, kalibrációs és `.dfnav` fájlt. |
+| `slam_command`, `run_slam` | A gyári parancssor felépítése és futtatása tetszőleges motorral és kapcsolóval (aláhúzással: `range_max`, `rtk_path`, `start_same_to_end=True`). A `slamtool` mappából indít, a kimenetet `stdout.txt`/`stderr.txt`-be menti. |
+| `run_tool` | Bármely eszköz a saját mappájából. A grafikus programokat csak `allow_gui=True` mellett indítja. |
+| `SlamRun` | Futás- vagy projektmappa: `poses()`, `imupos()`, `log()`, `las_files`. |
+| `read_log` | Verzió, parancssor, időtartomány, szakaszbélyegek, szakaszidők, hurkok száma, hibasorok. |
+| `read_poses`, `read_imupos`, `read_odometry`, `read_rtk_odometry`, `read_stops`, `read_camera_poses`, `read_project`, `read_imu`, `gga` | A fenti állományok olvasói. |
+| `compare_poses` | Hasonlósági illesztés utáni RMS és maximális eltérés a referencia kulcskockáin. |
+
+Önellenőrzés: `python -m unittest test_gopost` a `scripts/` mappában. A valós adatos esetek az SN56/002 felvételen ellenőrzik, hogy:
+
+- a felépített parancssor megegyezik a naplózott gyári hívással;
+- az `IMUPOS.bin` megegyezik a `HF_odometry.txt`-vel;
+- az IMU 1 kHz-es, és álló helyzetben 9,81 m/s²-t mér.
+
+Az adat hiányában ezek az esetek kimaradnak. A parancssori `cli_v1` futás `compare` szerint 4·10⁻¹³ m-re egyezik a GOpost-projekttel.
