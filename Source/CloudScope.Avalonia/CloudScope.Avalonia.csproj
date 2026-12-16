@@ -6,6 +6,8 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <UseAppHost>true</UseAppHost>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableSharpMetal Condition="'$(EnableSharpMetal)' == ''">true</EnableSharpMetal>
+    <DefineConstants Condition="'$(EnableSharpMetal)' == 'true'">$(DefineConstants);ENABLE_SHARPMETAL</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

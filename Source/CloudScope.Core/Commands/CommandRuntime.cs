@@ -295,16 +295,7 @@ public sealed class CommandRuntime : ICommandExecutor
         if (_pending.Count == 0)
             return false;
 
-        string text;
-        if (step.ConsumesRest)
-        {
-            text = string.Join(' ', _pending);
-            _pending.Clear();
-        }
-        else
-        {
-            text = _pending.Dequeue();
-        }
+        string text = TakeArgument(step, _pending);
 
         if (Satisfy(step, text))
             return true;
@@ -315,6 +306,26 @@ public sealed class CommandRuntime : ICommandExecutor
         // prompts it was never meant for.
         _pending.Clear();
         return false;
+    }
+
+    private static string TakeArgument(PromptStep step, Queue<string> arguments)
+    {
+        if (step.ConsumesRest)
+        {
+            string rest = string.Join(' ', arguments);
+            arguments.Clear();
+            return rest;
+        }
+
+        string value = arguments.Dequeue();
+        if (!value.StartsWith('"') && step is PromptFileStep { Mode: PromptFileMode.OpenFile, MustExist: true })
+        {
+            // Also accept an existing unquoted path with spaces. Quoting the path
+            // disambiguates it when a shorter prefix is itself a file.
+            while (arguments.Count > 0 && !File.Exists(value))
+                value += " " + arguments.Dequeue();
+        }
+        return value;
     }
 
     private static bool Satisfy(PromptStep step, string text)
@@ -465,16 +476,7 @@ public sealed class CommandRuntime : ICommandExecutor
                 if (arguments.Count == 0)
                     return TransparentFailure($"{descriptor.Name} cannot ask questions while another command is active.");
 
-                string text;
-                if (step.ConsumesRest)
-                {
-                    text = string.Join(' ', arguments);
-                    arguments.Clear();
-                }
-                else
-                {
-                    text = arguments.Dequeue();
-                }
+                string text = TakeArgument(step, arguments);
 
                 if (!Satisfy(step, text))
                     return TransparentFailure(step.Error);

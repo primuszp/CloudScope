@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using CloudScope.Labeling;
+using CloudScope.Loading;
 using CloudScope.Rendering;
 using CloudScope.Selection;
 using CloudScope.Store;
@@ -26,6 +27,7 @@ namespace CloudScope
 
         /// <summary>Points that have been caught by a selection, in the order they were first seen.</summary>
         private readonly List<PointData> _points = [];
+        private PointData[]? _highlightPoints;
 
         /// <summary>The store-file identity of each entry of <see cref="_points"/>.</summary>
         private readonly List<PointRef> _refs = [];
@@ -53,7 +55,15 @@ namespace CloudScope
         }
 
         /// <summary>Every point any selection has touched, for the highlight renderer.</summary>
-        public PointData[] LabelPoints => _points.ToArray();
+        public PointData[] LabelPoints
+        {
+            get
+            {
+                if (_highlightPoints?.Length != _points.Count)
+                    _highlightPoints = _points.ToArray();
+                return _highlightPoints;
+            }
+        }
 
         /// <summary>The durable identity of each labelled point, parallel to <see cref="LabelPoints"/>.</summary>
         public IReadOnlyList<PointRef> LabelRefs => _refs;
@@ -129,6 +139,30 @@ namespace CloudScope
         /// </remarks>
         public string LabelDirectory => _layers.Count > 0 ? _layers[0].Store.Directory : "";
 
+        private string[] LayerDirectories() => _layers.Select(layer =>
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(layer.Store.Directory))).ToArray();
+
+        public bool IsStoreSourcePath(string path) => _layers.Any(layer => layer.IsStoreSourcePath(path));
+
+        public void SaveLabels(IReadOnlyDictionary<int, PointAnnotation> annotations, string? destinationPath)
+        {
+            string path = string.IsNullOrWhiteSpace(destinationPath)
+                ? Path.Combine(LabelDirectory, PointTileLabelFile.FileName) : destinationPath;
+            if (IsStoreSourcePath(path))
+                throw new IOException("Choose a label file different from the open store files and their source clouds.");
+            PointTileLabelFile.Save(LabelDirectory, _refs, annotations, LayerDirectories(), path);
+        }
+
+        public bool TryLoadLabels(string? sourcePath, out Dictionary<int, PointAnnotation> annotations)
+        {
+            annotations = [];
+            if (!PointTileLabelFile.TryLoad(LabelDirectory, LayerDirectories(), sourcePath, out var saved)
+                || saved.Any(entry => entry.Reference.PointIndex >= _layers[entry.Reference.LayerIndex].PointCount))
+                return false;
+            annotations = Restore(saved);
+            return true;
+        }
+
         /// <summary>
         /// Re-establishes labelled points from a saved file, returning the annotations keyed
         /// the way the label manager wants them.
@@ -141,6 +175,7 @@ namespace CloudScope
             IReadOnlyList<(PointRef Reference, PointAnnotation Annotation)> saved)
         {
             var restored = new Dictionary<int, PointAnnotation>(saved.Count);
+            var single = new GpuPointVertex[1];
             foreach ((PointRef reference, PointAnnotation annotation) in saved)
             {
                 if ((uint)reference.LayerIndex >= (uint)_layers.Count)
@@ -148,7 +183,6 @@ namespace CloudScope
 
                 if (!_known.TryGetValue(reference, out int index))
                 {
-                    var single = new GpuPointVertex[1];
                     _layers[reference.LayerIndex].Store.ReadPoints(reference.PointIndex, single);
                     index = _points.Count;
                     _known[reference] = index;
@@ -171,10 +205,10 @@ namespace CloudScope
         /// own LAS — two layers built from two files are written back to two copies, which is
         /// why the result is grouped by path rather than flattened.
         /// </remarks>
-        public Dictionary<string, Dictionary<int, byte>> MapToSourceRecords(
+        public Dictionary<string, Dictionary<long, byte>> MapToSourceRecords(
             IReadOnlyDictionary<int, PointAnnotation> annotations, Func<string, byte?> codeFor)
         {
-            var byFile = new Dictionary<string, Dictionary<int, byte>>(StringComparer.OrdinalIgnoreCase);
+            var byFile = new Dictionary<string, Dictionary<long, byte>>(FilePathIdentity.Comparer);
             var single = new long[1];
             foreach ((int index, PointAnnotation annotation) in annotations)
             {
@@ -190,29 +224,18 @@ namespace CloudScope
                     || !store.ReadSourceIndices(reference.PointIndex, single))
                     continue;
 
-                // The writer addresses records with an int, which is what a LAS under two
-                // billion points needs; a record beyond that cannot be written anyway.
-                if (single[0] > int.MaxValue)
-                    continue;
-
-                if (!byFile.TryGetValue(path, out Dictionary<int, byte>? map))
+                path = Path.GetFullPath(path);
+                if (!byFile.TryGetValue(path, out Dictionary<long, byte>? map))
                 {
                     map = [];
                     byFile[path] = map;
                 }
 
-                map[(int)single[0]] = code;
+                map[single[0]] = code;
             }
 
             return byFile;
         }
 
-        /// <summary>Forgets every remembered point, for when the scene is replaced.</summary>
-        public void Clear()
-        {
-            _points.Clear();
-            _refs.Clear();
-            _known.Clear();
-        }
     }
 }

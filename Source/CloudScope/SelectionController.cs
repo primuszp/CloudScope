@@ -115,6 +115,7 @@ namespace CloudScope
         /// <summary>Switches selection over to the streamed clouds, or back off them.</summary>
         public void SetStreamedSource(IReadOnlyList<PointTileLayer>? layers)
         {
+            ClearPreview(waitForCompletion: true);
             if (layers is not { Count: > 0 })
             {
                 if (_streamed != null) _labelManager.ClearAll();
@@ -136,6 +137,7 @@ namespace CloudScope
             PointData[]? sourcePoints,
             PointCloudAttributes? attributes)
         {
+            ClearPreview();
             _points = viewPoints;
             _viewToSource = viewToSource;
             _sourcePoints = sourcePoints ?? viewPoints;
@@ -156,7 +158,8 @@ namespace CloudScope
             foreach (ISelectionTool tool in _tools.Values)
                 tool.Cancel();
             _labelManager.Reset();
-            _streamed?.Clear();
+            ClearPreview(waitForCompletion: true);
+            _streamed = null;
             _previewPoints = null;
             _points = null;
             _sourcePoints = null;
@@ -467,6 +470,14 @@ namespace CloudScope
         /// </summary>
         private void RequestPreview() => _previewTimer = PreviewInterval;
 
+        private void ClearPreview(bool waitForCompletion = false)
+        {
+            _previewWorker.Clear(waitForCompletion);
+            _previewPoints = null;
+            _previewWasActive = false;
+            _previewTimer = PreviewInterval;
+        }
+
         public void UpdatePreview(float dt)
         {
             bool active = Mode == InteractionMode.Label && ActiveTool.HasVolume
@@ -475,7 +486,8 @@ namespace CloudScope
             {
                 _previewWasActive = true;
                 _previewTimer += dt;
-                if (_previewTimer >= PreviewInterval)
+                // A scan of a large selection can take longer than the poll interval.
+                if (_previewTimer >= PreviewInterval && !_previewWorker.IsRunning)
                 {
                     _previewTimer = 0f;
                     if (_points != null)
@@ -494,11 +506,11 @@ namespace CloudScope
             }
             else if (_previewWasActive)
             {
-                _previewWorker.Clear();
-                _previewTimer = 999f;
-                _previewWasActive = false;
+                ClearPreview();
             }
         }
+
+        public bool HasUnreadPreview => _previewWorker.HasUnreadResult;
 
         public bool TryTakePreview(out IReadOnlyList<int>? indices)
         {
@@ -669,10 +681,8 @@ namespace CloudScope
         {
             if (_streamed is { } streamed && streamed.LabelDirectory.Length > 0)
             {
-                // Labels for a streamed cloud are keyed by the store's own point indices, so
-                // they go beside the store rather than beside a LAS that may not be there.
-                PointTileLabelFile.Save(
-                    streamed.LabelDirectory, streamed.LabelRefs, _labelManager.AllAnnotations);
+                streamed.SaveLabels(_labelManager.AllAnnotations, destinationPath);
+
                 _labelManager.MarkSaved();
                 return true;
             }
@@ -687,7 +697,6 @@ namespace CloudScope
 
             if (string.IsNullOrEmpty(_sourceFilePath))
                 return "No source file is associated with the viewer.";
-
             if (!_supportsLasExport) return "LAS classification export requires an uncompressed LAS source.";
 
             var map = new Dictionary<int, byte>();
@@ -714,7 +723,7 @@ namespace CloudScope
         /// </remarks>
         private string SaveStreamedLabelsToLas(StreamedSelectionSource streamed)
         {
-            Dictionary<string, Dictionary<int, byte>> byFile =
+            Dictionary<string, Dictionary<long, byte>> byFile =
                 streamed.MapToSourceRecords(_labelManager.AllAnnotations, _registry.CodeFor);
             if (byFile.Count == 0)
             {
@@ -722,8 +731,15 @@ namespace CloudScope
                     + "(INDEX ... Source) and the labels need class codes.";
             }
 
+            foreach (string source in byFile.Keys)
+            {
+                string destination = LasClassificationWriter.DefaultDestinationPath(source);
+                if (streamed.IsStoreSourcePath(destination))
+                    return $"Cannot write class codes: {destination} is an open layer's source file.";
+            }
+
             var written = new List<string>();
-            foreach ((string sourcePath, Dictionary<int, byte> map) in byFile)
+            foreach ((string sourcePath, Dictionary<long, byte> map) in byFile)
             {
                 if (!System.IO.File.Exists(sourcePath))
                 {
@@ -745,13 +761,8 @@ namespace CloudScope
                 return (!string.IsNullOrEmpty(_sourceFilePath) || !string.IsNullOrWhiteSpace(sourcePath)) &&
                     LabelFileIO.Load(_sourceFilePath, _labelManager, sourcePath, _sourcePoints?.Length ?? 0, _sourceIdentity, allowSourceTransfer);
 
-            var saved = PointTileLabelFile.Load(streamed.LabelDirectory);
-            if (saved.Count == 0)
-                return false;
-
-            foreach ((int index, PointAnnotation annotation) in streamed.Restore(saved))
-                _labelManager.ApplyAnnotation(new[] { index }, annotation);
-
+            if (!streamed.TryLoadLabels(sourcePath, out var annotations)) return false;
+            _labelManager.LoadFromAnnotations(annotations);
             return true;
         }
 

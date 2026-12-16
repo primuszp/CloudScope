@@ -75,7 +75,7 @@ namespace CloudScope.Labeling
             });
 
             string outPath = string.IsNullOrWhiteSpace(destinationPath)
-                ? Path.ChangeExtension(lasFilePath, ".labels.json")
+                ? DefaultPath(lasFilePath)
                 : destinationPath;
             if (CloudScope.Loading.FilePathIdentity.SamePath(lasFilePath, outPath))
                 throw new ArgumentException("Choose a label destination different from the source point cloud.", nameof(destinationPath));
@@ -89,8 +89,16 @@ namespace CloudScope.Labeling
         public static bool Load(string lasFilePath, LabelManager manager, string? sourcePath = null, int pointCount = int.MaxValue, LabelSourceIdentity? expectedIdentity = null, bool allowSourceTransfer = false)
         {
             string inPath = string.IsNullOrWhiteSpace(sourcePath)
-                ? Path.ChangeExtension(lasFilePath, ".labels.json")
+                ? DefaultPath(lasFilePath)
                 : sourcePath;
+            // Older versions replaced every extension. Only consider the ambiguous legacy
+            // name when the full source identity will be checked below.
+            if (string.IsNullOrWhiteSpace(sourcePath) && !allowSourceTransfer && expectedIdentity != null &&
+                !File.Exists(inPath) && inPath == lasFilePath + ".labels.json")
+            {
+                string legacy = Path.ChangeExtension(lasFilePath, ".labels.json");
+                if (File.Exists(legacy)) inPath = legacy;
+            }
             if (!File.Exists(inPath))
             {
                 Console.WriteLine($"No label file found: {inPath}");
@@ -114,15 +122,14 @@ namespace CloudScope.Labeling
                     throw new InvalidDataException("Label source identity is missing or differs from this point cloud. Use LOADLABELS Transfer only for an intentional index-based transfer.");
 
                 var annotations = new Dictionary<int, PointAnnotation>();
-                if (root.TryGetProperty("labels", out var labelsObj))
+                if (!root.TryGetProperty("labels", out var labelsObj) || labelsObj.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Expected a resident label map.");
+                foreach (var prop in labelsObj.EnumerateObject())
                 {
-                    foreach (var prop in labelsObj.EnumerateObject())
+                    string labelName = prop.Name;
+                    foreach (var idx in prop.Value.EnumerateArray())
                     {
-                        string labelName = prop.Name;
-                        foreach (var idx in prop.Value.EnumerateArray())
-                        {
-                            annotations[idx.GetInt32()] = new PointAnnotation(labelName, null);
-                        }
+                        annotations[idx.GetInt32()] = new PointAnnotation(labelName, null);
                     }
                 }
 
@@ -134,7 +141,7 @@ namespace CloudScope.Labeling
                         foreach (var instanceProp in labelProp.Value.EnumerateObject())
                         {
                             if (!int.TryParse(instanceProp.Name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int instanceId))
-                                continue;
+                                throw new InvalidDataException("Invalid label instance number.");
 
                             foreach (var idx in instanceProp.Value.EnumerateArray())
                                 annotations[idx.GetInt32()] = new PointAnnotation(labelName, instanceId);
@@ -155,5 +162,10 @@ namespace CloudScope.Labeling
                 return false;
             }
         }
+
+        private static string DefaultPath(string source) =>
+            Path.GetExtension(source).Equals(".las", StringComparison.OrdinalIgnoreCase)
+                ? Path.ChangeExtension(source, ".labels.json")
+                : source + ".labels.json";
     }
 }

@@ -13,9 +13,13 @@ internal static class EmbeddedViewerHostFactory
             return new Win32EmbeddedOpenGlHost(hostController);
 
         if (OperatingSystem.IsMacOS())
-            return RenderBackendFactory.GetDefaultKind() == RenderBackendKind.Metal
-                ? new MacOsEmbeddedMetalHost(hostController)
-                : new MacOsEmbeddedOpenGlHost(hostController);
+        {
+#if ENABLE_SHARPMETAL
+            if (RenderBackendFactory.GetDefaultKind() == RenderBackendKind.Metal)
+                return new MacOsEmbeddedMetalHost(hostController);
+#endif
+            return new MacOsEmbeddedOpenGlHost(hostController);
+        }
 
         return new AvaloniaOpenGlHostControl();
     }

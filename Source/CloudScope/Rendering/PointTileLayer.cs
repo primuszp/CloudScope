@@ -1,4 +1,5 @@
 using System;
+using CloudScope.Loading;
 using CloudScope.Store;
 using OpenTK.Mathematics;
 
@@ -15,6 +16,13 @@ namespace CloudScope.Rendering;
 /// </remarks>
 public sealed class PointTileLayer
 {
+    private static readonly string[] StoreFiles = [PointTileStore.IndexFileName, PointTileStore.PointFileName,
+        PointTileStore.AttributeFileName, PointTileStore.SourceIndexFileName, PointTileStore.SourcePathFileName];
+
+    internal bool IsStoreSourcePath(string path) =>
+        StoreFiles.Any(name => FilePathIdentity.SamePath(path, Path.Combine(Store.Directory, name)))
+        || (Store.SourcePath is { } source && FilePathIdentity.SamePath(path, source));
+
     internal PointTileLayer(string name, PointTileStore store)
     {
         Name = name;

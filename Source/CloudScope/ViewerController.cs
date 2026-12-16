@@ -677,7 +677,7 @@ namespace CloudScope
         /// the next frame; otherwise a completed OPEN can remain queued indefinitely while
         /// an idle window has no reason to redraw.
         /// </summary>
-        public bool HasPendingFrameWork => !_pendingWork.IsEmpty;
+        public bool HasPendingFrameWork => !_pendingWork.IsEmpty || _selection.HasUnreadPreview;
 
         public InteractionMode Mode => _selection.Mode;
         public SelectionInteractionState SelectionInteractionState => _selection.InteractionState;
@@ -958,7 +958,7 @@ namespace CloudScope
 
             string result = _document.Dataset.SetColorSource(source);
             LoadDatasetIntoSelection();
-            UploadDatasetView();
+            UploadDatasetView(geometryChanged: false);
             return result;
         }
 
@@ -979,13 +979,13 @@ namespace CloudScope
 
             string result = _document.Dataset.ClearColorSource();
             LoadDatasetIntoSelection();
-            UploadDatasetView();
+            UploadDatasetView(geometryChanged: false);
             return result;
         }
 
-        private void UploadDatasetView()
+        private void UploadDatasetView(bool geometryChanged = true)
         {
-            InvalidateSurface();
+            if (geometryChanged) InvalidateSurface();
             if (_document.Dataset == null)
                 return;
 
@@ -1269,6 +1269,9 @@ namespace CloudScope
 
         public string SavePlanarPolylines(string path)
         {
+            if (FilePathIdentity.SamePath(path, _document.SourcePath) || FilePathIdentity.SamePath(path, ProjectPath ?? "")
+                || _document.Layers.Any(layer => layer.IsStoreSourcePath(path)))
+                return "Choose a path different from the project, open store files and source clouds.";
             PlanarPolylineFile.Save(path, _planarPolylines.Select(target => target.Polyline));
             return $"Saved {_planarPolylines.Count} planar polylines to {Path.GetFullPath(path)}.";
         }

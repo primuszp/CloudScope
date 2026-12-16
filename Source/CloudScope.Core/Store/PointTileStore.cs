@@ -236,6 +236,8 @@ public sealed class PointTileStore : IDisposable
     public static PointTileStore Open(string directory)
     {
         byte[] index = File.ReadAllBytes(Path.Combine(directory, IndexFileName));
+        if (index.Length < PointTileStoreHeader.Stride)
+            throw new InvalidDataException("Tile store index header is incomplete.");
         PointTileStoreHeader header = PointTileStoreHeader.Read(index);
         if (header.NodeCount <= 0 || index.LongLength != PointTileStoreHeader.Stride + (long)header.NodeCount * PointTileNode.Stride)
             throw new InvalidDataException("Invalid point tile store index length.");

@@ -22,8 +22,6 @@ namespace CloudScope.Platform.Metal
         private readonly ViewerCommandDispatcher _commandDispatcher;
         private readonly NSApplication         _app;
         private readonly NSApplicationDelegate _appDelegate;
-        private MTLDevice?       _device;
-        private MTLCommandQueue? _commandQueue;
 
         private MTKViewDelegate? _viewDelegate;
         private MTKEventView?    _mtkView;
@@ -34,6 +32,7 @@ namespace CloudScope.Platform.Metal
         private int _lastMouseY;
         private bool _controllerLoaded;
         private bool _controllerLoadStarted;
+        private bool _redrawRequested = true;
         private readonly ViewerKeyboardState _keyboard = new();
 
         public SharpMetalViewerHost(int width, int height, MetalRenderBackend renderBackend)
@@ -53,8 +52,6 @@ namespace CloudScope.Platform.Metal
             _appDelegate.OnDidFinishLaunching += _ =>
             {
                 MTLDevice device = _renderBackend.Device;
-                _device = device;
-                _commandQueue = _renderBackend.CommandQueue;
 
                 var rect = new NSRect(100, 100, width, height);
                 _mtkView = new MTKEventView(rect, device)
@@ -64,8 +61,8 @@ namespace CloudScope.Platform.Metal
                     SampleCount             = (ulong)_renderBackend.SampleCount,
                     ClearColor              = MetalClearColor.FromPalette(),
                     FramebufferOnly         = false,
-                    Paused                  = true,
-                    EnableSetNeedsDisplay   = true
+                    Paused                  = false,
+                    EnableSetNeedsDisplay   = false
                 };
 
                 ulong style = (ulong)(NSStyleMask.Titled | NSStyleMask.Closable | NSStyleMask.Resizable | NSStyleMask.Miniaturizable);
@@ -76,22 +73,30 @@ namespace CloudScope.Platform.Metal
 
                 _mtkView.MakeFirstResponder();
 
-                int frameCount = 0;
                 var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
                 _viewDelegate = new MTKViewDelegate();
                 _viewDelegate.OnDraw_ = view =>
                 {
+                    float dt = (float)stopwatch.Elapsed.TotalSeconds;
+                    stopwatch.Restart();
+                    // The native refresh tick also wakes queued background completions.
+                    // An idle tick can return before asking Metal for a drawable.
+                    if (!_redrawRequested && !_keyboard.HasAnyKeyDown && !_controller.HasPendingFrameWork
+                        && !_controller.NeedsContinuousFrames)
+                        return;
+
                     var descriptor = view.CurrentRenderPassDescriptor;
                     var drawable   = view.CurrentDrawable;
 
                     if (descriptor.NativePtr == IntPtr.Zero || drawable.NativePtr == IntPtr.Zero) return;
 
+                    _redrawRequested = false;
                     SyncDrawableSizeFromRenderPass(descriptor);
 
                     if (!_controllerLoaded)
                     {
-                        PresentClearFrame(view, descriptor, drawable);
+                        PresentClearFrame(descriptor, drawable);
 
                         if (!_controllerLoadStarted)
                         {
@@ -114,23 +119,19 @@ namespace CloudScope.Platform.Metal
 
                     try
                     {
-                        float dt = (float)stopwatch.Elapsed.TotalSeconds;
-                        stopwatch.Restart();
-                        _controller.UpdateFrame(dt, _keyboard);
+                        if (_controller.UpdateFrame(dt, _keyboard))
+                        {
+                            _app.Stop();
+                            return;
+                        }
 
-                        var cmdBuf = _commandQueue.Value.CommandBuffer();
+                        var cmdBuf = _renderBackend.CreateCommandBuffer();
                         _renderBackend.PrepareFrame(descriptor, drawable, cmdBuf);
                         // The real elapsed time, not zero: the frame diagnostics average over
                         // a second of it, so passing zero left the Metal backend unmeasurable.
                         _controller.RenderFrame(dt);
-                        if (_controller.NeedsContinuousFrames)
-                            RequestRedraw();
                     }
                     catch (Exception ex) { Console.WriteLine($"[Render Error] {ex}"); }
-                    finally
-                    {
-                        frameCount++;
-                    }
                 };
 
                 _viewDelegate.OnSizeChange_ = (_, size) =>
@@ -141,6 +142,7 @@ namespace CloudScope.Platform.Metal
                     _controller.Resize(w, h);
                     _drawableWidth = w;
                     _drawableHeight = h;
+                    RequestRedraw();
                 };
 
                 _mtkView.Delegate = _viewDelegate;
@@ -177,9 +179,9 @@ namespace CloudScope.Platform.Metal
             _drawableHeight = h;
         }
 
-        private void PresentClearFrame(MTKView view, MTLRenderPassDescriptor descriptor, CAMetalDrawable drawable)
+        private void PresentClearFrame(MTLRenderPassDescriptor descriptor, CAMetalDrawable drawable)
         {
-            var cmdBuf = _commandQueue?.CommandBuffer() ?? default;
+            var cmdBuf = _renderBackend.CreateCommandBuffer();
             if (cmdBuf.NativePtr == IntPtr.Zero) return;
 
             var enc = cmdBuf.RenderCommandEncoder(descriptor);
@@ -201,9 +203,6 @@ namespace CloudScope.Platform.Metal
                 _controller.KeyDown(key, ctrl, mx, my);
         }
 
-        private void RequestRedraw()
-        {
-            _mtkView?.SetNeedsDisplay();
-        }
+        private void RequestRedraw() => _redrawRequested = true;
     }
 }

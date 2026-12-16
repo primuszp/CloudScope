@@ -160,6 +160,7 @@ public static class PointTileStoreBuilder
             maxLevel = writer.MaxLevel;
         }
 
+        // The default scratch directory is inside staging. Remove it before publishing the store.
         Directory.Delete(scratch, recursive: true);
 
         if (options.WriteSourceIndices)
@@ -207,11 +208,11 @@ public static class PointTileStoreBuilder
         IProgress<PointTileBuildProgress>? progress, CancellationToken cancellation)
     {
         var writers = new ChunkWriter[plan.ChunkCount];
-        for (int i = 0; i < writers.Length; i++)
-            writers[i] = new ChunkWriter(Path.Combine(scratchDirectory, $"chunk{i:D5}.bin"), withSourceIndices);
-
         try
         {
+            for (int i = 0; i < writers.Length; i++)
+                writers[i] = new ChunkWriter(Path.Combine(scratchDirectory, $"chunk{i:D5}.bin"), withSourceIndices);
+
             var batch = new StorePoint[ReadBatchPoints];
             long done = 0;
             while (done < pointCount)
@@ -236,7 +237,7 @@ public static class PointTileStoreBuilder
         finally
         {
             foreach (ChunkWriter writer in writers)
-                writer.Dispose();
+                writer?.Dispose();
         }
     }
 

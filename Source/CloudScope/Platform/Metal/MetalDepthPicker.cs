@@ -111,14 +111,7 @@ namespace CloudScope.Platform.Metal
                         // bottom-up rows like glReadPixels, so the rows are reversed here.
                         float* src = (float*)(srcBase + (ulong)row * bytesPerRow);
                         float* dst = dstBase + (readH - 1 - row) * readW;
-                        for (int col = 0; col < readW; col++)
-                        {
-                            // The shared camera supplies the established OpenGL projection
-                            // matrix directly to both renderers. Metal stores its resulting
-                            // NDC Z, while OrbitCamera expects OpenGL window depth.
-                            float metalDepth = src[col];
-                            dst[col] = metalDepth >= 1f ? 1f : metalDepth * 0.5f + 0.5f;
-                        }
+                        new ReadOnlySpan<float>(src, readW).CopyTo(new Span<float>(dst, readW));
                     }
                 }
             }

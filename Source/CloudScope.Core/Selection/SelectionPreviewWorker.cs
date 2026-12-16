@@ -10,10 +10,9 @@ namespace CloudScope.Selection
         private readonly object _gate = new();
         private CancellationTokenSource? _cts;
         private Func<CancellationToken, PreviewResult>? _pendingWork;
-        private int _version;
+        private Task? _runner;
         private PreviewResult? _latest;
         private bool _dirty;
-        private bool _running;
         private bool _disposed;
 
         /// <summary>
@@ -36,115 +35,65 @@ namespace CloudScope.Selection
         /// </summary>
         public void Request(Func<CancellationToken, PreviewResult> resolve)
         {
-            CancellationTokenSource cts;
-            int version;
-
             lock (_gate)
             {
                 if (_disposed) return;
+                _pendingWork = resolve;
+                _cts?.Cancel();
+                _runner ??= Task.Run(ProcessRequests);
+            }
+        }
 
-                if (_running)
+        public bool IsRunning
+        {
+            get { lock (_gate) return _runner != null; }
+        }
+
+        public bool HasUnreadResult
+        {
+            get { lock (_gate) return _dirty; }
+        }
+
+        private void ProcessRequests()
+        {
+            while (true)
+            {
+                Func<CancellationToken, PreviewResult> resolve;
+                using var cts = new CancellationTokenSource();
+                lock (_gate)
                 {
-                    _pendingWork = resolve;
-                    _cts?.Cancel();
-                    return;
+                    if (_pendingWork == null)
+                    {
+                        _runner = null;
+                        return;
+                    }
+
+                    resolve = _pendingWork;
+                    _pendingWork = null;
+                    _cts = cts;
                 }
 
-                (version, cts) = BeginRunLocked();
-            }
-
-            RunAsync(resolve, version, cts);
-        }
-
-        private (int version, CancellationTokenSource cts) BeginRunLocked()
-        {
-            _running = true;
-            _cts = new CancellationTokenSource();
-            return (++_version, _cts);
-        }
-
-        private void RunAsync(
-            Func<CancellationToken, PreviewResult> resolve, int version, CancellationTokenSource cts)
-        {
-            CancellationToken token = cts.Token;
-            Task.Run(() =>
-            {
+                PreviewResult? result = null;
                 try
                 {
-                    PreviewResult result = resolve(token);
-                    Func<CancellationToken, PreviewResult>? next = null;
-                    CancellationTokenSource? nextCts = null;
-                    int nextVersion = 0;
-
-                    lock (_gate)
-                    {
-                        if (version != _version)
-                        {
-                            cts.Dispose();
-                            return;
-                        }
-
-                        if (!_disposed && !token.IsCancellationRequested)
-                        {
-                            _latest = result;
-                            _dirty = true;
-                        }
-
-                        if (ReferenceEquals(_cts, cts))
-                        {
-                            _cts.Dispose();
-                            _cts = null;
-                        }
-
-                        _running = false;
-
-                        if (!_disposed && _pendingWork != null)
-                        {
-                            next = _pendingWork;
-                            _pendingWork = null;
-                            (nextVersion, nextCts) = BeginRunLocked();
-                        }
-                    }
-
-                    if (next != null && nextCts != null)
-                        RunAsync(next, nextVersion, nextCts);
+                    result = resolve(cts.Token);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+                catch (Exception ex)
                 {
-                    bool shouldDispose = true;
-                    Func<CancellationToken, PreviewResult>? next = null;
-                    CancellationTokenSource? nextCts = null;
-                    int nextVersion = 0;
-
-                    lock (_gate)
-                    {
-                        if (ReferenceEquals(_cts, cts))
-                        {
-                            _cts.Dispose();
-                            _cts = null;
-                            shouldDispose = false;
-                        }
-
-                        if (version == _version)
-                        {
-                            _running = false;
-
-                            if (!_disposed && _pendingWork != null)
-                            {
-                                next = _pendingWork;
-                                _pendingWork = null;
-                                (nextVersion, nextCts) = BeginRunLocked();
-                            }
-                        }
-                    }
-
-                    if (shouldDispose)
-                        cts.Dispose();
-
-                    if (next != null && nextCts != null)
-                        RunAsync(next, nextVersion, nextCts);
+                    System.Diagnostics.Trace.TraceError($"Selection preview failed: {ex}");
                 }
-            }, CancellationToken.None);
+
+                lock (_gate)
+                {
+                    if (!cts.IsCancellationRequested)
+                    {
+                        _latest = result;
+                        _dirty = true;
+                    }
+                    _cts = null;
+                }
+            }
         }
 
         public bool TryTakeLatest(out PreviewResult? result)
@@ -160,34 +109,29 @@ namespace CloudScope.Selection
             }
         }
 
-        public void Clear()
+        public void Clear(bool waitForCompletion = false)
         {
+            Task? runner;
             lock (_gate)
             {
-                _cts?.Cancel();
-                _cts = null;
                 _pendingWork = null;
-                _running = false;
-                _version++;
+                _cts?.Cancel();
+                runner = _runner;
                 if (_latest != null)
                 {
                     _latest = null;
                     _dirty = true;
                 }
             }
+
+            // A source being closed must outlive the last read of its mapped point file.
+            if (waitForCompletion) runner?.GetAwaiter().GetResult();
         }
 
         public void Dispose()
         {
-            lock (_gate)
-            {
-                _cts?.Cancel();
-                _cts?.Dispose();
-                _cts = null;
-                _pendingWork = null;
-                _disposed = true;
-                _running = false;
-            }
+            lock (_gate) _disposed = true;
+            Clear(waitForCompletion: true);
         }
     }
 }

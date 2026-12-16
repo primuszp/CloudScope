@@ -8,6 +8,16 @@ using CloudScope.Sections;
 
 namespace CloudScope.Platform.Metal
 {
+    internal static class MetalClipSpace
+    {
+        // The shared camera uses -W..W clip Z. Metal clips to 0..W and stores Z/W as window depth.
+        public static Matrix4 FromOpenGl(Matrix4 transform)
+        {
+            transform.Column2 = (transform.Column2 + transform.Column3) * 0.5f;
+            return transform;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct MetalPointUniforms
     {
@@ -27,7 +37,7 @@ namespace CloudScope.Platform.Metal
             Vector3? layerTint = null, SectionClip section = default)
         {
             this.view = view;
-            this.projection = projection;
+            this.projection = MetalClipSpace.FromOpenGl(projection);
             point = new Vector4(pointSize, alpha, 0f, 0f);
             Vector3 rgb = layerTint ?? Vector3.One;
             tint = new Vector4(rgb.X, rgb.Y, rgb.Z, 1f);
@@ -57,7 +67,7 @@ namespace CloudScope.Platform.Metal
             Vector3? layerTint = null, SectionClip section = default)
         {
             this.view = view;
-            this.projection = projection;
+            this.projection = MetalClipSpace.FromOpenGl(projection);
             point = new Vector4(pointSize, colorSource, 0f, 0f);
             Vector3 rgb = layerTint ?? Vector3.One;
             tint = new Vector4(rgb.X, rgb.Y, rgb.Z, 1f);
@@ -96,7 +106,7 @@ namespace CloudScope.Platform.Metal
         /// </param>
         public MetalColorUniforms(Matrix4 mvp, Vector4 color, Vector4 line = default)
         {
-            this.mvp = mvp;
+            this.mvp = MetalClipSpace.FromOpenGl(mvp);
             this.color = color;
             this.line = line;
         }

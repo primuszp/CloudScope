@@ -50,7 +50,7 @@ public static class TreeSegmentation
 
         int seedIndex = Nearest(points, requestedSeed, options.MaximumSeedDistance, excludedPointIndices, cancellation);
         if (seedIndex < 0)
-            return new([], requestedSeed, 0, $"No point lies within {options.MaximumSeedDistance:0.##} m of the seed.");
+            return new([], requestedSeed, 0, $"No eligible point lies within {options.MaximumSeedDistance:0.##} m of the seed.");
 
         progress?.Report(20);
         Vector3 seed = Position(points[seedIndex]);

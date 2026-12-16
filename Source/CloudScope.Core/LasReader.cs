@@ -69,8 +69,7 @@ namespace CloudScope.Library
             if (!File.Exists(path))
                 throw new FileNotFoundException("LAS file not found.", path);
 
-            var fileInfo = new FileInfo(path);
-            _fileSize = fileInfo.Length;
+            _fileSize = new FileInfo(path).Length;
 
             if (_fileSize < 227)
                 throw new InvalidDataException("Truncated LAS public header (at least 227 bytes required).");
@@ -289,7 +288,7 @@ namespace CloudScope.Library
             return actual;
         }
 
-        private static LasPoint ParsePoint(
+        private LasPoint ParsePoint(
             ReadOnlySpan<byte> data, byte formatId,
             double sx, double ox, double sy, double oy, double sz, double oz)
         {
@@ -302,7 +301,7 @@ namespace CloudScope.Library
             p.Intensity = MemoryMarshal.Read<ushort>(data.Slice(12));
 
             if (formatId <= 5)
-                ParseLegacy(data, formatId, ref p);
+                ParseLegacy(data, formatId, _header.VersionMinor != 0, ref p);
             else
                 ParseExtended(data, formatId, ref p);
 
@@ -310,7 +309,7 @@ namespace CloudScope.Library
         }
 
         // ── Legacy formats (0-5) ────────────────────────────────────────────────
-        private static void ParseLegacy(ReadOnlySpan<byte> data, byte fmt, ref LasPoint p)
+        private static void ParseLegacy(ReadOnlySpan<byte> data, byte fmt, bool hasClassFlags, ref LasPoint p)
         {
             // Byte 14: return info (3+3+1+1 bits)
             byte retByte = data[14];
@@ -319,12 +318,12 @@ namespace CloudScope.Library
             p.ScanDirectionFlag = (sbyte)((retByte >> 6) & 0x01);
             p.EdgeOfFlightLine = (retByte & 0x80) != 0;
 
-            // Byte 15: classification byte (5b class + 3b flags)
+            // LAS 1.0 uses all eight bits for the class. LAS 1.1 introduced the three flags.
             byte cls = data[15];
-            p.Classification = (ClassificationType)(cls & 0x1F);
-            p.ClassificationSynthetic = (cls & 0x20) != 0;
-            p.ClassificationKeyPoint = (cls & 0x40) != 0;
-            p.ClassificationWithheld = (cls & 0x80) != 0;
+            p.Classification = (ClassificationType)(hasClassFlags ? cls & 0x1F : cls);
+            p.ClassificationSynthetic = hasClassFlags && (cls & 0x20) != 0;
+            p.ClassificationKeyPoint = hasClassFlags && (cls & 0x40) != 0;
+            p.ClassificationWithheld = hasClassFlags && (cls & 0x80) != 0;
 
             p.ScanAngleRank = (sbyte)data[16];
             p.UserData = data[17];

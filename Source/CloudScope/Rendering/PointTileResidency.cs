@@ -151,13 +151,15 @@ internal sealed class PointTileResidency : IDisposable
                 // Touching the entry is what keeps it out of the eviction scan.
                 _resident[key] = entry with { LastUsedFrame = _frame };
 
-                if (rangeCount + entry.PageCount > destination.Length)
+                int remaining = Math.Min(entry.PointCount, visible[i].PointCount);
+                int drawnPages = _pages.PagesFor(remaining);
+                if (rangeCount + drawnPages > destination.Length)
                     break;
 
+                pointsDrawn += remaining;
                 // One range per page: the pages of a cell need not be neighbours, and the draw
                 // call takes them either way.
-                int remaining = entry.PointCount;
-                for (int page = 0; page < entry.PageCount; page++)
+                for (int page = 0; page < drawnPages; page++)
                 {
                     int pointsOnPage = Math.Min(remaining, _pages.PageSizeInPoints);
                     destination[rangeCount++] = new PointDrawRange(
@@ -165,7 +167,6 @@ internal sealed class PointTileResidency : IDisposable
                     remaining -= pointsOnPage;
                 }
 
-                pointsDrawn += entry.PointCount;
             }
 
             if (rangeCount > batchStart)
