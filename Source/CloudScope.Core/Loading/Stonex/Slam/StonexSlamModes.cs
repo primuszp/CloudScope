@@ -11,6 +11,7 @@ public sealed record StonexSlamMode(string Name, StonexModeGroup Group, StonexSl
         new("Gyro", StonexModeGroup.Baseline, new StonexSlamOptions { UseGyro = true }),
         new("Auto", StonexModeGroup.Baseline, new StonexSlamOptions { AutoCalibrate = true }),
         new("FactoryYaml", StonexModeGroup.Baseline, new StonexSlamOptions { UseFactoryYaml = true }),
+        new("FactoryGnss", StonexModeGroup.Baseline, new StonexSlamOptions { UseFactoryYaml = true, UseFactoryGnss = true }),
         .. StonexResearchModes.All
     ]);
 
@@ -23,6 +24,7 @@ public sealed record StonexSlamMode(string Name, StonexModeGroup Group, StonexSl
         "Experimental: STONEXCALIBRATE (rotor), STONEXCOLOR (video), all STONEXSLAM modes." + Environment.NewLine +
         "Auto: stationary rotor fit, then motion-based LiDAR/IMU rotation, lever arm and clock checks." + Environment.NewLine +
         "FactoryYaml: experimental X200GO geometry from slam_calib.yaml, no measured profile or camera correction." + Environment.NewLine +
+        "FactoryGnss: X200GO YAML, stationary IMU and robust RMC heading for rigid vehicle mounts." + Environment.NewLine +
         string.Join(Environment.NewLine, All.GroupBy(mode => mode.Group).Select(group =>
         $"{Label(group.Key)}: {string.Join(", ", group.Select(mode => mode.Name))}."));
 

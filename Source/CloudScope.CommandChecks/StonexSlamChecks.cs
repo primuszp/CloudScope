@@ -152,6 +152,18 @@ internal static class StonexSlamChecks
         return (poses.ToArray(), times.ToArray());
     }
 
+    internal static void FactoryGnss(string survey, string replay, string output, bool useGnss)
+    {
+        var source = new StonexScanSource(survey, StonexSlamMode.Find("FactoryYaml").Options);
+        var frame = System.Text.Json.JsonSerializer.Deserialize<StonexFrameInfo>(
+            File.ReadAllText(Path.Combine(replay, StonexFrameInfo.FileName)), StonexDeviceProfile.Json);
+        if (frame != StonexFrameInfo.From(source, false))
+            throw new InvalidDataException("Expected a matching FactoryYaml trajectory and beam calibration.");
+        var (poses, times) = ReadTrack(Path.Combine(replay, "trajectory.csv"));
+        Console.WriteLine(StonexFactoryGnss.Refine(survey, source.Mount!, poses, times, default, useGnss));
+        WriteTrack(output, poses, times);
+    }
+
     private static void WriteTrack(string output, StonexPose[] track, double[] times)
     {
         using var writer = new StreamWriter(File.Open(output, FileMode.CreateNew));
@@ -508,6 +520,7 @@ internal static class StonexSlamChecks
                 File.ReadLines(Path.Combine(output, "trajectory.csv")).Count() >= 4, string.Join("\n", messages));
 
             CheckGyro(directory, check);
+            CheckFactoryGnss(directory, check);
             result = commands.Execute($"STONEXSLAM \"{directory}\" \"{output}-gyro\" 0 0 Gyro");
             viewer.ProcessingCompletion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
             viewer.UpdateFrame(1f / 60, new ViewerKeyboardState());
@@ -530,6 +543,42 @@ internal static class StonexSlamChecks
             check("Cancelled Stonex reconstruction publishes no output", interrupted && !Directory.Exists(abandoned), "");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void CheckFactoryGnss(string directory, Action<string, bool, string> check)
+    {
+        StonexPose[] original =
+        [
+            new(new(3, 5, 1), Quaternion.Identity),
+            new(new(5, 5, 1), Quaternion.Identity),
+            new(new(5, 5, 1), Quaternion.Identity),
+            new(new(6, 5, 1), Quaternion.Identity)
+        ];
+        var turn = Quaternion.FromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+        var result = StonexFactoryGnss.Transport(original,
+            [(0, Quaternion.Identity), (1, turn), (2, turn), (3, turn)]);
+        check("FactoryGnss rotates body steps at their midpoint and keeps held positions and origin",
+            result[0] == original[0] && (result[1].Position - new Vector3(3 + MathF.Sqrt(2), 5 + MathF.Sqrt(2), 1)).Length < 1e-5 &&
+            result[1].Position == result[2].Position && (result[3].Position - result[2].Position - Vector3.UnitY).Length < 1e-5, "");
+
+        string yaml = Path.Combine(directory, "slam_calib.yaml");
+        string previous = File.ReadAllText(yaml);
+        try
+        {
+            File.AppendAllText(yaml, "    sn: X200GO-TEST\n    pcl2imuR: [0,0,0,1]\n    pcl2imuT: [0,0,0.12]\n");
+            string output = Path.Combine(directory, "factory-fusion");
+            var options = StonexSlamMode.Find("FactoryGnss").Options;
+            var replay = StonexSlam.Reconstruct(directory, output, options);
+            check("FactoryGnss runs on unseen X200GO calibration and reports insufficient stationary coverage",
+                replay.CalibrationReport?.Contains("Kept FactoryYaml") == true && File.Exists(Path.Combine(output, "map.ply")),
+                replay.CalibrationReport ?? "");
+            bool rejected = false;
+            string repeat = Path.Combine(directory, "twice.csv");
+            try { FactoryGnss(directory, output, repeat, true); }
+            catch (InvalidDataException) { rejected = true; }
+            check("A FactoryGnss replay cannot be used as fresh FactoryYaml odometry", rejected && !File.Exists(repeat), "");
+        }
+        finally { File.WriteAllText(yaml, previous); }
     }
 
     private static void CheckMotionSampling(string directory, Action<string, bool, string> check)
@@ -616,6 +665,12 @@ internal static class StonexSlamChecks
             new(1195, 1200, Vector3.UnitZ, default)];
         var fixes = times.Select(t => new StonexCourseFix(t, 3, 0)
             { EastNorth = new Vector2d(300, 3 * t - 120) }).ToArray();
+        var noEvidence = StonexHorizontalFusion.SmoothedYawShare(truth, poses, times, Vector3d.UnitZ, [], default);
+        var tie = StonexHorizontalFusion.SmoothedYawShare(truth, truth, times, Vector3d.UnitZ, fixes, default);
+        var measured = StonexHorizontalFusion.SmoothedYawShare(truth, poses, times, Vector3d.UnitZ, fixes, default);
+        check("FactoryGnss retains inertial yaw unless held-out GNSS positions support a change",
+            noEvidence == (0, 1d) && tie.Share == 1 && measured.Share == 0 && measured.Windows == 40,
+            $"{noEvidence}, {tie}, {measured}");
         var support = StonexAdaptiveCourse.Assess(poses, times, blocks, fixes, default);
         var track = poses.ToArray();
         var fit = StonexAdaptiveCourse.Refine(track, times, blocks, fixes, support, default);
@@ -1968,6 +2023,20 @@ internal static class StonexSlamChecks
             catch (InvalidDataException ex) when (ex.Message.Contains("checksum")) { rejected = true; }
             check("A corrupted I2000 frame fails before it can constrain a pose", rejected, "");
         }
+        Write(0, 40_030, magnitude: 0);
+        var times = Enumerable.Range(1, 200).Select(i => sunday + .2 * i).ToArray();
+        var straight = times.Select((_, i) => new StonexPose(new Vector3(Math.Clamp(i - 30, 0, 140), 0, 0),
+            Quaternion.Identity)).ToArray();
+        string report = StonexFactoryGnss.Refine(directory, mount, straight, times, default);
+        check("Without RMC the stationary IMU solution preserves constant heading and held endpoints",
+            report.Contains("missing GNSS") && straight[0] == StonexPose.Identity &&
+            (straight[^1].Position - new Vector3(140, 0, 0)).Length < 1e-4, report);
+        Write(0, 40_030, skip: 1001, magnitude: 0);
+        var beforeGap = straight.ToArray();
+        bool rejectedGap = false;
+        try { StonexFactoryGnss.Refine(directory, mount, straight, times, default); }
+        catch (InvalidDataException) { rejectedGap = true; }
+        check("FactoryGnss rejects missing IMU intervals before mutating the track", rejectedGap && straight.SequenceEqual(beforeGap), "");
         Write(216000_000000L - 10_000, 3030);
 
         void Write(long start, int count, int skip = -1, int reverseAt = -1, int magnitude = 1_000_000)

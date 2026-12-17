@@ -45,7 +45,7 @@ A [Stonex forrásai](../Source/CloudScope.Core/Loading/Stonex) feladat szerint k
 |---|---|
 | `OPENSTONEX`, `STONEXINFO` | Bejáratott munkafolyamat a kész LAS/LAZ betöltésére és a támogatott nyers fájlok leltárára. A leltár nem pontossági tanúsítvány. |
 | `IO`, `Calibration` | Szenzoradatok, időbélyegek, YAML és profilok. A forgástengely és az IMU önkalibrációja kísérleti. |
-| `Slam` | Közös pályaszámítás. A négy bemért profil nélkül indítható kísérlet a `Lidar` (alapértelmezés), a `Gyro`, az `Auto` és az X200GO [FactoryYaml](StonexFactoryYaml.md) módja. |
+| `Slam` | Közös pályaszámítás. Öt kísérlethez elég a bemért profil nélküli felvétel. Ezek a `Lidar` (alapértelmezés), a `Gyro`, az `Auto` és az X200GO [FactoryYaml](StonexFactoryYaml.md) és [FactoryGnss](StonexFactoryGnss.md) módja. |
 | [Research](../Source/CloudScope.Core/Loading/Stonex/Research/StonexResearchModes.cs) | 7 profilhoz kötött és 18 járműves GNSS-változat. Az inerciális, regisztrációs és pályakorrekciós eljárások külön almappákban vannak. Csak kifejezett módválasztással indulnak. |
 | `Colorization`, `Georeferencing`, `Export` | Külön vetítés és maszkolás, illesztőpont-kezelés, valamint kimenetírás. A videós színezés kísérleti. |
 

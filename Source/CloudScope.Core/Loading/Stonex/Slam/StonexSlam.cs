@@ -21,6 +21,8 @@ public static partial class StonexSlam
         IProgress<int>? progress = null, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.UseFactoryGnss && (!options.UseFactoryYaml || options.DiagnosticOrientations != null))
+            throw new ArgumentException("FactoryGnss requires FactoryYaml and native odometry.", nameof(options));
         if (options.AutoCalibrate)
         {
             if (options.ReadGyro || options.Axis != StonexRotorAxis.Y || !options.ReverseRotor ||
@@ -138,6 +140,12 @@ public static partial class StonexSlam
                 StonexGnssCourse.ReadFixes(rawDirectory, cancellation), cancellation)
             : default;
         StonexPoseGraph.Optimize(trajectory, constraints, cancellation);
+        string? fusion = options.UseFactoryGnss
+            ? StonexFactoryGnss.Refine(rawDirectory, source.Mount!, trajectory, scans.Select(s => Microseconds(s.End)).ToArray(), cancellation)
+            : null;
+        // Quantize the fractional second like trajectory.csv (F6), so a cached replay
+        // brackets the same IMU samples as a direct reconstruction.
+        static double Microseconds(double time) => Math.Floor(time) + Math.Round(time - Math.Floor(time), 6);
         var adaptiveFit = refine?.Invoke(trajectory);
         int stopGravity = options.UseStopGravity && gravity is { Blocks.Count: > 0 }
             ? StonexStopGravity.Level(trajectory, scans.Select(scan => scan.End).ToArray(), gravity.Blocks, cancellation)
@@ -203,12 +211,13 @@ public static partial class StonexSlam
         var alignment = options.AutomaticFit is { } rotor
             ? StonexImuAlignment.Estimate(rawDirectory, rotor, scans.Select(s => s.End).ToArray(), trajectory, cancellation)
             : null;
+        var frameInfo = StonexFrameInfo.From(source, options.AutoCalibrate) with { Fusion = fusion };
         WriteOutput(output, dataset, scans, trajectory, options.ReadGyro, reverse, gravity?.Blocks, rotationTrace,
-            cancellation, motion, options.AutomaticFit, alignment, StonexFrameInfo.From(source, options.AutoCalibrate));
+            cancellation, motion, options.AutomaticFit, alignment, frameInfo);
         progress?.Report(100);
         return new(builder.Count, scans.Count, stationaryScans, constraints.Count, worstRms)
         {
-            CalibrationReport = alignment == null ? null : $"{options.AutomaticFit} {alignment.Report}",
+            CalibrationReport = alignment == null ? fusion : $"{options.AutomaticFit} {alignment.Report}",
             GyroCoveredScans = gyroCoveredScans,
             GravityBlocks = gravity?.Blocks.Count ?? 0,
             GravityConstrainedScans = gravityConstrained,

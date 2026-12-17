@@ -8,6 +8,9 @@ internal sealed record StonexFrameInfo(string Frame, string CalibrationSha256, s
 {
     internal const string FileName = "stonex-frame.json";
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Fusion { get; init; }
+
     internal static StonexFrameInfo From(StonexScanSource source, bool automatic)
     {
         string? fingerprint = null;

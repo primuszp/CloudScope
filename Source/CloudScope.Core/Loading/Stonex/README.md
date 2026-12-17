@@ -8,7 +8,7 @@ The viewer and headless replays use [one preset catalogue](Slam/StonexSlamModes.
 |---|---|---|
 | [IO](IO) | Feima containers, Hesai packets, clocks, encoder ticks and scan assembly | Observed X200GO files. Treat unknown layouts as unsupported. |
 | [Calibration](Calibration) | Device YAML, frame conventions, beam tables, profile matching, automatic fits, camera models | Calibration provenance travels with the trajectory in `stonex-frame.json`. |
-| [Slam](Slam) | Registration, pose graph and common reconstruction loop | Experimental. `Lidar`, `Gyro`, `Auto` and [FactoryYaml](../../../../Docs/StonexFactoryYaml.md) need no measured mount. |
+| [Slam](Slam) | Registration, pose graph and common reconstruction loop | Experimental. `Lidar`, `Gyro`, `Auto`, [FactoryYaml](../../../../Docs/StonexFactoryYaml.md) and [FactoryGnss](../../../../Docs/StonexFactoryGnss.md) need no measured mount. |
 | [Research](Research) | Profile-based experiments, vehicle motion and GNSS variants | Opt-in. Results on SN56 and SN57 are development data. |
 | [Export](Export) and [Georeferencing](Georeferencing) | Output files and explicit transformation to survey coordinates | Keep reference coordinates out of pose estimation and preserve units. |
 | [Colorization](Colorization) | Decoding, camera masks, projection, visibility and multi-frame color | Experimental. Requires a compatible measured camera profile and trajectory. |

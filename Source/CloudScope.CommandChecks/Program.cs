@@ -17,6 +17,17 @@ using CloudScope.Forestry;
 using CloudScope.Loading;
 using OpenTK.Mathematics;
 
+if (args is ["--stonex-factory-gnss", ..])
+{
+    if (args.Length != 4 && args is not [_, _, _, _, "--no-gnss"])
+    {
+        Console.Error.WriteLine("--stonex-factory-gnss <survey> <FactoryYaml replay directory> <new.csv> [--no-gnss]");
+        return 2;
+    }
+    try { StonexSlamChecks.FactoryGnss(args[1], args[2], args[3], args.Length == 4); return 0; }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--survey-gpu", var gpuStore, var gpuOutput])
 {
 #if ENABLE_SHARPMETAL

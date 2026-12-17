@@ -7,13 +7,14 @@ internal static class StonexVideoChecks
     {
         var modes = StonexSlamMode.All;
         check("All Stonex presets round-trip by keyword and retain their sensor requirements",
-            modes.Count == 29 && modes.All(m => StonexSlamMode.Find(m.Name.ToLowerInvariant()) == m &&
+            modes.Count == 30 && modes.All(m => StonexSlamMode.Find(m.Name.ToLowerInvariant()) == m &&
                 (m.Group == StonexModeGroup.Baseline) == !(m.Options.UseMountCalibration || m.Options.UseTimedDeskew ||
                     m.Options.UsesSurveyCalibration || m.Options.UseGyroBiasSmoother) &&
                 (m.Group == StonexModeGroup.SurveyTuned) == (m.Options.AdaptiveGnss || m.Options.UseGnssCourse)) &&
             StonexSlamMode.Find("Lidar").Options == new StonexSlamOptions() &&
             StonexSlamMode.Find("Auto").Options == new StonexSlamOptions { AutoCalibrate = true } &&
             StonexSlamMode.Find("FactoryYaml").Options == new StonexSlamOptions { UseFactoryYaml = true } &&
+            StonexSlamMode.Find("FactoryGnss").Options is { UseFactoryYaml: true, UseFactoryGnss: true, ReadGyro: true } &&
             StonexSlamMode.Find("StrainGnss").Options == new StonexSlamOptions().WithStrainGnss(), StonexSlamMode.Describe());
 
         string cam = Directory.CreateDirectory(Path.Combine(survey, "COLOR_CAM")).FullName;

@@ -1,4 +1,4 @@
-"""Evaluate the two independently replayed X200GO geometries on the same held-out plates."""
+"""Compare X200GO geometry or trajectory variants on the same held-out plates."""
 import argparse
 import csv
 from pathlib import Path
@@ -51,7 +51,15 @@ def compare(args):
     quality = {"REAL_SLAM": [("", "")] * len(factory)}
     pose_stats = {"REAL_SLAM": dict(poses="", shared_s="", trajectory_rms_m="", endpoint_m="", rotation_rms_deg="")}
     binary, = (args.raw / "REAL_SLAM").glob("optimised*.bin")
-    for mode, trajectory in zip(MODES, (args.calibrated, args.factory_yaml)):
+    runs = list(zip(MODES, (args.first, args.second)))
+    if args.fusion:
+        runs = [("FactoryYaml", args.first), ("FactoryGnss", args.second)]
+    if args.inertial:
+        if not args.fusion:
+            raise ValueError("--inertial requires --fusion")
+        runs.append(("FactoryGnssNoRmc", args.inertial))
+    for mode, trajectory in runs:
+        geometry = "FactoryYaml" if args.fusion else mode
         ref, clock, estimate = read_trajectories(binary, trajectory, 18)
         track = Trajectory(trajectory)
         attitude = Slerp(clock, Rotation.from_quat(ref["xyzw"]))
@@ -82,7 +90,7 @@ def compare(args):
             with tempfile.TemporaryDirectory(dir=args.output) as folder:
                 stream = Path(folder) / "returns.bin"
                 subprocess.run(["dotnet", str(args.cli), "--stonex-export-returns", str(args.raw), str(stream),
-                                str(length), str(start), mode], check=True, stdout=subprocess.DEVNULL)
+                                str(length), str(start), geometry], check=True, stdout=subprocess.DEVNULL)
                 xyz, score, black = detect_in_replay(stream, scan_index(stream), track, seed, frame, lo, hi,
                                                      cell=.02, verify_weak=True)
             print(args.survey, mode, row["id"], "found" if np.isfinite(xyz).all() else "missing", flush=True)
@@ -91,6 +99,8 @@ def compare(args):
         positions[mode] = np.asarray(points)
         quality[mode] = measures
     common = np.logical_and.reduce([np.isfinite(points).all(axis=1) for points in positions.values()])
+    if args.fusion and not common.all():
+        raise ValueError("Incomplete paired plate set. Review missing detections before comparing fusion.")
     if common.sum() < 4:
         raise ValueError("Fewer than four common detections")
     summary, details = [], []
@@ -110,6 +120,9 @@ def compare(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("survey", choices=("SN56/002", "SN56/003", "SN56/004", "SN57/002"))
-    for name in ("raw", "calibrated", "factory_yaml", "cli", "output"):
+    parser.add_argument("--fusion", action="store_true",
+                        help="Compare FactoryYaml and FactoryGnss instead of Calibrated and FactoryYaml")
+    parser.add_argument("--inertial", type=Path, help="Also measure a --no-gnss trajectory with --fusion")
+    for name in ("raw", "first", "second", "cli", "output"):
         parser.add_argument(name, type=Path)
     compare(parser.parse_args())

@@ -84,10 +84,22 @@ internal static class StonexHorizontalFusion
             fit with { Local = local };
     }
 
-    // Both grids put their unmodified baseline in the middle.
-    private static (double Weight, string? Reason) SelectWeight(List<Window> rows, double[] grid, CancellationToken token)
+    // The inertial yaw is an independently usable solution. Mixing LiDAR heading
+    // back in requires positive validation evidence against that solution.
+    internal static (int Windows, double Share) SmoothedYawShare(StonexPose[] lidar, StonexPose[] smoothed,
+        double[] times, Vector3d up, IReadOnlyList<StonexCourseFix> fixes, CancellationToken token)
     {
-        int baseline = grid.Length / 2;
+        var east = Vector3d.Cross(Math.Abs(up.Y) < .9 ? Vector3d.UnitY : Vector3d.UnitX, up).Normalized();
+        var rows = Collect(lidar, times, east, Vector3d.Cross(up, east),
+            i => .5 * ((Vector3d)smoothed[i].Position - (Vector3d)lidar[i].Position), fixes, token, null);
+        double[] grid = [0, .1, .2, .3, .4, .5, .6, .7, .8, .9, 1];
+        return (rows.Count, SelectWeight(rows, grid, token, grid.Length - 1).Weight);
+    }
+
+    private static (double Weight, string? Reason) SelectWeight(List<Window> rows, double[] grid, CancellationToken token,
+        int? baselineIndex = null)
+    {
+        int baseline = baselineIndex ?? grid.Length / 2;
         if (rows.Count < 9) return (grid[baseline], "Insufficient RMC coverage");
         var best = new int[3];
         var losses = new double[3, grid.Length];

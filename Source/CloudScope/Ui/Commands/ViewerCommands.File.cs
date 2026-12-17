@@ -234,7 +234,7 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Local modes [Lidar/Gyro/Auto/FactoryYaml], research presets in STONEXMODES <Lidar>:",
+            var sensors = editor.GetKeywords("Local modes [Lidar/Gyro/Auto/FactoryYaml/FactoryGnss], research presets in STONEXMODES <Lidar>:",
                 StonexSlamMode.All.Select(m => new Keyword(m.Name.ToUpperInvariant(), m.Name)).ToArray())
                 .WithDefaultKeyword("LIDAR");
             yield return sensors;

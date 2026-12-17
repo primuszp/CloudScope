@@ -15,6 +15,7 @@ public sealed partial record StonexSlamOptions
     public bool UseGyro { get; init; }
     public bool UseMountCalibration { get; init; }
     public bool UseFactoryYaml { get; init; }
+    public bool UseFactoryGnss { get; internal init; }
     public bool UseTimedDeskew { get; init; }
     public bool AutoCalibrate { get; init; }
     internal StonexRotorFit? AutomaticFit { get; init; }
