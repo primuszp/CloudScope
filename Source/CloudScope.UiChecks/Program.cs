@@ -92,6 +92,12 @@ void Type(string text)
     window.KeyTextInput(text);
     Flush();
 }
+void ResetCommand()
+{
+    fake.Commands.CancelActive();
+    dock.Clear();
+    dock.Refresh();
+}
 void RefocusInput()
 {
     viewport.Focus();
@@ -137,9 +143,7 @@ Check("Returning to the first vi restores VIEW", suggestions.IsOpen &&
     Choices().FirstOrDefault()?.Tag is CommandCompletion { Insert: "VIEW" });
 Type(" ");
 Check("TextInput Space after refocusing runs VIEW", Option("RESTORE") != null && string.IsNullOrEmpty(commandInput.Text));
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 viewport.Focus();
 Press(Key.Space, PhysicalKey.Space, RawInputModifiers.Control);
 Check("Ctrl+Space from the viewport lists every command once", suggestions.IsOpen && commandInput.IsFocused &&
@@ -180,9 +184,7 @@ Check("Ctrl+Space from the viewport opens suggestions for the draft", suggestion
 if (Choices().FirstOrDefault(b => b.Tag is CommandCompletion { Insert: "VIEW" }) is { } view)
     Click(view);
 Check("Clicking a suggestion runs VIEW", Option("RESTORE") != null && !suggestions.IsOpen);
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("INE");
 Enter();
 Check("An interior match needs an explicit choice", !fake.Commands.HasActiveCommand);
@@ -198,23 +200,17 @@ Type("CE");
 Type(" ");
 Check("TextInput Space accepts a complete arc keyword", fake.Commands.CurrentPrompt.Contains("center point")
     && string.IsNullOrEmpty(commandInput.Text));
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("vi");
 Type(" ");
 Check("TextInput Space accepts the command completion", Option("RESTORE") != null && string.IsNullOrEmpty(commandInput.Text));
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("ZOOM");
 Enter();
 Type("wi");
 Enter();
 Check("A mixed point and option prompt completes Window on Enter", fake.Commands.ActiveStep is PromptScreenPointStep);
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("pl");
 Enter();
 Check("An exact command alias starts PLINE instead of a longer prefix",
@@ -242,18 +238,14 @@ if (fake.Commands.AwaitsPoint)
         Check("Uppercase CE chooses the same Center option as a click", fake.Commands.CurrentPrompt.Contains("center point"));
     }
 }
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("PLINE");
 Enter();
 Type("1,2");
 fake.Commands.SupplyPoint(default, 0, 0);
 Flush();
 Check("A viewport pick drops the stale coordinate draft", commandInput.Text == "" && Option("ARC") != null);
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("setvar linet");
 Press(Key.Tab, PhysicalKey.Tab);
 Check("First Tab accepts the first matching variable", commandInput.Text == "SETVAR LINETYPE");
@@ -261,9 +253,7 @@ Enter();
 Check("Enum choices are clickable in the active input row", Option("DASHDOT") != null);
 if (Option("DASHDOT") is { } dashDot) Click(dashDot);
 Check("Clicking an enum option executes it", viewer.Variables.Read("LINETYPE") == "LINETYPE = DashDot");
-fake.Commands.CancelActive();
-dock.Clear();
-dock.Refresh();
+ResetCommand();
 Type("vi");
 Press(Key.Tab, PhysicalKey.Tab);
 Check("First Tab accepts the best command", commandInput.Text == "VIEW");
@@ -328,6 +318,36 @@ Type($"INDEX \"{typeof(KeyboardHost).Assembly.Location}\"");
 Enter();
 Check("An optional file prompt offers a picker alongside the default keyword",
     Option("DEFAULT") != null && dock.GetVisualDescendants().OfType<Button>().Any(b => b.Content as string == "Browse…"));
+Type("D");
+Type(" ");
+Type("tiles");
+Check("An index directory may start with the Default shortcut", commandInput.Text == "D tiles");
+Press(Key.Escape, PhysicalKey.Escape);
+
+viewer.LoadPointCloud([new PointData()]);
+Type("FILTER I");
+Enter();
+Type("B");
+Type(" ");
+Check("TextInput Space accepts Back at a numeric filter prompt", Option("CLASS") != null && commandInput.Text == "");
+ResetCommand();
+Type("FILTER Z");
+Enter();
+Type("1");
+Type(" ");
+Type("2");
+Check("A filter range keeps its space", commandInput.Text == "1 2" && Option("BACK") != null);
+dock.Clear();
+Type("ba");
+Enter();
+Check("Enter completes a filter keyword prefix", Option("CLASS") != null);
+ResetCommand();
+Type("LABELDEF");
+Enter();
+Type("DE");
+Type(" ");
+Type("trees");
+Check("A label name may start with the Delete shortcut", commandInput.Text == "DE trees");
 Press(Key.Escape, PhysicalKey.Escape);
 
 Check("Native application has its own name", Application.Current?.Name == "CloudScope");

@@ -153,8 +153,11 @@ also offers Float and Dock. F1 runs `HELP`. F2 opens the full history.
 
 Uppercase letters in an option form its shortcut. For example, `VIEW R` selects Right,
 `VIEW RE` restores a named view, and `PLINE` in Arc mode accepts `CE` for center and
-`CL` for close. Lowercase input works too. Space can submit a complete point-prompt
-keyword and remains available inside coordinates, paths and free text.
+`CL` for close. Lowercase input works too. At prompts for numbers, coordinates or
+options, Space accepts a complete keyword or its shortcut. For example, at
+`FILTER I`, type `B` and Space to go back, or enter a range such as `10 80`.
+Enter accepts a suggested prefix such as `ba` for Back. In paths and label names,
+Space stays literal. Use Enter for an exact shortcut or click the desired option.
 
 Use Tab, an arrow key or a click to choose a match from inside a name. Typing
 `SETVAR` or `GETVAR` brings up variable names at the next prompt. While entering

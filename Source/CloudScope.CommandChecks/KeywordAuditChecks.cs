@@ -10,6 +10,7 @@ internal static class KeywordAuditChecks
         viewer.Load();
         viewer.LoadPointCloud([new PointData()]);
         var commands = new CommandRuntime(viewer, new ViewerCommands());
+        var session = new CommandLineSession(commands);
         string file = $"\"{typeof(KeywordAuditChecks).Assembly.Location}\"";
 
         // Stop at each choice, including the second and later questions of real commands.
@@ -18,21 +19,27 @@ internal static class KeywordAuditChecks
             var result = commands.Execute(line);
             var prompt = result.Options;
             var links = PromptLayout.Split(result.Prompt, prompt).Where(s => s.Keyword != null).ToArray();
-            bool FirstMatch(string input, Keyword k) =>
-                CommandCompletionSource.Complete(input, prompt, commands.KnownCommandNames)
-                    .FirstOrDefault()?.Insert == k.GlobalName;
+            // A path or label name can start with a keyword and contain spaces.
+            bool literal = commands.ActiveStep is PromptFileStep || line == "LABELDEF";
+            bool CompletesAsExpected(string input, Keyword k)
+            {
+                var choices = session.Complete(input);
+                return session.SuggestedAnswer(choices, 0, selected: true) == k.GlobalName
+                    && session.SuggestedAnswer(choices, 0, selected: false) == (literal ? null : k.GlobalName)
+                    && session.CanSubmitWithSpace(input) == !literal;
+            }
             bool valid = !result.Message.Contains("Invalid option") &&
                 prompt is { Keywords.Count: > 0 } && links.Length == prompt.Keywords.Count
                 && prompt.Keywords.All(k =>
                     links.Count(s => s.Keyword == k && s.Text == k.Display) == 1
                     && prompt.Resolve(k.GlobalName) == k.GlobalName
                     && prompt.Resolve(k.Display) == k.GlobalName
-                    && FirstMatch(k.Display, k)
+                    && CompletesAsExpected(k.Display, k)
                     && (k.Abbreviation.Length == 0 || prompt.Resolve(k.Abbreviation.ToLowerInvariant()) == k.GlobalName
-                        && FirstMatch(k.Abbreviation, k))
-                    && k.Aliases.All(a => prompt.Resolve(a) == k.GlobalName && FirstMatch(a, k)))
+                        && CompletesAsExpected(k.Abbreviation, k))
+                    && k.Aliases.All(a => prompt.Resolve(a) == k.GlobalName && CompletesAsExpected(a, k)))
                 && (prompt.DefaultKeyword == null || links.Count(s => s.IsDefault) == 1);
-            check($"{line} has clickable choices and unambiguous shortcuts", valid, result.Prompt + " " + result.Message);
+            check($"{line} has clickable choices, unambiguous shortcuts and correct Space handling", valid, result.Prompt + " " + result.Message);
             commands.CancelActive();
         }
 
@@ -48,7 +55,6 @@ internal static class KeywordAuditChecks
             "ORTHO", "PLINE 0,0", "PLINE 0,0 A", "3DPOLY 0,0", "FIT", "SELECT", "SELECT B"
         ];
         foreach (string line in lines) Audit(line);
-        var session = new CommandLineSession(commands);
         session.Submit("SELECT Box");
         foreach (string action in new[] { "FIT Points", "FIT Ground", "SELECT Sphere", "UNDO 1" })
             check($"{action} keeps selection adjustment active", session.HandleDuringPrompt(action) &&

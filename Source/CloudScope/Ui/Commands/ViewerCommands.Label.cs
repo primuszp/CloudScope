@@ -205,6 +205,7 @@ public sealed partial class ViewerCommands
         // Colour is optional: Enter takes the palette colour the label would get anyway.
         PromptStringStep colour = ed
             .GetString("Enter colour r,g,b (0-1) or [Palette/Color] <Palette>:")
+            .WithCompletion(PromptCompletion.Keyword)
             .WithKeywords(new Keyword("PALETTE", "Palette"), new Keyword("COLOR", "Color", "COLOUR"))
             .WithDefaultKeyword("PALETTE");
         yield return colour;

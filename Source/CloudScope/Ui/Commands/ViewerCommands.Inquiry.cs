@@ -49,6 +49,7 @@ public sealed partial class ViewerCommands
 
         PromptStringStep attribute = context.Editor
             .GetString("Enter attribute [All/Class/Intensity/Return/Z] <All>:")
+            .WithCompletion(PromptCompletion.Keyword)
             .WithKeywords([new("ALL"), .. FilterKeywords[..^1]])
             .WithDefaultKeyword("ALL");
         do { yield return attribute; } while (attribute.IsOk && attribute.Value == "?");

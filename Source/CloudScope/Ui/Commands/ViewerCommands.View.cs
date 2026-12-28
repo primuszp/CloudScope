@@ -171,6 +171,7 @@ public sealed partial class ViewerCommands
 
         PromptStringStep angles = ed
             .GetString("Specify orbit as azimuth,elevation in degrees or [Reset]:")
+            .WithCompletion(PromptCompletion.Keyword)
             .WithKeywords(new Keyword("RESET", "Reset"));
         yield return angles;
 
@@ -383,6 +384,7 @@ public sealed partial class ViewerCommands
             {
                 PromptStringStep values = ed
                     .GetLine(FilterValuePrompt(attribute.Keyword))
+                    .WithCompletion(PromptCompletion.Keyword)
                     .WithKeywords(FilterValueKeywords);
                 if (attribute.Is("CLASS")) values.WithDefaultKeyword("LIST");
                 yield return values;
