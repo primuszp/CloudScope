@@ -36,6 +36,7 @@ public static class E57PointCloudLoader
             XElement? points = Child(scan, "points");
             if (points == null) continue;
             int count = checked((int)AttrLong(points, "recordCount"));
+            if (count < 0) throw new InvalidDataException("Negative E57 record count.");
             if (count == 0) continue;
             if (Child(points, "codecs")?.Elements().Any() == true)
                 throw new NotSupportedException("E57 explicit codecs are not supported; standard bitpack streams are required.");
@@ -71,13 +72,29 @@ public static class E57PointCloudLoader
                         streams[f].Write(packet, offset, length); offset += length;
                     }
                 }
-                int decodeCount = (int)Math.Min(count, limit - builder.Count);
-                var values = new Dictionary<string, double[]>();
-                for (int f = 0; f < fields.Length; f++)
-                    values.Add(fields[f].Name.LocalName, Decode(fields[f], streams[f].ToArray(), decodeCount, cancellation));
-                bool cartesian = values.ContainsKey("cartesianX") && values.ContainsKey("cartesianY") && values.ContainsKey("cartesianZ");
-                bool spherical = values.ContainsKey("sphericalRange") && values.ContainsKey("sphericalAzimuth") && values.ContainsKey("sphericalElevation");
+                string[] names = fields.Select(f => f.Name.LocalName).ToArray();
+                bool cartesian = names.Contains("cartesianX") && names.Contains("cartesianY") && names.Contains("cartesianZ");
+                bool spherical = names.Contains("sphericalRange") && names.Contains("sphericalAzimuth") && names.Contains("sphericalElevation");
                 if (!cartesian && !spherical) throw new InvalidDataException("E57 scan has no supported coordinates.");
+                string invalid = cartesian ? "cartesianInvalidState" : "sphericalInvalidState";
+                int mask = Array.IndexOf(names, invalid);
+                var values = new Dictionary<string, double[]>();
+                int decodeCount = (int)Math.Min(count, limit - builder.Count);
+                if (mask >= 0)
+                {
+                    // Saved projects store valid points, not physical records, as the reload limit.
+                    double[] states = Decode(fields[mask], streams[mask], count, cancellation);
+                    values.Add(invalid, states);
+                    int needed = decodeCount;
+                    decodeCount = 0;
+                    while (decodeCount < count && needed > 0)
+                    {
+                        if ((decodeCount & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                        if (states[decodeCount++] == 0) needed--;
+                    }
+                }
+                for (int f = 0; f < fields.Length; f++)
+                    if (f != mask) values.Add(names[f], Decode(fields[f], streams[f], decodeCount, cancellation));
                 XElement? pose = Child(scan, "pose"), rotation = Child(pose, "rotation"), translation = Child(pose, "translation");
                 double qx = Value(rotation, "x", 0), qy = Value(rotation, "y", 0), qz = Value(rotation, "z", 0), qw = Value(rotation, "w", 1);
                 double qlength = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
@@ -93,7 +110,7 @@ public static class E57PointCloudLoader
                 for (int i = 0; i < decodeCount; i++)
                 {
                     if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
-                    if (Get(cartesian ? "cartesianInvalidState" : "sphericalInvalidState", i) != 0) continue;
+                    if (Get(invalid, i) != 0) continue;
                     double x, y, z;
                     if (cartesian) { x = Get("cartesianX", i); y = Get("cartesianY", i); z = Get("cartesianZ", i); }
                     else
@@ -117,8 +134,9 @@ public static class E57PointCloudLoader
         return builder.Build(cancellation);
     }
 
-    private static double[] Decode(XElement field, byte[] data, int count, CancellationToken cancellation)
+    private static double[] Decode(XElement field, MemoryStream stream, int count, CancellationToken cancellation)
     {
+        byte[] data = stream.GetBuffer();
         string type = (string?)field.Attribute("type") ?? "";
         bool floating = type == "Float";
         if (!floating && type is not ("Integer" or "ScaledInteger"))
@@ -126,7 +144,7 @@ public static class E57PointCloudLoader
         double min = AttrDouble(field, "minimum", 0), max = AttrDouble(field, "maximum", 0);
         int bits = floating ? ((string?)field.Attribute("precision") == "single" ? 32 : 64) :
             (max <= min ? 0 : BitOperations.Log2(checked((ulong)(max - min))) + 1);
-        if ((long)bits * count > (long)data.Length * 8) throw new InvalidDataException("Truncated E57 numeric stream.");
+        if ((long)bits * count > stream.Length * 8) throw new InvalidDataException("Truncated E57 numeric stream.");
         double scale = type == "ScaledInteger" ? AttrDouble(field, "scale", 1) : 1;
         double shift = type == "ScaledInteger" ? AttrDouble(field, "offset", 0) : 0;
         var values = new double[count];
@@ -163,6 +181,8 @@ public static class E57PointCloudLoader
         public byte[] ReadPhysical(long physical, int count) => ReadLogical(ToLogical(physical), count);
         public byte[] ReadLogical(long logical, int count)
         {
+            if (logical < 0 || count < 0 || logical > file.Length / size * (size - 4) - count)
+                throw new InvalidDataException("E57 data extends beyond the file.");
             var result = new byte[count];
             int written = 0;
             while (written < count)

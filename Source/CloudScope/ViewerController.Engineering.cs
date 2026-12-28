@@ -1,5 +1,4 @@
 using CloudScope.Commands;
-using CloudScope.IO;
 using CloudScope.Loading;
 using CloudScope.Measurements;
 using CloudScope.Rendering;
@@ -49,9 +48,8 @@ public sealed partial class ViewerController
 
     private void ValidateEngineeringExportPath(string path)
     {
-        if (FilePathIdentity.SamePath(path, _document.SourcePath) || FilePathIdentity.SamePath(path, ProjectPath ?? "")
-            || _document.Layers.Any(l => Path.GetFullPath(path).StartsWith(Path.GetFullPath(l.Store.Directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("Choose an export path outside the project and source data.");
+        _document.ValidateExport(path);
+        ProtectStoreDirectories(path);
     }
 
     public string ExportMeasurements(string path, EngineeringExportFormat format)
@@ -90,7 +88,7 @@ public sealed partial class ViewerController
             ? "Exporting section points in the background." : "Another processing operation is running.";
     }
 
-    private static IEnumerable<SectionPoint> ReadSectionPoints(SectionDefinition section, CloudScope.Loading.PointCloudDataset? data,
+    private static IEnumerable<SectionPoint> ReadSectionPoints(SectionDefinition section, PointCloudDataset? data,
         PointTileLayer[] layers, (double X, double Y, double Z) origin, CancellationToken cancellation)
     {
         var query = new SectionPointQuery(section);

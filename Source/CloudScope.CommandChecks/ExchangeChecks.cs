@@ -38,6 +38,17 @@ internal static class ExchangeChecks
                     check($"{format} export contains world coordinates", File.ReadAllText(output).Contains("100003.25"), "");
             }
 
+            string ply = Path.Combine(dir, "bad.ply");
+            File.WriteAllText(ply, "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n" +
+                "property float red\nproperty float green\nproperty float blue\nend_header\n1 2 3 NaN 0 1\n");
+            bool invalidColor = false;
+            try { PlyPointCloudLoader.Load(ply); } catch (InvalidDataException) { invalidColor = true; }
+            check("PLY rejects non-finite RGB before GPU upload", invalidColor, "");
+            File.WriteAllText(xyz, "X,Y,Z\ninvalid 2 3\n1 2 3\n");
+            bool invalidRow = false;
+            try { XyzPointCloudLoader.Load(xyz); } catch (InvalidDataException) { invalidRow = true; }
+            check("XYZ rejects a malformed first record after a column header", invalidRow, "");
+
             string ptx = Path.Combine(dir, "scan.ptx");
             const string scanHeader = "1\n2\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n0 1 0 0\n-1 0 0 0\n0 0 1 0\n10 20 30 1\n";
             File.WriteAllText(ptx, scanHeader + "1 2 3 1 255 0 0\n0 0 0 0 0 0 0\n");
@@ -45,6 +56,8 @@ internal static class ExchangeChecks
             check("PTX row-vector rotation, translation and invalid point omission",
                 transformed.LoadedCount == 1 && transformed.CenterX == 8 && transformed.CenterY == 21 && transformed.CenterZ == 33, "");
             File.WriteAllText(ptx, scanHeader + "1 2 3 1\n");
+            check("PTX stops at the requested limit before reading another record",
+                PtxPointCloudLoader.Load(ptx, 1).LoadedCount == 1, "");
             bool rejected = false;
             try { PtxPointCloudLoader.Load(ptx); } catch (EndOfStreamException) { rejected = true; }
             check("PTX rejects truncated scans", rejected, "");
@@ -54,6 +67,14 @@ internal static class ExchangeChecks
             check("Independent libE57 fixture: multiple scans, pose and invalid masks", decoded.LoadedCount == 4 &&
                 Math.Abs(decoded.CenterX - 506.5) < 1e-4 && Math.Abs(decoded.CenterY - 1010.5) < 1e-4 && Math.Abs(decoded.CenterZ - 1520) < 1e-4,
                 $"count={decoded.LoadedCount}; center={decoded.CenterX},{decoded.CenterY},{decoded.CenterZ}");
+            var limited = E57PointCloudLoader.Load(e57, 2);
+            check("E57 limits count valid records in scan order, skipping invalid measurements",
+                limited.LoadedCount == 2 && Enumerable.Range(0, 2).All(i =>
+                    Math.Abs(limited.CenterX + limited.Points[i].X - decoded.CenterX - decoded.Points[i].X) < 1e-4 &&
+                    Math.Abs(limited.CenterY + limited.Points[i].Y - decoded.CenterY - decoded.Points[i].Y) < 1e-4), "");
+            var reopened = E57PointCloudLoader.Load(e57, decoded.LoadedCount);
+            check("An E57 project's saved point count reproduces the full source",
+                reopened.ToDataset().SourcePayloadSha256 == decoded.ToDataset().SourcePayloadSha256, "");
             string damaged = Path.Combine(dir, "damaged.e57");
             byte[] bytes = File.ReadAllBytes(e57); bytes[60] ^= 1; File.WriteAllBytes(damaged, bytes);
             rejected = false;

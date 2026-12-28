@@ -21,7 +21,6 @@ internal sealed class PointTileStoreWriter : IDisposable
     private readonly FileStream? _attributes;
     private readonly FileStream? _sourceIndices;
     private readonly List<PointTileNode> _nodes = [];
-    private readonly List<int> _roots = [];
     private readonly Lock _gate = new();
     private long _pointOffset;
 
@@ -84,8 +83,6 @@ internal sealed class PointTileStoreWriter : IDisposable
                     childCount[i],
                     cell.Level));
             }
-
-            _roots.Add(baseIndex);
         }
     }
 
@@ -95,7 +92,7 @@ internal sealed class PointTileStoreWriter : IDisposable
         if (cell.PointCount == 0)
             return offset;
 
-        Span<StorePoint> points = cell.Points.AsSpan(0, cell.PointCount);
+        ReadOnlySpan<StorePoint> points = cell.Points.Span;
         var vertices = new GpuPointVertex[cell.PointCount];
         for (int i = 0; i < points.Length; i++)
             vertices[i] = points[i].Vertex;
@@ -126,6 +123,8 @@ internal sealed class PointTileStoreWriter : IDisposable
     /// <summary>Closes the point files and writes the index.</summary>
     public void Complete(CloudBounds bounds, long sourcePointCount)
     {
+        if (_pointOffset != sourcePointCount)
+            throw new InvalidDataException("Indexed point count differs from the source survey.");
         _points.Flush(true);
         _attributes?.Flush(true);
         _sourceIndices?.Flush(true);

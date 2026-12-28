@@ -14,6 +14,11 @@ public static class ProjectFile
     public const string Extension = "cloudscope";
     internal static readonly JsonSerializerOptions Json = CreateOptions();
 
+    private static void ValidateMetadataSize(long bytes)
+    {
+        if (bytes > 256L * 1024 * 1024) throw new InvalidDataException("Project metadata exceeds 256 MiB.");
+    }
+
     public static string Serialize(ProjectState state) => JsonSerializer.Serialize(state, Json);
 
     public static void Save(string path, ProjectState state, PointCloudDataset? embedded, SurfaceMesh? surface,
@@ -29,7 +34,11 @@ public static class ProjectFile
         AtomicFile.Write(path, stream =>
         {
             using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
-            using (var output = zip.CreateEntry("project.json").Open()) JsonSerializer.Serialize(output, state, Json);
+            using (var output = zip.CreateEntry("project.json").Open())
+            {
+                JsonSerializer.Serialize(output, state, Json);
+                ValidateMetadataSize(output.Position);
+            }
             if (state.Source is { Format: "Embedded" })
             {
                 if (embedded == null) throw new InvalidDataException("Embedded project geometry is missing.");
@@ -66,7 +75,7 @@ public static class ProjectFile
     {
         using var zip = ZipFile.OpenRead(path);
         var entry = Required(zip, "project.json");
-        if (entry.Length > 256L * 1024 * 1024) throw new InvalidDataException("Project metadata exceeds 256 MiB.");
+        ValidateMetadataSize(entry.Length);
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         ProjectState state;
         using (var input = entry.Open())

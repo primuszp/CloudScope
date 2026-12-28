@@ -21,7 +21,7 @@ internal static class PointRenderUploadBuilder
         int pointOffset = 0,
         int[]? uploadOrder = null)
     {
-        if (pointOffset < 0 || pointOffset + destination.Length > data.Count)
+        if (pointOffset < 0 || pointOffset > data.Count - destination.Length)
             throw new ArgumentOutOfRangeException(nameof(pointOffset));
 
         PointData[] points = data.Points;
@@ -54,11 +54,10 @@ internal static class PointRenderUploadBuilder
         }
 
         int partitions = Math.Min(Environment.ProcessorCount, Math.Max(1, length / MinimumParallelLength));
-        int perPartition = (length + partitions - 1) / partitions;
         Parallel.For(0, partitions, partition =>
         {
-            int start = partition * perPartition;
-            int end = Math.Min(start + perPartition, length);
+            int start = (int)((long)partition * length / partitions);
+            int end = (int)((long)(partition + 1) * length / partitions);
             if (start < end)
                 body(start, end);
         });
@@ -82,7 +81,7 @@ internal static class PointRenderUploadBuilder
             return 0;
         if (pointsPerChunk <= 0)
             throw new ArgumentOutOfRangeException(nameof(pointsPerChunk));
-        return (pointCount + pointsPerChunk - 1) / pointsPerChunk;
+        return 1 + (pointCount - 1) / pointsPerChunk;
     }
 
     public static int GetChunkPointCount(

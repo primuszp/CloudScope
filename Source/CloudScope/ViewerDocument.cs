@@ -1,5 +1,4 @@
 using CloudScope.IO;
-using CloudScope.Library;
 using CloudScope.Loading;
 using CloudScope.Rendering;
 
@@ -14,6 +13,7 @@ internal sealed class ViewerDocument
     public PointCloudDataset? Dataset { get; private set; }
     public SurfaceMesh? Surface { get; private set; }
     public List<PointTileLayer> Layers { get; } = [];
+    public string ProjectPath { get; set; } = "";
     public string SourceName { get; private set; } = "";
     public string SourcePath { get; private set; } = "";
     public string SourceFormat { get; private set; } = "Embedded";
@@ -37,10 +37,21 @@ internal sealed class ViewerDocument
     public void SetDisplayName(string name) => SourceName = name;
     public void SetSurface(SurfaceMesh? surface) => Surface = surface;
 
+    public bool IsSourcePath(string path) => FilePathIdentity.SamePath(path, SourcePath)
+        || Layers.Any(layer => layer.IsStoreSourcePath(path));
+
+    public bool IsProtectedExport(string path) => FilePathIdentity.SamePath(path, ProjectPath) || IsSourcePath(path);
+
+    public void ValidateExport(string path)
+    {
+        if (IsProtectedExport(path))
+            throw new InvalidOperationException("Choose a path different from the project, open store files and source clouds.");
+    }
+
     public string Export(string path, PointCloudExportFormat format, Func<int, byte?> annotationCode)
     {
         if (Dataset is not { } data) return "Export requires a resident point cloud.";
-        if (FilePathIdentity.SamePath(path, SourcePath)) return "Choose an export path different from the source file.";
+        if (IsProtectedExport(path)) return "Choose an export path different from the project and source files.";
         AtomicFile.Write(path, stream => PointCloudExporter.Write(stream, data, format,
             index => annotationCode(index) ?? data.Attributes.Class[index]));
         return $"Exported {data.VisibleCount:N0} points to {path}.";

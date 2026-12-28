@@ -115,8 +115,17 @@ public static class PointTileStoreBuilder
         PointTileBuildOptions options, string scratch,
         IProgress<PointTileBuildProgress>? progress, CancellationToken cancellation)
     {
-        if (options.ChunkTargetPoints <= 0)
-            options = PointTileBuildOptions.Default;
+        var defaults = PointTileBuildOptions.Default;
+        options = options with
+        {
+            ChunkTargetPoints = options.ChunkTargetPoints == 0 ? defaults.ChunkTargetPoints : options.ChunkTargetPoints,
+            CellGridResolution = options.CellGridResolution == 0 ? defaults.CellGridResolution : options.CellGridResolution,
+            MinimumCellPoints = options.MinimumCellPoints == 0 ? defaults.MinimumCellPoints : options.MinimumCellPoints
+        };
+        int resolution = options.CellGridResolution;
+        if (options.ChunkTargetPoints < 1 || options.MinimumCellPoints < 1 || resolution < 1 ||
+            resolution > Array.MaxLength / resolution / resolution)
+            throw new ArgumentOutOfRangeException(nameof(options), "Index dimensions must be positive and the sampling grid must fit an array.");
 
         Directory.CreateDirectory(outputDirectory);
         Directory.CreateDirectory(scratch);
@@ -125,6 +134,7 @@ public static class PointTileStoreBuilder
         using var reader = new LasReader(lasPath);
         LasHeader header = reader.Header;
         long pointCount = reader.PointCount;
+        if (pointCount == 0) throw new InvalidDataException("Cannot index a survey without points.");
 
         var bounds = CloudBounds.FromHeader(header);
         var sourceReader = new LasPointStream(reader, bounds);
@@ -180,7 +190,7 @@ public static class PointTileStoreBuilder
     private static long[] Survey(LasPointStream source, long pointCount, IProgress<PointTileBuildProgress>? progress, CancellationToken cancellation)
     {
         var counts = new long[SurveyCellCount];
-        var batch = new StorePoint[ReadBatchPoints];
+        var batch = new StorePoint[Math.Min(pointCount, ReadBatchPoints)];
         long done = 0;
         while (done < pointCount)
         {
@@ -213,7 +223,7 @@ public static class PointTileStoreBuilder
             for (int i = 0; i < writers.Length; i++)
                 writers[i] = new ChunkWriter(Path.Combine(scratchDirectory, $"chunk{i:D5}.bin"), withSourceIndices);
 
-            var batch = new StorePoint[ReadBatchPoints];
+            var batch = new StorePoint[Math.Min(pointCount, ReadBatchPoints)];
             long done = 0;
             while (done < pointCount)
             {
@@ -264,12 +274,13 @@ public static class PointTileStoreBuilder
                 return;
 
             string path = Path.Combine(scratchDirectory, $"chunk{chunkIndex:D5}.bin");
+            if (chunkCounts[chunkIndex] > int.MaxValue / StorePoint.Stride)
+                throw new InvalidDataException("A survey region exceeds the in-memory chunk size limit.");
             StorePoint[] points = ChunkWriter.ReadAll(
                 path, (int)chunkCounts[chunkIndex], options.WriteSourceIndices, cancellation);
             (float min, float max)[] cube = plan.ChunkCube(chunkIndex, bounds);
 
-            var cells = new List<PointTileCell>();
-            PointTileCellBuilder.Build(points, points.Length, cube, plan.ChunkLevel, options, cells, cancellation);
+            var cells = PointTileCellBuilder.Build(points, cube, plan.LevelOf(chunkIndex), options, cancellation);
             cancellation.ThrowIfCancellationRequested();
             writer.Append(cells, cancellation);
 

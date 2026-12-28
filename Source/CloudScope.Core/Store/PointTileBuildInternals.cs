@@ -1,9 +1,9 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using CloudScope.Library;
+using CloudScope.Loading;
 
 namespace CloudScope.Store;
 
@@ -36,12 +36,11 @@ internal readonly record struct CloudBounds(
     double MinX, double MinY, double MinZ,
     double MaxX, double MaxY, double MaxZ)
 {
-    public static CloudBounds FromHeader(LasHeader header) => new(
-        (header.MinX + header.MaxX) * 0.5,
-        (header.MinY + header.MaxY) * 0.5,
-        (header.MinZ + header.MaxZ) * 0.5,
-        header.MinX, header.MinY, header.MinZ,
-        header.MaxX, header.MaxY, header.MaxZ);
+    public static CloudBounds FromHeader(LasHeader header)
+    {
+        var frame = PointCloudFrame.FromBounds(header.MinX, header.MinY, header.MinZ, header.MaxX, header.MaxY, header.MaxZ);
+        return new(frame.X, frame.Y, frame.Z, header.MinX, header.MinY, header.MinZ, header.MaxX, header.MaxY, header.MaxZ);
+    }
 
     public float LocalMinX => (float)(MinX - OriginX);
     public float LocalMinY => (float)(MinY - OriginY);
@@ -84,7 +83,7 @@ internal sealed class LasPointStream
     private readonly CloudBounds _bounds;
     private readonly LasPoint[] _batch;
     private readonly byte[] _raw;
-    private readonly float _colorScale;
+    private float _colorScale;
     private readonly double _zSpan;
     private readonly float _cubeMin;
     private readonly float _cubeSize;
@@ -95,8 +94,8 @@ internal sealed class LasPointStream
         _bounds = bounds;
         LasHeader header = reader.Header;
         HasAttributes = true;
-        HasColor = header.PointDataFormatId is 2 or 3 or 5 or 7 or 8 or 10;
-        _batch = new LasPoint[reader.PreferredBatchPoints(1 << 18)];
+        HasColor = PointCloudLoader.HasRgb(header);
+        _batch = new LasPoint[(int)Math.Min(reader.PreferredBatchPoints(1 << 18), Math.Max(1, reader.PointCount))];
         _raw = reader.IsCompressed ? Array.Empty<byte>() : new byte[checked(_batch.Length * header.PointDataRecordLength)];
         _colorScale = 1f / 65535f;
         _zSpan = bounds.MaxZ - bounds.MinZ;
@@ -118,6 +117,8 @@ internal sealed class LasPointStream
     {
         int wanted = Math.Min(destination.Length, _batch.Length);
         int read = _reader.ReadBatch(startIndex, _batch, wanted, _raw);
+        if (HasColor && startIndex == 0)
+            _colorScale = PointCloudLoader.DetectColorScale(_batch.AsSpan(0, read));
         for (int i = 0; i < read; i++)
         {
             destination[i] = Convert(_batch[i]);
@@ -131,39 +132,15 @@ internal sealed class LasPointStream
 
     private StorePoint Convert(in LasPoint source)
     {
-        float x = (float)(source.X - _bounds.OriginX);
-        float y = (float)(source.Y - _bounds.OriginY);
-        float z = (float)(source.Z - _bounds.OriginZ);
-
-        float red, green, blue;
-        if (HasColor)
-        {
-            red = source.R * _colorScale;
-            green = source.G * _colorScale;
-            blue = source.B * _colorScale;
-        }
-        else
-        {
-            // No color in the file: fall back to height, as the in-memory loader does.
-            float height = _zSpan > 0 ? (float)((source.Z - _bounds.MinZ) / _zSpan) : 0.5f;
-            red = height;
-            green = 1f - MathF.Abs(2f * height - 1f);
-            blue = 1f - height;
-        }
-
-        float zNormalized = _zSpan > 0
-            ? (float)((source.Z - _bounds.MinZ) / _zSpan)
-            : 0.5f;
-
+        PointData point = default;
+        PointCloudLoader.WritePoint(ref point, source, _bounds.OriginX, _bounds.OriginY, _bounds.OriginZ,
+            _zSpan, HasColor, _colorScale, _bounds.MinZ);
+        float height = _zSpan > 0 ? (float)((source.Z - _bounds.MinZ) / _zSpan) : 0.5f;
         return new StorePoint
         {
-            Vertex = new GpuPointVertex(x, y, z, red, green, blue),
-            Attribute = new GpuPointAttribute(
-                Math.Clamp(zNormalized, 0f, 1f),
-                source.Intensity / 65535f,
-                (byte)source.Classification,
-                source.ReturnNumber,
-                red, green, blue)
+            Vertex = new GpuPointVertex(point.X, point.Y, point.Z, point.R, point.G, point.B),
+            Attribute = new GpuPointAttribute(Math.Clamp(height, 0f, 1f), source.Intensity / 65535f,
+                (byte)source.Classification, source.ReturnNumber, point.R, point.G, point.B)
         };
     }
 
@@ -206,18 +183,6 @@ internal sealed class ChunkPlan
     }
 
     public int ChunkCount => _regions.Count;
-
-    /// <summary>The shallowest level any chunk sits at.</summary>
-    public int ChunkLevel
-    {
-        get
-        {
-            int level = int.MaxValue;
-            foreach (ChunkRegion region in _regions)
-                level = Math.Min(level, region.Level);
-            return level == int.MaxValue ? 0 : level;
-        }
-    }
 
     public int ChunkOf(int surveyCell) => _chunkOfCell[surveyCell];
 
@@ -393,23 +358,14 @@ internal sealed class ChunkWriter : IDisposable
             return points;
         }
 
-        // A compact file has no source column, so each record is read into the front of its
-        // slot and the field it never held stays zero.
-        byte[] compact = ArrayPool<byte>.Shared.Rent(count * StorePoint.CompactStride);
-        try
+        // Expand compact records backwards in the final array so no unread record is overwritten.
+        ReadCancellable(stream, destination[..(count * StorePoint.CompactStride)], cancellation);
+        for (int i = count - 1; i >= 0; i--)
         {
-            Span<byte> source = compact.AsSpan(0, count * StorePoint.CompactStride);
-            ReadCancellable(stream, source, cancellation);
-            for (int i = 0; i < count; i++)
-            {
-                if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
-                source.Slice(i * StorePoint.CompactStride, StorePoint.CompactStride)
-                    .CopyTo(destination[(i * StorePoint.Stride)..]);
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(compact);
+            if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+            destination.Slice(i * StorePoint.CompactStride, StorePoint.CompactStride)
+                .CopyTo(destination[(i * StorePoint.Stride)..]);
+            points[i].SourceIndex = 0;
         }
 
         return points;

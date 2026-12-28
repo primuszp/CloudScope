@@ -8,7 +8,7 @@ internal static class PointTileWorkingSet
         if (pageSize <= 0 || residentLimit < pageSize) throw new ArgumentOutOfRangeException(nameof(residentLimit), "Streaming residency must allow at least one page.");
         long required = 0;
         foreach (var layer in layers) foreach (var node in layer.Store.Nodes)
-            required += ((long)node.PointCount + pageSize - 1) / pageSize;
+            required += PointRenderUploadBuilder.GetChunkCount(node.PointCount, pageSize);
         return checked((int)Math.Max(1, Math.Min(required, residentLimit / pageSize)));
     }
 }

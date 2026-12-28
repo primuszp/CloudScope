@@ -14,7 +14,7 @@ public sealed partial class ViewerController
     private readonly BackgroundOperation<PreparedProject> _projectOperation;
     private readonly ProjectRecovery _projectRecovery = new();
     private string _projectCheckpoint = "";
-    public string ProjectPath { get; private set; } = "";
+    public string ProjectPath => _document.ProjectPath;
     private DateTime _nextProjectStatus;
     private bool _projectStatusDirty;
     private bool ProjectStatusIsDirty
@@ -78,23 +78,23 @@ public sealed partial class ViewerController
         if (_loadOperation.IsRunning || _projectOperation.IsRunning || _surfaceOperation.IsRunning || _processing.IsRunning)
             throw new InvalidOperationException("Wait for background work to finish, or cancel it, before saving the project.");
         path = Path.GetFullPath(path);
-        ProtectProjectDestination(path);
+        if (_document.IsSourcePath(path))
+            throw new InvalidOperationException("Choose a project path different from the source survey.");
+        ProtectStoreDirectories(path);
         ProjectFile.Save(path, CaptureProject(), _document.Dataset, _document.Surface);
-        ProjectPath = path;
+        _document.ProjectPath = path;
         _projectCheckpoint = ProjectSignature();
         _projectRecovery.Clear();
         return $"Project saved: {path}.";
     }
 
-    private void ProtectProjectDestination(string path)
+    private void ProtectStoreDirectories(string path)
     {
-        if (_document.SourcePath.Length > 0 && FilePathIdentity.SamePath(path, _document.SourcePath))
-            throw new InvalidOperationException("Choose a project path different from the source survey.");
         foreach (var layer in _document.Layers)
         {
             string relative = Path.GetRelativePath(Path.GetFullPath(layer.Store.Directory), path);
             if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar))
-                throw new InvalidOperationException("Save the project outside its source tile stores.");
+                throw new InvalidOperationException("Choose a destination outside the open tile stores.");
         }
     }
 
@@ -113,7 +113,7 @@ public sealed partial class ViewerController
             {
                 if (checkpoint != ProjectSignature()) throw new InvalidOperationException("The document changed while the project was loading. Its current work was preserved; retry opening the project.");
                 PublishProject(prepared);
-                ProjectPath = recover ? "" : path;
+                _document.ProjectPath = recover ? "" : path;
                 _projectCheckpoint = recover ? "recovered" : ProjectSignature();
                 _projectRecovery.Clear();
                 BackgroundMessage?.Invoke($"Project {(ProjectPath.Length == 0 ? "recovered; save it to keep the restored work" : "opened")}: {path}.");
@@ -163,32 +163,45 @@ public sealed partial class ViewerController
     private static PointCloudRenderData RenderData(PointCloudDataset? data) => data == null ? PointCloudRenderData.Empty
         : new(data.ViewPoints, data.RenderOrder, data.Attributes, data.ViewToSource, data.SourcePoints, data.CurrentColorSource);
 
-    private void PublishProject(PreparedProject prepared)
+    private void UploadScene(PointCloudDataset? dataset, IReadOnlyList<PointTileLayer> layers, SurfaceMesh? surface)
     {
-        // Stage GPU publication before changing any document objects. On an upload failure the old sources remain owned and usable.
-        try
-        {
-            if (prepared.Dataset is { } points && !_pointRenderer.SupportsAttributeColoring)
-                points.SetColorSource(prepared.State.ColorSource, recolor: true);
-            _pointRenderer.Upload(RenderData(prepared.Dataset));
-            if (prepared.Layers.Count > 0) _streamingRenderer.Open(prepared.Layers); else _streamingRenderer.Close();
-            _surfaceRenderer.Upload(prepared.Surface);
-        }
+        _pointRenderer.Upload(RenderData(dataset));
+        if (layers.Count > 0) _streamingRenderer.Open(layers); else _streamingRenderer.Close();
+        _surfaceRenderer.Upload(surface);
+    }
+
+    private void StageScene(PointCloudDataset? dataset, IReadOnlyList<PointTileLayer> layers, SurfaceMesh? surface)
+    {
+        try { UploadScene(dataset, layers, surface); }
         catch
         {
-            _pointRenderer.Upload(RenderData(_document.Dataset));
-            if (_document.Layers.Count > 0) _streamingRenderer.Open(_document.Layers); else _streamingRenderer.Close();
-            _surfaceRenderer.Upload(_document.Surface);
+            UploadScene(_document.Dataset, _document.Layers, _document.Surface);
             throw;
         }
-        _loadOperation.Cancel(); _surfaceOperation.Cancel(); _processing.Cancel();
+    }
+
+    private void ReplaceScene(PointCloudDataset? dataset, IReadOnlyList<PointTileLayer> layers, SurfaceMesh? surface)
+    {
+        // Keep the old document and its mapped stores alive until all three uploads succeed.
+        StageScene(dataset, layers, surface);
+        InvalidatePendingLoad();
+        _surfaceOperation.Cancel();
         _selection.Reset();
         DiscardCrossSection();
         foreach (var old in _document.Layers) old.Store.Dispose();
         _document.Layers.Clear();
-        _document.ReplaceResident(prepared.Dataset);
+        _document.ReplaceResident(dataset);
+        _document.Layers.AddRange(layers);
+        _document.SetSurface(surface);
+        UndoHistory.Clear();
+    }
+
+    private void PublishProject(PreparedProject prepared)
+    {
+        if (prepared.Dataset is { } points && !_pointRenderer.SupportsAttributeColoring)
+            points.SetColorSource(prepared.State.ColorSource, recolor: true);
+        ReplaceScene(prepared.Dataset, prepared.Layers, prepared.Surface);
         _document.SetFrame(prepared.State.Frame);
-        _document.Layers.AddRange(prepared.Layers);
         prepared.Adopted = true; // renderer and selection keep the staged list; mapped-file ownership moved to this document
         if (prepared.State.Source is { } source)
         {
@@ -211,9 +224,7 @@ public sealed partial class ViewerController
         _document.Measurements.Replace(prepared.State.Measurements);
         SetCrossSectionState(_document.Sections.Active);
         _navigation.Replace(prepared.State.NamedViews);
-        _document.SetSurface(prepared.Surface);
         RestoreWorkspace(prepared.State.Workspace);
-        UndoHistory.Clear();
         _highlightRenderer.MarkDirty();
     }
 
@@ -239,7 +250,7 @@ public sealed partial class ViewerController
     private void StartNewProject()
     {
         _projectRecovery.Clear();
-        ProjectPath = "";
+        _document.ProjectPath = "";
         _navigation.Replace(new Dictionary<string, OrbitCamera.CameraState>());
         _projectCheckpoint = ProjectSignature();
     }

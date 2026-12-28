@@ -24,6 +24,18 @@ internal static class PerformanceChecks
         check("Exact-sized filtered views preserve stable source indices and source geometry", data.VisibleCount == selectedCount
             && data.ViewToSource!.Length == selectedCount && data.ViewToSource[0] == 0 && data.ViewToSource[^1] == selectedCount - 1
             && data.ViewPoints[^1].Z == selectedCount - 1 && source.Length == pointCount && source[^1].Z == pointCount - 1, "");
+        long thinBefore = GC.GetAllocatedBytesForCurrentThread();
+        data.SetThinning(1);
+        long thinBytes = GC.GetAllocatedBytesForCurrentThread() - thinBefore;
+        check("Thinning allocates only the sample and source map plus fixed overhead",
+            data.VisibleCount == 500 && thinBytes <= 500 * (24L + sizeof(int)) + 8192, thinBytes.ToString());
+        var plane = Enumerable.Range(0, 1024).Select(i => new PointData { X = i % 32, Y = i / 32 }).ToArray();
+        var grid = new PointCloudDataset(plane, plane.Length, 32, false, 1, data.Attributes);
+        long meshBefore = GC.GetAllocatedBytesForCurrentThread();
+        var mesh = SurfaceReconstruction.Build(grid, 8, 1.5f);
+        long meshBytes = GC.GetAllocatedBytesForCurrentThread() - meshBefore;
+        check("Reconstruction stays below 2 KiB allocated per point for an eight-neighbour grid",
+            mesh.Indices.Length > 0 && meshBytes < 2048L * plane.Length, meshBytes.ToString());
         int value = 0, notices = 0;
         var undo = new UndoManager(memoryBudgetBytes: 1024, maximumCommands: 10);
         undo.HistoryTrimmed += () => notices++;
@@ -82,13 +94,28 @@ internal static class PerformanceChecks
             for (int frame = 0; frame < 30; frame++)
             { cache.BeginFrame(); for (int view = 0; view < 9; view++) cache.Get(line); }
         });
+        const int pointCount = 1_000_000;
+        var points = Enumerable.Range(0, pointCount).Select(i => new PointData { X = i % 1000, Y = i / 1000 }).ToArray();
+        var attributes = new PointCloudAttributes(new byte[pointCount], new ushort[pointCount], new byte[pointCount],
+            Enumerable.Range(0, pointCount).Select(i => (double)i).ToArray(), 0, pointCount - 1);
+        var cloud = new PointCloudDataset(points, pointCount, 1500, false, 1, attributes);
+        cloud.ApplyFilter(new ZFilter(0, 749999), recolor: false);
+        cloud.SetThinning(5);
+        var thinning = Measure(() => cloud.SetThinning(5));
+        var grid = new PointCloudDataset(Enumerable.Range(0, 16384)
+            .Select(i => new PointData { X = i % 128, Y = i / 128 }).ToArray(), 16384, 100, false, 1, attributes);
+        SurfaceReconstruction.Build(grid, 8, 1.5f);
+        SurfaceMesh? mesh = null;
+        var reconstruction = Measure(() => mesh = SurfaceReconstruction.Build(grid, 8, 1.5f));
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             scenario = "500-vertex arc/width polyline, 30 frames, 9 viewports",
             baseline,
             cached,
             geometryBuilds = cache.BuildCount,
-            cacheBytes = cache.CachedBytes
+            cacheBytes = cache.CachedBytes,
+            filteredSample = new { pointCount, eligible = 750000, keepPercent = 5, cloud.VisibleCount, thinning },
+            surface = new { grid.LoadedCount, neighbors = 8, triangles = mesh!.Indices.Length / 3, reconstruction }
         }, new JsonSerializerOptions { WriteIndented = true }));
     }
     private static object Measure(Action action)

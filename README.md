@@ -1,6 +1,6 @@
 # CloudScope
 
-A .NET 10 point-cloud viewer with a shared command system, OpenGL and macOS Metal rendering, and an Avalonia desktop workspace.
+A .NET 11 point-cloud viewer with a shared command system, OpenGL and macOS Metal rendering, and an Avalonia desktop workspace.
 
 ## Build and run
 
@@ -21,7 +21,7 @@ open artifacts/macos/CloudScope.app
 artifacts/macos/CloudScope.app/Contents/MacOS/CloudScope.Avalonia --diagnostics
 ```
 
-The bundle requires the installed .NET 10 runtime; it is a local development package, not a notarized distribution. `--diagnostics` runs without opening a window and reports active display/DisplayLink readiness (exit 0 when ready, 2 otherwise). If native startup reports RenderTimer error `-6661`, unlock/wake the graphical session and retry. A locked session can expose no active displays even when a main-display id exists.
+The local development bundle requires the installed .NET 11 runtime and is not notarized. `--diagnostics` runs without opening a window and reports active display/DisplayLink readiness (exit 0 when ready, 2 otherwise). If native startup reports RenderTimer error `-6661`, unlock/wake the graphical session and retry. A locked session can expose no active displays even when a main-display id exists.
 
 The Avalonia embedded viewport supports Windows and macOS. The standalone OpenTK viewer is also available:
 
@@ -77,7 +77,7 @@ The ordinary GitHub Actions workflow builds Debug/Release and runs the command/U
 
 Real-survey CPU, memory and Metal measurements can be reproduced with the opt-in [survey benchmarks](Docs/Performance.md).
 
-See [the code review and verification record](Docs/CodeReview.md) for the scope and remaining native checks.
+See the [architecture review and processing benchmarks (HU)](Docs/ArchitectureReview.md) for the latest results and the [earlier code review](Docs/CodeReview.md) for previous checks.
 
 ## Workspace housekeeping
 

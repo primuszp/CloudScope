@@ -7,14 +7,18 @@ internal sealed class PointSpatialIndex
 {
     private readonly Vector3[] _points;
     private readonly int[] _order;
-    private readonly Comparison<int> _tieOrder;
+    private readonly IComparer<(double Distance, int Index)> _worstFirst;
 
     public PointSpatialIndex(Vector3[] points, Comparison<int>? tieOrder = null,
         CancellationToken cancellation = default)
     {
         _points = points;
         _order = Enumerable.Range(0, points.Length).ToArray();
-        _tieOrder = tieOrder ?? ((a, b) => a.CompareTo(b));
+        _worstFirst = Comparer<(double Distance, int Index)>.Create((a, b) =>
+        {
+            int order = b.Distance.CompareTo(a.Distance);
+            return order != 0 ? order : tieOrder?.Invoke(b.Index, a.Index) ?? b.Index.CompareTo(a.Index);
+        });
         Build(0, _order.Length, 0);
 
         void Build(int start, int end, int axis)
@@ -48,16 +52,11 @@ internal sealed class PointSpatialIndex
     {
         count = Math.Min(count, _points.Length - 1);
         if (count <= 0) return [];
-        // Reverse priority: the worst retained neighbour is removed first.
-        var comparer = Comparer<(double Distance, int Index)>.Create((a, b) =>
-        {
-            int result = b.Distance.CompareTo(a.Distance);
-            return result != 0 ? result : _tieOrder(b.Index, a.Index);
-        });
-        var nearest = new PriorityQueue<int, (double Distance, int Index)>(comparer);
+        var nearest = new PriorityQueue<int, (double Distance, int Index)>(count, _worstFirst);
         Search(0, _order.Length, 0);
-        return nearest.UnorderedItems.OrderBy(p => p.Priority.Distance)
-            .ThenBy(p => p.Element, Comparer<int>.Create(_tieOrder)).Select(p => p.Element).ToArray();
+        var result = new int[count];
+        for (int i = count - 1; i >= 0; i--) result[i] = nearest.Dequeue();
+        return result;
 
         void Search(int start, int end, int axis)
         {
@@ -69,8 +68,9 @@ internal sealed class PointSpatialIndex
             double dx = (double)p.X - query.X, dy = (double)p.Y - query.Y, dz = (double)p.Z - query.Z;
             if (other != index)
             {
-                nearest.Enqueue(other, (dx * dx + dy * dy + dz * dz, other));
-                if (nearest.Count > count) nearest.Dequeue();
+                var priority = (dx * dx + dy * dy + dz * dz, other);
+                if (nearest.Count < count) nearest.Enqueue(other, priority);
+                else nearest.EnqueueDequeue(other, priority);
             }
             double split = (double)query[axis] - p[axis];
             if (split <= 0) Search(start, middle, (axis + 1) % 3);

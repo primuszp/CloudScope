@@ -12,10 +12,10 @@ namespace CloudScope.Loading
         {
             cancellation.ThrowIfCancellationRequested();
             var hdr = reader.Header;
-            bool hasColor = hdr.PointDataFormatId is 2 or 3 or 5 or 7 or 8 or 10;
+            bool hasColor = HasRgb(hdr);
             long requested = maxPoints > 0 ? Math.Min(maxPoints, reader.PointCount) : reader.PointCount;
-            if (requested > int.MaxValue)
-                throw new InvalidOperationException($"Point limit {requested:N0} exceeds the in-memory viewer limit of {int.MaxValue:N0} points.");
+            if (requested > Array.MaxLength)
+                throw new InvalidOperationException($"Point limit {requested:N0} exceeds the in-memory viewer limit of {Array.MaxLength:N0} points.");
 
             int total = (int)requested;
             var points = new PointData[total];
@@ -42,12 +42,12 @@ namespace CloudScope.Loading
                 if (read == 0) break;
 
                 if (hasColor && loaded == 0)
-                    colorScale = DetectColorScale(batch, Math.Min(read, ColorSampleSize));
+                    colorScale = DetectColorScale(batch.AsSpan(0, read));
 
                 for (int i = 0; i < read; i++)
                 {
                     int target = loaded + i;
-                    LasPoint source = batch[i];
+                    ref readonly LasPoint source = ref batch[i];
                     WritePoint(ref points[target], source, cx, cy, cz, spanZ, hasColor, colorScale, hdr.MinZ);
                     classes[target] = (byte)source.Classification;
                     intensity[target] = source.Intensity;
@@ -64,12 +64,15 @@ namespace CloudScope.Loading
             return new LoadedPointCloud(points, loaded, frame.Radius, hasColor, colorScale, cx, cy, cz, attributes);
         }
 
-        private static float DetectColorScale(LasPoint[] sample, int count)
+        internal static bool HasRgb(LasHeader header) => header.PointDataFormatId is 2 or 3 or 5 or 7 or 8 or 10;
+
+        internal static float DetectColorScale(ReadOnlySpan<LasPoint> sample)
         {
+            int count = Math.Min(sample.Length, ColorSampleSize);
             ushort max = 0;
             for (int i = 0; i < count; i++)
             {
-                var pt = sample[i];
+                ref readonly var pt = ref sample[i];
                 if (pt.R > max) max = pt.R;
                 if (pt.G > max) max = pt.G;
                 if (pt.B > max) max = pt.B;
@@ -80,9 +83,9 @@ namespace CloudScope.Loading
                 : 1.0f / 65535.0f;
         }
 
-        private static void WritePoint(
+        internal static void WritePoint(
             ref PointData point,
-            LasPoint source,
+            in LasPoint source,
             double centerX,
             double centerY,
             double centerZ,
@@ -104,10 +107,7 @@ namespace CloudScope.Loading
             }
 
             float t = spanZ > 0 ? (float)((source.Z - minZ) / spanZ) : 0.5f;
-            t = Math.Clamp(t, 0f, 1f);
-            point.R = t;
-            point.G = 1f - MathF.Abs(2f * t - 1f);
-            point.B = 1f - t;
+            point.SetHeightColor(Math.Clamp(t, 0f, 1f));
         }
 
         private static void ReportProgress(long loaded, long total, IProgress<int>? progress, ref int lastPct)

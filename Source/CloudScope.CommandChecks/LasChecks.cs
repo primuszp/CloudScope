@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using CloudScope.Library;
+using CloudScope.Store;
 using CloudScope.Labeling;
 using CloudScope.Loading;
 
@@ -34,6 +35,19 @@ internal static class LasChecks
                 using var updated = new LasReader(labeled);
                 check($"LAS format {format}: classification export preserves flags", (byte)updated.GetPoints().Single().Classification == 6 &&
                     updated.GetPoints().Single().ClassificationSynthetic, "");
+            }
+            foreach (ushort red in new ushort[] { 255, 65535 })
+            {
+                var rgb = Fixture(2, 2, 26);
+                BinaryPrimitives.WriteUInt16LittleEndian(rgb.AsSpan(227 + 20), red);
+                File.WriteAllBytes(file, rgb);
+                using var reader = new LasReader(file);
+                var resident = PointCloudLoader.Load(reader, 0);
+                var stream = new LasPointStream(reader, CloudBounds.FromHeader(reader.Header));
+                var stored = new StorePoint[1];
+                check($"LAS red {red} is full brightness in both resident and streaming paths",
+                    stream.Read(0, stored) == 1 && resident.Points[0].R == 1 &&
+                    stored[0].Vertex.R == 255 && stored[0].Attribute.R == 255, "");
             }
             foreach ((string name, Action<byte[]> mutate) in new (string, Action<byte[]>)[]
             {

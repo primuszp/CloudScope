@@ -163,7 +163,7 @@ namespace CloudScope.Labeling
             }
         }
 
-        private static string DefaultPath(string source) =>
+        public static string DefaultPath(string source) =>
             Path.GetExtension(source).Equals(".las", StringComparison.OrdinalIgnoreCase)
                 ? Path.ChangeExtension(source, ".labels.json")
                 : source + ".labels.json";

@@ -31,7 +31,7 @@ public sealed partial class ViewerController
     }
 
     /// <summary>
-    /// Reads an uncompressed LAS file and shows it. The read happens on a background thread and
+    /// Reads a LAS or LAZ file and shows it. The read happens on a background thread and
     /// the upload on the next frame, so the command returns at once and no shell has to
     /// own a loading path of its own to keep its window responsive.
     /// </summary>

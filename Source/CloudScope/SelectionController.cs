@@ -677,11 +677,16 @@ namespace CloudScope
 
         public bool HasUnsavedLabels => _labelManager.HasUnsavedChanges;
 
+        internal Action<string>? ValidateLabelDestination { get; init; }
+
         public bool SaveLabels(string? destinationPath = null)
         {
             if (_streamed is { } streamed && streamed.LabelDirectory.Length > 0)
             {
-                streamed.SaveLabels(_labelManager.AllAnnotations, destinationPath);
+                string path = string.IsNullOrWhiteSpace(destinationPath)
+                    ? Path.Combine(streamed.LabelDirectory, PointTileLabelFile.FileName) : destinationPath;
+                ValidateLabelDestination?.Invoke(path);
+                streamed.SaveLabels(_labelManager.AllAnnotations, path);
 
                 _labelManager.MarkSaved();
                 return true;
@@ -708,6 +713,7 @@ namespace CloudScope
                 return "No labeled points have a class code. Define labels with LABELDEF or the registry window.";
 
             string dest = LasClassificationWriter.DefaultDestinationPath(_sourceFilePath);
+            ValidateLabelDestination?.Invoke(dest);
             int written = LasClassificationWriter.Write(_sourceFilePath, dest, map);
             return $"Wrote class codes for {written:N0} points to {System.IO.Path.GetFileName(dest)}.";
         }
@@ -734,6 +740,7 @@ namespace CloudScope
             foreach (string source in byFile.Keys)
             {
                 string destination = LasClassificationWriter.DefaultDestinationPath(source);
+                ValidateLabelDestination?.Invoke(destination);
                 if (streamed.IsStoreSourcePath(destination))
                     return $"Cannot write class codes: {destination} is an open layer's source file.";
             }
@@ -830,7 +837,9 @@ namespace CloudScope
 
         private bool SaveLabelsCore(string? destinationPath)
         {
-            LabelFileIO.Save(_sourceFilePath, _labelManager, destinationPath, _sourceIdentity);
+            string path = string.IsNullOrWhiteSpace(destinationPath) ? LabelFileIO.DefaultPath(_sourceFilePath) : destinationPath;
+            ValidateLabelDestination?.Invoke(path);
+            LabelFileIO.Save(_sourceFilePath, _labelManager, path, _sourceIdentity);
             _labelManager.MarkSaved();
             return true;
         }

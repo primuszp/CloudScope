@@ -8,5 +8,12 @@ namespace CloudScope
     {
         public float X, Y, Z;
         public float R, G, B;
+
+        internal void SetHeightColor(float t)
+        {
+            R = t;
+            G = 1f - MathF.Abs(2f * t - 1f);
+            B = 1f - t;
+        }
     }
 }

@@ -29,6 +29,8 @@ public static class XyzPointCloudLoader
         using (var stream = File.OpenRead(path))
         using (var reader = new StreamReader(stream))
         {
+            Span<Range> fields = stackalloc Range[8];
+            Span<double> values = stackalloc double[7];
             string? line;
             int lineNumber = 0;
             while (rows.Count < limit && (line = reader.ReadLine()) != null)
@@ -39,31 +41,33 @@ public static class XyzPointCloudLoader
                 if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal))
                     continue;
 
-                string[] parts = line.Split([',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-                if (pts && firstDataLine && parts.Length == 1)
+                ReadOnlySpan<char> row = line;
+                int fieldCount = row.SplitAny(fields, ",; \t", StringSplitOptions.RemoveEmptyEntries);
+                if (fieldCount == 0) throw new InvalidDataException($"{format} line {lineNumber} contains no values.");
+                if (pts && firstDataLine && fieldCount == 1)
                 {
-                    if (!long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out long count))
+                    if (!long.TryParse(row[fields[0]], NumberStyles.None, CultureInfo.InvariantCulture, out long count))
                         throw new InvalidDataException("Invalid PTS point count.");
                     declaredCount = count;
                     firstDataLine = false;
                     continue;
                 }
+                bool headerAllowed = !pts && firstDataLine;
                 firstDataLine = false;
-                if (!pts && columns == 0 && !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                if (headerAllowed && !double.TryParse(row[fields[0]], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
                     continue; // One optional column-name row.
                 if (columns == 0)
                 {
-                    columns = parts.Length;
+                    columns = fieldCount;
                     if (columns is not (3 or 4 or 6 or 7))
                         throw new InvalidDataException($"{format} rows must have 3, 4, 6 or 7 columns.");
                 }
-                if (parts.Length != columns)
-                    throw new InvalidDataException($"{format} line {lineNumber} has {parts.Length} columns; expected {columns}.");
+                if (fieldCount != columns)
+                    throw new InvalidDataException($"{format} line {lineNumber} has {fieldCount} columns; expected {columns}.");
 
-                var values = new double[columns];
                 for (int i = 0; i < columns; i++)
                 {
-                    if (!double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) ||
+                    if (!double.TryParse(row[fields[i]], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) ||
                         !double.IsFinite(values[i]))
                         throw new InvalidDataException($"{format} line {lineNumber} has an invalid number in column {i + 1}.");
                 }
@@ -121,9 +125,7 @@ public static class XyzPointCloudLoader
             else
             {
                 float t = maxZ > minZ ? (float)((row.Z - minZ) / (maxZ - minZ)) : 0.5f;
-                points[i].R = t;
-                points[i].G = 1f - MathF.Abs(2f * t - 1f);
-                points[i].B = 1f - t;
+                points[i].SetHeightColor(t);
             }
         }
         return new LoadedPointCloud(points, rows.Count, frame.Radius, hasColor, colorScale, cx, cy, cz,

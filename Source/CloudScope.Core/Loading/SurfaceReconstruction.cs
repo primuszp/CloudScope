@@ -18,17 +18,28 @@ public static class SurfaceReconstruction
 {
     public static SurfaceMesh Build(PointCloudDataset dataset, int neighbors = 15, float maximumEdge = 0,
         CancellationToken cancellation = default, IProgress<int>? progress = null)
+        => Build(dataset.ViewPoints, new CoordinateFrame(dataset.OriginX, dataset.OriginY, dataset.OriginZ),
+            dataset.HasColor, neighbors, maximumEdge, cancellation, progress);
+
+    public static SurfaceMesh Build(ReadOnlySpan<PointData> points, CoordinateFrame origin, bool hasColor,
+        int neighbors, float maximumEdge, CancellationToken cancellation, IProgress<int>? progress)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (dataset.VisibleCount < 3) throw new InvalidOperationException("At least three visible points are required.");
+        origin.Validate();
+        if (points.Length < 3) throw new InvalidOperationException("At least three visible points are required.");
         if (neighbors < 3) throw new ArgumentOutOfRangeException(nameof(neighbors));
         if (maximumEdge < 0 || !float.IsFinite(maximumEdge)) throw new ArgumentOutOfRangeException(nameof(maximumEdge));
-        var vertices = dataset.ViewPoints.Take(dataset.VisibleCount).Select(p => new Vector3(p.X, p.Y, p.Z)).ToArray();
-        var min = vertices[0]; var max = min;
+        var vertices = new Vector3[points.Length];
+        Vector3[] colors = hasColor ? new Vector3[points.Length] : [];
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
         for (int i = 0; i < vertices.Length; i++)
         {
             cancellation.ThrowIfCancellationRequested();
-            var p = vertices[i];
+            ref readonly var source = ref points[i];
+            var p = new Vector3(source.X, source.Y, source.Z);
+            vertices[i] = p;
+            if (hasColor) colors[i] = new Vector3(source.R, source.G, source.B);
             if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z))
                 throw new InvalidDataException("Reconstruction requires finite point coordinates.");
             min = Vector3.ComponentMin(min, p); max = Vector3.ComponentMax(max, p);
@@ -39,43 +50,50 @@ public static class SurfaceReconstruction
         double edge = maximumEdge == 0 ? 2 * cellSize : maximumEdge;
         progress?.Report(10);
         // Preserve the established cell-order tie break while making the search exact.
-        var cells = vertices.Select(p => (X: Math.Floor(p.X / cellSize),
-            Y: Math.Floor(p.Y / cellSize), Z: Math.Floor(p.Z / cellSize))).ToArray();
+        var cells = new (double X, double Y, double Z)[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+            Vector3 p = vertices[i];
+            cells[i] = (Math.Floor(p.X / cellSize), Math.Floor(p.Y / cellSize), Math.Floor(p.Z / cellSize));
+        }
         var grid = new PointSpatialIndex(vertices, (a, b) =>
         {
             int order = cells[a].CompareTo(cells[b]);
             return order != 0 ? order : a.CompareTo(b);
         }, cancellation);
         var normals = new Vector3[vertices.Length];
-        for (int i = 0; i < vertices.Length; i++)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            normals[i] = Normal(vertices, i, grid.Nearest(i, neighbors, cancellation));
-            if (i % 1000 == 0) progress?.Report(30 + (int)(30L * i / vertices.Length));
-        }
-        progress?.Report(60);
+        var ring = new (double Angle, int Rank, int Index)[Math.Min(neighbors, vertices.Length - 1)];
         var faces = new List<int>();
         var keys = new HashSet<(int, int, int)>();
         double maxSquared = edge * edge;
         for (int i = 0; i < vertices.Length; i++)
         {
             cancellation.ThrowIfCancellationRequested();
-            Vector3 n = normals[i];
+            if (i % 1000 == 0) progress?.Report(30 + (int)(69L * i / vertices.Length));
+            var nearest = grid.Nearest(i, neighbors, cancellation);
+            Vector3 n = Normal(vertices, i, nearest);
+            normals[i] = n;
             // Compute the tangent frame in double precision, as in JavaScript's Number arithmetic.
             Vector3d nd = new(n.X, n.Y, n.Z);
             Vector3d u = Vector3d.Cross(nd, Math.Abs(n.X) < 0.9 ? Vector3d.UnitX : Vector3d.UnitY);
             if (u.Length < 1e-12) continue;
             u.Normalize();
             Vector3d v = Vector3d.Cross(nd, u);
-            var ring = grid.Nearest(i, neighbors, cancellation)
-                .Select(j => (Index: j, Delta: Difference(vertices[j], vertices[i])))
-                .Where(p => p.Delta.LengthSquared <= maxSquared)
-                .Select(p => (p.Index, Angle: Math.Atan2(Vector3d.Dot(p.Delta, v), Vector3d.Dot(p.Delta, u))))
-                .OrderBy(p => p.Angle).ToArray();
-            if (ring.Length < 2) continue;
-            for (int j = 0; j < ring.Length; j++)
+            int size = 0;
+            for (int rank = 0; rank < nearest.Length; rank++)
             {
-                int next = (j + 1) % ring.Length;
+                int index = nearest[rank];
+                Vector3d delta = Difference(vertices[index], vertices[i]);
+                if (delta.LengthSquared > maxSquared) continue;
+                // Rank preserves nearest-first order when projected angles coincide.
+                ring[size++] = (Math.Atan2(Vector3d.Dot(delta, v), Vector3d.Dot(delta, u)), rank, index);
+            }
+            if (size < 2) continue;
+            ring.AsSpan(0, size).Sort();
+            for (int j = 0; j < size; j++)
+            {
+                int next = (j + 1) % size;
                 int b = ring[j].Index, c = ring[next].Index;
                 double gap = ring[next].Angle - ring[j].Angle;
                 if (gap < 0) gap += 2 * Math.PI;
@@ -91,13 +109,11 @@ public static class SurfaceReconstruction
                 if (Vector3d.Dot(cross, nd) >= 0) { faces.Add(b); faces.Add(c); }
                 else { faces.Add(c); faces.Add(b); }
             }
-            if (i % 1000 == 0) progress?.Report(60 + (int)(30L * i / vertices.Length));
         }
         cancellation.ThrowIfCancellationRequested();
         if (faces.Count == 0) throw new InvalidOperationException("No triangles found; increase the neighbor count or maximum edge length.");
         progress?.Report(100);
-        return new SurfaceMesh(vertices, faces.ToArray(), dataset.OriginX, dataset.OriginY, dataset.OriginZ) { Normals = normals, Colors = dataset.HasColor
-            ? dataset.ViewPoints.Take(dataset.VisibleCount).Select(p => new Vector3(p.R, p.G, p.B)).ToArray() : [] };
+        return new SurfaceMesh(vertices, faces.ToArray(), origin.X, origin.Y, origin.Z) { Normals = normals, Colors = colors };
     }
 
     private static Vector3d Difference(Vector3 a, Vector3 b) => new((double)a.X - b.X, (double)a.Y - b.Y, (double)a.Z - b.Z);
@@ -124,7 +140,9 @@ public static class SurfaceReconstruction
     internal static Vector3d SmallestEigenvector(double xx, double xy, double xz, double yy, double yz, double zz)
     {
         // Normalize before the eigensolve: the normal must be independent of units.
-        double magnitude = new[] { Math.Abs(xx), Math.Abs(xy), Math.Abs(xz), Math.Abs(yy), Math.Abs(yz), Math.Abs(zz) }.Max();
+        double diagonal = Math.Max(Math.Abs(xx), Math.Max(Math.Abs(yy), Math.Abs(zz)));
+        double offDiagonal = Math.Max(Math.Abs(xy), Math.Max(Math.Abs(xz), Math.Abs(yz)));
+        double magnitude = Math.Max(diagonal, offDiagonal);
         if (magnitude == 0) return Vector3d.UnitZ;
         xx /= magnitude; xy /= magnitude; xz /= magnitude;
         yy /= magnitude; yz /= magnitude; zz /= magnitude;

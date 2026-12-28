@@ -72,6 +72,12 @@ internal static class ReviewChecks
             Verify($"PCA normals are invariant at scale {scale}", mesh.Normals.All(n => Math.Abs(Vector3.Dot(n, normal)) > .9999f));
         }
 
+        Verify("GPU chunk counts cover the top of the resident index range",
+            PointRenderUploadBuilder.GetChunkCount(int.MaxValue) == 2148 &&
+            PointRenderUploadBuilder.GetChunkPointCount(int.MaxValue, 2147) == 483647);
+
+        Verify("Streaming page rounding agrees with traversal for large cells",
+            new PointTilePageTable(65536, 1).PagesFor(int.MaxValue) == 32768);
         var annotations = new CloudScope.Labeling.LabelManager();
         var history = new UndoManager();
         annotations.ActionRecorded += history.Record;

@@ -84,8 +84,7 @@ internal sealed class PreparedProject(ProjectState state, PointCloudDataset? dat
             dataset ??= ResidentPointCloudReader.Load(source.Path, source.Format, source.PointCount, progress, cancellation).ToDataset();
             if (dataset.SourceIdentity != source.Identity) throw new InvalidDataException("The project's point cloud identity differs from its saved source. The current document was preserved.");
             if (dataset.SourcePayloadSha256 != source.PayloadSha256) throw new InvalidDataException("The project source RGB/attribute payload has changed. The current document was preserved.");
-            dataset.ApplyFilter(state.Filter?.Restore(), recolor: false);
-            if (state.KeepPercentage != 100) dataset.SetThinning(state.KeepPercentage);
+            dataset.SetView(state.Filter?.Restore(), state.KeepPercentage, recolor: false);
             dataset.SetColorSource(state.ColorSource, recolor: false);
         }
         if (archive.Surface is { } mesh && dataset is { } cloud)

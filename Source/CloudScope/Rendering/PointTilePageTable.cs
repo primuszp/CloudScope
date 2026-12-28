@@ -47,7 +47,7 @@ internal sealed class PointTilePageTable
     public long CapacityInPoints => (long)PageCount * PageSizeInPoints;
 
     /// <summary>Pages a cell of <paramref name="pointCount"/> points needs.</summary>
-    public int PagesFor(int pointCount) => (pointCount + PageSizeInPoints - 1) / PageSizeInPoints;
+    public int PagesFor(int pointCount) => PointRenderUploadBuilder.GetChunkCount(pointCount, PageSizeInPoints);
 
     /// <summary>
     /// Takes <paramref name="count"/> pages, or returns false and takes none.

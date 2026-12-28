@@ -13,7 +13,8 @@ public static class PlyPointCloudLoader
         cancellation.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
-        if (ReadLine(reader) != "ply") throw new InvalidDataException("Not a PLY file.");
+        using var buffer = new MemoryStream();
+        if (ReadLine(reader, buffer) != "ply") throw new InvalidDataException("Not a PLY file.");
 
         string? format = null;
         long vertexCount = -1;
@@ -22,7 +23,7 @@ public static class PlyPointCloudLoader
         for (int lines = 0; lines < 10000; lines++)
         {
             cancellation.ThrowIfCancellationRequested();
-            string line = ReadLine(reader) ?? throw new InvalidDataException("PLY header is incomplete.");
+            string line = ReadLine(reader, buffer) ?? throw new InvalidDataException("PLY header is incomplete.");
             if (line == "end_header") break;
             string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0 || parts[0] is "comment" or "obj_info") continue;
@@ -55,8 +56,12 @@ public static class PlyPointCloudLoader
             throw new InvalidDataException("PLY vertices must contain x, y and z properties.");
 
         int count = (int)(maxPoints > 0 ? Math.Min(maxPoints, vertexCount) : vertexCount);
-        var coordinates = new (double X, double Y, double Z)[count];
-        var colors = new (double R, double G, double B)[count];
+        if ((long)count * properties.Count > stream.Length - stream.Position)
+            throw new EndOfStreamException("PLY vertex data is truncated.");
+        var coordinates = new (double X, double Y)[count];
+        var points = new PointData[count];
+        double colorMax = 0;
+        var fields = new Range[properties.Count + 1];
         var classes = new byte[count];
         var intensities = new ushort[count];
         var returns = new byte[count];
@@ -69,21 +74,21 @@ public static class PlyPointCloudLoader
         for (int i = 0; i < count; i++)
         {
             if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
-            string[]? fields = null;
+            string? line = null;
             if (format == "ascii")
             {
-                string line = ReadLine(reader) ?? throw new EndOfStreamException("PLY vertex data is truncated.");
-                fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                if (fields.Length != properties.Count) throw new InvalidDataException($"PLY vertex {i} has the wrong property count.");
+                line = ReadLine(reader, buffer) ?? throw new EndOfStreamException("PLY vertex data is truncated.");
+                if (line.AsSpan().SplitAny(fields, ReadOnlySpan<char>.Empty, StringSplitOptions.RemoveEmptyEntries) != properties.Count)
+                    throw new InvalidDataException($"PLY vertex {i} has the wrong property count.");
             }
 
             double x = 0, y = 0, z = 0, red = 0, green = 0, blue = 0;
             for (int p = 0; p < properties.Count; p++)
             {
                 Property property = properties[p];
-                double value = fields == null
+                double value = line == null
                     ? ReadNumber(reader, property.Type)
-                    : double.Parse(fields[p], CultureInfo.InvariantCulture);
+                    : double.Parse(line.AsSpan()[fields[p]], NumberStyles.Float, CultureInfo.InvariantCulture);
                 switch (property.Name)
                 {
                     case "x": x = value; break;
@@ -99,8 +104,16 @@ public static class PlyPointCloudLoader
             }
             if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
                 throw new InvalidDataException($"PLY vertex {i} has non-finite coordinates.");
-            coordinates[i] = (x, y, z);
-            colors[i] = (red, green, blue);
+            coordinates[i] = (x, y);
+            if (hasColor)
+            {
+                if (!double.IsFinite(red) || !double.IsFinite(green) || !double.IsFinite(blue))
+                    throw new InvalidDataException($"PLY vertex {i} has non-finite RGB values.");
+                points[i].R = (float)red;
+                points[i].G = (float)green;
+                points[i].B = (float)blue;
+                colorMax = Math.Max(colorMax, Math.Max(red, Math.Max(green, blue)));
+            }
             heights[i] = z;
             minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
             minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
@@ -113,31 +126,24 @@ public static class PlyPointCloudLoader
         if (count == 0) throw new InvalidDataException("PLY contains no vertices.");
         var frame = PointCloudFrame.FromBounds(minX, minY, minZ, maxX, maxY, maxZ);
         double cx = frame.X, cy = frame.Y, cz = frame.Z;
-        double colorMax = 0;
-        if (hasColor)
-            foreach (var c in colors) colorMax = Math.Max(colorMax, Math.Max(c.R, Math.Max(c.G, c.B)));
         float colorScale = colorMax <= 1 ? 1f : colorMax <= 255 ? 1f / 255 : 1f / 65535;
-        var points = new PointData[count];
         for (int i = 0; i < count; i++)
         {
             if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
-            var xyz = coordinates[i];
-            points[i].X = PointCloudFrame.Local(xyz.X, cx);
-            points[i].Y = PointCloudFrame.Local(xyz.Y, cy);
-            points[i].Z = PointCloudFrame.Local(xyz.Z, cz);
+            var xy = coordinates[i];
+            points[i].X = PointCloudFrame.Local(xy.X, cx);
+            points[i].Y = PointCloudFrame.Local(xy.Y, cy);
+            points[i].Z = PointCloudFrame.Local(heights[i], cz);
             if (hasColor)
             {
-                var rgb = colors[i];
-                points[i].R = Math.Clamp((float)rgb.R * colorScale, 0, 1);
-                points[i].G = Math.Clamp((float)rgb.G * colorScale, 0, 1);
-                points[i].B = Math.Clamp((float)rgb.B * colorScale, 0, 1);
+                points[i].R = Math.Clamp(points[i].R * colorScale, 0, 1);
+                points[i].G = Math.Clamp(points[i].G * colorScale, 0, 1);
+                points[i].B = Math.Clamp(points[i].B * colorScale, 0, 1);
             }
             else
             {
-                float t = maxZ > minZ ? (float)((xyz.Z - minZ) / (maxZ - minZ)) : 0.5f;
-                points[i].R = t;
-                points[i].G = 1f - MathF.Abs(2f * t - 1f);
-                points[i].B = 1f - t;
+                float t = maxZ > minZ ? (float)((heights[i] - minZ) / (maxZ - minZ)) : 0.5f;
+                points[i].SetHeightColor(t);
             }
         }
         return new LoadedPointCloud(points, count, frame.Radius, hasColor, colorScale, cx, cy, cz,
@@ -146,14 +152,14 @@ public static class PlyPointCloudLoader
         bool Has(string name) => properties.Any(p => p.Name == name);
     }
 
-    private static string? ReadLine(BinaryReader reader)
+    private static string? ReadLine(BinaryReader reader, MemoryStream bytes)
     {
-        using var bytes = new MemoryStream();
+        bytes.SetLength(0);
         while (true)
         {
             int value = reader.BaseStream.ReadByte();
             if (value < 0) return bytes.Length == 0 ? null : throw new EndOfStreamException();
-            if (value == '\n') return Encoding.ASCII.GetString(bytes.ToArray()).TrimEnd('\r');
+            if (value == '\n') return Encoding.ASCII.GetString(bytes.GetBuffer(), 0, (int)bytes.Length).TrimEnd('\r');
             bytes.WriteByte((byte)value);
             if (bytes.Length > 1_000_000) throw new InvalidDataException("PLY line is too long.");
         }

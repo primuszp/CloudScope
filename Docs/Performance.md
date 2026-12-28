@@ -1,5 +1,7 @@
 # Nagy felmérések ellenőrzése
 
+A [2026. decemberi architektúra-áttekintés](ArchitectureReview.md) tartalmazza a .NET 11-es összehasonlítást, a ritkítás és a felületrekonstrukció mérésével együtt.
+
 A CommandChecks külön, kézzel indítható méréseket tartalmaz. A hétköznapi tesztfuttatás kis, szintetikus adaton ellenőrzi a mérő és a regressziók működését; nagy felmérést nem olvas be automatikusan a CI.
 
 ```bash

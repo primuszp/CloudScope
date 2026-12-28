@@ -200,11 +200,7 @@ namespace CloudScope.Platform.Metal.Rendering
                 || frame.RenderPassDescriptor.NativePtr == IntPtr.Zero)
                 return 0;
 
-            long totalPoints = 0;
-            foreach (PointTileLayer layer in _layers)
-                totalPoints += layer.Store.Header.PointCount;
-
-            int drawBudget = Limits.GetFrameBudget((int)Math.Min(totalPoints, int.MaxValue));
+            int drawBudget = Limits.MaxDrawPointsPerFrame;
             int visitCount = PointTileTraversal.Collect(
                 _layers, in renderView, drawBudget, _visits, _scratch, out _, _pages.PageCount, _pages.PageSizeInPoints);
 

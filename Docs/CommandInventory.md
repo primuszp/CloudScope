@@ -6,14 +6,14 @@ Ez a fájl a futásidejű parancstáblából készül. Újragenerálás a repó 
 dotnet run --project Source/CloudScope.CommandChecks -- --write-inventory Docs/CommandInventory.md
 ```
 
-Összesen **83 parancs**, aliasokkal együtt **104 név**.
+Összesen **86 parancs**, aliasokkal együtt **107 név**.
 A `COMMANDS` és a `HELP` ugyanebből a regisztrációból dolgozik. A `COVERAGE` a viewer API statikus elérhetőségét méri; a működés ellenőrzését a CommandChecks végzi.
 
 Az argumentumokat szóköz választja el. A szóközt tartalmazó útvonalat vagy egy argumentumként kezelt nevet idézőjelbe kell tenni, például `OPENXYZ "scan one.xyz" 5000` vagy `LABEL "Tree 1" 7`. Külön útvonalbekéréskor a teljes begépelt válasz az útvonal.
 
 A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora az aktív bekérés alapértékét fogadja el; nyugalmi állapotban nem ismétel parancsot. A beágyazott szkript a hívó folytatása előtt fut le. Ismeretlen parancs vagy érvénytelen numerikus válasz megszakítja a szkriptet. Egy futtatás legfeljebb 100 000 sort dolgoz fel.
 
-## File (22)
+## File (24)
 
 | Parancs | Alias | Hatókör | Szintaxis | Művelet |
 | --- | --- | --- | --- | --- |
@@ -38,7 +38,9 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `SAVELABELS` | – | Document | `SAVELABELS [Las] [path]` | Writes labels to JSON, or class codes into a copy of the LAS. |
 | `SAVEPOLYLINES` | – | Viewer | `SAVEPOLYLINES <path>` | Saves every planar polyline to a versioned JSON document. |
 | `SAVEPROJECT` | SAVE | Viewer | `SAVEPROJECT [path]` | Saves the complete project, including drawings, labels and views. |
-| `STONEXSLAM` | – | Application | `STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [Lidar/Gyro/Calibrated/Timed/TwoPass/Vehicle/VehicleTurn/ReverseVehicle/Surface]` | Estimates an experimental local LiDAR map and trajectory from raw X200GO files. |
+| `STONEXCALIBRATE` | – | Application | `STONEXCALIBRATE <raw directory> <new.json> [stationary start seconds]` | Estimates local LiDAR rotor geometry from two stationary sweeps (experimental). |
+| `STONEXCOLOR` | – | Application | `STONEXCOLOR <raw directory> <trajectory.csv> <new.ply> [start seconds] [duration seconds]` | Colors timed X200GO returns from masked camera video using a measured-mount trajectory (experimental). |
+| `STONEXSLAM` | – | Application | `STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [mode]` | Estimates an experimental local LiDAR map and trajectory from raw X200GO files. |
 
 ## Edit (13)
 
@@ -93,7 +95,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `XSECTION` | XS | Document | `XSECTION <first point> <second point> [width] \| [New/Width/Flip/View/List/Activate/Rename/Export/CLear]` | Creates and displays a finite vertical point-cloud cross-section. |
 | `ZOOM` | Z | Viewer | `ZOOM [All/Center/Dynamic/Extents/Object/PRevious/RealTime/Scale/Window] \| <corner>` | Changes magnification in the active viewport. |
 
-## Inquiry (11)
+## Inquiry (12)
 
 | Parancs | Alias | Hatókör | Szintaxis | Művelet |
 | --- | --- | --- | --- | --- |
@@ -106,6 +108,7 @@ A parancsok és a szkriptek közös futtatót használnak. A szkript üres sora 
 | `RIBBON` | – | Viewer | `RIBBON [On/Off/Toggle]` | Shows the ribbon's tool panels, or minimises it to its tabs. |
 | `STATUS` | – | Viewer | `STATUS` | Reports what the viewer is currently showing and doing. |
 | `STONEXINFO` | – | Application | `STONEXINFO <project directory>` | Reports the raw files and calibration present in a Stonex survey folder. |
+| `STONEXMODES` | – | Application | `STONEXMODES` | Lists experimental Stonex presets by calibration and validation scope. |
 | `STOREINFO` | – | Viewer | `STOREINFO` | Reports the structure of the open point tile stores. |
 | `TIME` | – | Viewer | `TIME` | Reports frame rate and point throughput. |
 

@@ -17,7 +17,6 @@ namespace CloudScope.Loading
         private readonly float _colorScale;
         private PointFilter? _filter;
         private double _keepPercentage = 100;
-        private System.Collections.BitArray? _thinMask;
         private ColorSource _colorSource;
         private const int RenderOrderSeed = 42;
 
@@ -84,8 +83,7 @@ namespace CloudScope.Loading
 
         public string ApplyFilter(PointFilter? filter, bool recolor = true)
         {
-            _filter = filter;
-            RebuildView(recolor);
+            SetView(filter, _keepPercentage, recolor);
             string filterText = filter?.Description ?? "None";
             return $"Filter: {filterText}. Visible points: {VisibleCount:N0} / {LoadedCount:N0}.";
         }
@@ -100,88 +98,68 @@ namespace CloudScope.Loading
 
         /// <summary>Builds a repeatable sample without deleting source points or changing label indices.</summary>
         public string SetThinning(double keepPercentage)
+            => SetThinning(keepPercentage, recolor: true);
+
+        public string SetThinning(double keepPercentage, bool recolor)
         {
-            if (!double.IsFinite(keepPercentage) || keepPercentage < 1 || keepPercentage > 100)
-                throw new ArgumentOutOfRangeException(nameof(keepPercentage), "Keep percentage must be in 1..100.");
-            _keepPercentage = keepPercentage;
-            RebuildView(recolor: true);
+            SetView(_filter, keepPercentage, recolor);
             return string.Create(CultureInfo.InvariantCulture,
                 $"Keep {_keepPercentage:0.###}%: {VisibleCount:N0} / {LoadedCount:N0} source points visible.");
         }
 
-        public string ClearColorSource(bool recolor = true)
-        {
-            _colorSource = DefaultColorSource;
-            if (recolor)
-                RecolorView();
-            return $"Color: {_colorSource.ToDisplayName()}.";
-        }
+        public string ClearColorSource(bool recolor = true) => SetColorSource(DefaultColorSource, recolor);
 
         public ColorSource NormalizeColorSource(ColorSource source) =>
             source == ColorSource.Rgb && !_hasColor ? ColorSource.Height : source;
 
-        private void RebuildView(bool recolor = true)
+        public void SetView(PointFilter? filter, double keepPercentage, bool recolor)
         {
-            BuildThinMask();
-            if (_filter == null && _thinMask == null)
+            if (!double.IsFinite(keepPercentage) || keepPercentage < 1 || keepPercentage > 100)
+                throw new ArgumentOutOfRangeException(nameof(keepPercentage), "Keep percentage must be in 1..100.");
+
+            if (filter == null && keepPercentage == 100)
             {
-                if (recolor)
-                {
-                    ViewPoints = new PointData[LoadedCount];
-                    Array.Copy(_sourcePoints, ViewPoints, LoadedCount);
-                    ApplyColors(ViewPoints);
-                }
-                else
-                {
-                    ViewPoints = _sourcePoints;
-                }
-                VisibleCount = LoadedCount;
+                ViewPoints = _sourcePoints;
                 ViewToSource = null;
-                RenderOrder = BuildProgressiveRenderOrder(VisibleCount, RenderOrderSeed);
-                return;
+                if (recolor) RecolorView();
             }
-
-            int count = 0;
-            for (int i = 0; i < LoadedCount; i++)
-                if (MatchesView(i)) count++;
-            var points = new PointData[count];
-            var map = new int[count];
-            for (int i = 0, target = 0; i < LoadedCount; i++)
+            else
             {
-                if (!MatchesView(i)) continue;
-                PointData point = _sourcePoints[i];
-                if (recolor) ApplyColor(ref point, i);
-                points[target] = point;
-                map[target++] = i;
+                int eligible = LoadedCount;
+                if (filter != null)
+                {
+                    eligible = 0;
+                    for (int i = 0; i < LoadedCount; i++)
+                        if (filter.Matches(Attributes, i)) eligible++;
+                }
+
+                int count = eligible;
+                if (keepPercentage < 100 && eligible > 0)
+                    count = Math.Max(1, (int)Math.Round(eligible * keepPercentage / 100));
+                var points = new PointData[count];
+                var map = new int[count];
+                var random = count < eligible ? new Random(RenderOrderSeed) : null;
+                // Sample without replacement in source order, preserving saved projects' seeded sequence.
+                for (int i = 0, target = 0, remaining = eligible; target < count && i < LoadedCount; i++)
+                {
+                    if (filter != null && !filter.Matches(Attributes, i)) continue;
+                    if (random != null)
+                    {
+                        bool selected = random.Next(remaining) < count - target;
+                        remaining--;
+                        if (!selected) continue;
+                    }
+                    points[target] = _sourcePoints[i];
+                    if (recolor) ApplyColor(ref points[target], i);
+                    map[target++] = i;
+                }
+                ViewPoints = points;
+                ViewToSource = map;
             }
-            ViewPoints = points;
-            ViewToSource = map;
-            VisibleCount = count;
+            _filter = filter;
+            _keepPercentage = keepPercentage;
+            VisibleCount = ViewPoints.Length;
             RenderOrder = BuildProgressiveRenderOrder(VisibleCount, RenderOrderSeed);
-        }
-
-        private bool MatchesView(int index) =>
-            (_filter == null || _filter.Matches(Attributes, index)) &&
-            (_thinMask == null || _thinMask[index]);
-
-        private void BuildThinMask()
-        {
-            _thinMask = null;
-            if (_keepPercentage >= 100) return;
-            int eligible = 0;
-            for (int i = 0; i < LoadedCount; i++)
-                if (_filter == null || _filter.Matches(Attributes, i)) eligible++;
-            int remaining = eligible;
-            int needed = eligible == 0 ? 0 : Math.Max(1, (int)Math.Round(eligible * _keepPercentage / 100));
-            var random = new Random(RenderOrderSeed);
-            var mask = new System.Collections.BitArray(LoadedCount);
-            for (int i = 0; i < LoadedCount; i++)
-            {
-                if (_filter != null && !_filter.Matches(Attributes, i)) continue;
-                if (random.Next(remaining) < needed) { mask[i] = true; needed--; }
-                remaining--;
-            }
-            _thinMask = mask;
         }
 
         private static ProgressivePointOrder? BuildProgressiveRenderOrder(int count, int seed)
@@ -220,18 +198,6 @@ namespace CloudScope.Loading
             return left;
         }
 
-        private void ApplyColors(PointData[] points)
-        {
-            for (int sourceIndex = 0, viewIndex = 0; sourceIndex < LoadedCount && viewIndex < points.Length; sourceIndex++)
-            {
-                if (!MatchesView(sourceIndex))
-                    continue;
-
-                ApplyColor(ref points[viewIndex], sourceIndex);
-                viewIndex++;
-            }
-        }
-
         private void ApplyColor(ref PointData point, int index)
         {
             switch (_colorSource)
@@ -265,7 +231,8 @@ namespace CloudScope.Loading
                 Array.Copy(_sourcePoints, ViewPoints, LoadedCount);
             }
 
-            ApplyColors(ViewPoints);
+            for (int i = 0; i < ViewPoints.Length; i++)
+                ApplyColor(ref ViewPoints[i], ViewToSource?[i] ?? i);
         }
 
         private static void CopyRgb(ref PointData point, PointData source)
@@ -280,9 +247,7 @@ namespace CloudScope.Loading
             double span = Attributes.MaxZ - Attributes.MinZ;
             float t = span > 0 ? (float)((z - Attributes.MinZ) / span) : 0.5f;
             t = Math.Clamp(t, 0f, 1f);
-            point.R = t;
-            point.G = 1f - MathF.Abs(2f * t - 1f);
-            point.B = 1f - t;
+            point.SetHeightColor(t);
         }
 
         private static void SetGradientColor(ref PointData point, float t)

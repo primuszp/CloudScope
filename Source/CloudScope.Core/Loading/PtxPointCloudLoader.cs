@@ -23,12 +23,11 @@ public static class PtxPointCloudLoader
             if (matrix[3] != 0 || matrix[7] != 0 || matrix[11] != 0 || matrix[15] != 1)
                 throw new InvalidDataException("PTX requires an affine row-vector transform.");
             long count = checked((long)columns * rows);
-            for (long i = 0; i < count; i++)
+            for (long i = 0; i < count && cloud.Count < limit; i++)
             {
                 double[] p = ReadValues();
                 if (p.Length is not (4 or 7)) throw new InvalidDataException("PTX point must have 4 or 7 values.");
                 if (p[0] == 0 && p[1] == 0 && p[2] == 0) continue;
-                if (cloud.Count >= limit) break;
                 bool color = p.Length == 7;
                 cloud.HasColor |= color;
                 cloud.Add(p[0] * matrix[0] + p[1] * matrix[4] + p[2] * matrix[8] + matrix[12],

@@ -144,10 +144,8 @@ namespace CloudScope
 
         public bool IsStoreSourcePath(string path) => _layers.Any(layer => layer.IsStoreSourcePath(path));
 
-        public void SaveLabels(IReadOnlyDictionary<int, PointAnnotation> annotations, string? destinationPath)
+        public void SaveLabels(IReadOnlyDictionary<int, PointAnnotation> annotations, string path)
         {
-            string path = string.IsNullOrWhiteSpace(destinationPath)
-                ? Path.Combine(LabelDirectory, PointTileLabelFile.FileName) : destinationPath;
             if (IsStoreSourcePath(path))
                 throw new IOException("Choose a label file different from the open store files and their source clouds.");
             PointTileLabelFile.Save(LabelDirectory, _refs, annotations, LayerDirectories(), path);

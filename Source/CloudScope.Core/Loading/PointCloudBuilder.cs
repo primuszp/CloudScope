@@ -40,7 +40,7 @@ internal sealed class PointCloudBuilder
             if (!HasColor)
             {
                 float t = maxZ > minZ ? (float)((p.Z - minZ) / (maxZ - minZ)) : 0.5f;
-                points[i].R = t; points[i].G = 1 - MathF.Abs(2 * t - 1); points[i].B = 1 - t;
+                points[i].SetHeightColor(t);
             }
         }
         return new LoadedPointCloud(points, Count, frame.Radius, HasColor, 1, cx, cy, cz,

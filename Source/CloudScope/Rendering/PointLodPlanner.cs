@@ -59,7 +59,7 @@ internal static class PointLodPlanner
             if (!view.Section.IntersectsAabb(node.Min, node.Max))
                 continue;
 
-            if (!TryProject(node, ref viewProjection, view.ViewportWidth, view.ViewportHeight,
+            if (!view.TryProject(node.Min, node.Max, in viewProjection,
                     out float screenArea, out float depth))
                 continue;
 
@@ -118,82 +118,6 @@ internal static class PointLodPlanner
     private static long PackCell(int nodeIndex, int demand) => ((long)nodeIndex << 32) | (uint)demand;
 
     private static (int NodeIndex, int Demand) UnpackCell(long cell) => ((int)(cell >> 32), (int)cell);
-
-    /// <summary>
-    /// Projects the cell's bounds and reports the pixel area it covers, plus a depth to sort
-    /// by. Returns false when the cell is fully outside the frustum. A cell crossing the eye
-    /// plane reports <see cref="float.MaxValue"/>, since its footprint is unbounded there.
-    /// </summary>
-    private static bool TryProject(
-        PointOctreeNode node,
-        ref Matrix4 viewProjection,
-        int viewportWidth,
-        int viewportHeight,
-        out float screenArea,
-        out float depth)
-    {
-        screenArea = 0f;
-        depth = 0f;
-
-        bool outsideLeft = true, outsideRight = true;
-        bool outsideBottom = true, outsideTop = true;
-        bool outsideNear = true, outsideFar = true;
-        bool crossesEyePlane = false;
-
-        float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
-        float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
-        float minDepth = float.PositiveInfinity;
-
-        for (int corner = 0; corner < 8; corner++)
-        {
-            var position = new Vector4(
-                (corner & 1) == 0 ? node.Min.X : node.Max.X,
-                (corner & 2) == 0 ? node.Min.Y : node.Max.Y,
-                (corner & 4) == 0 ? node.Min.Z : node.Max.Z,
-                1f);
-            Vector4 clip = position * viewProjection;
-
-            outsideLeft &= clip.X < -clip.W;
-            outsideRight &= clip.X > clip.W;
-            outsideBottom &= clip.Y < -clip.W;
-            outsideTop &= clip.Y > clip.W;
-            outsideNear &= clip.Z < -clip.W;
-            outsideFar &= clip.Z > clip.W;
-
-            if (clip.W <= 1e-6f)
-            {
-                crossesEyePlane = true;
-                continue;
-            }
-
-            // Clip Z increases with distance for both camera projections. Orthographic W is constant.
-            minDepth = MathF.Min(minDepth, clip.Z);
-            float ndcX = clip.X / clip.W;
-            float ndcY = clip.Y / clip.W;
-            minX = MathF.Min(minX, ndcX);
-            maxX = MathF.Max(maxX, ndcX);
-            minY = MathF.Min(minY, ndcY);
-            maxY = MathF.Max(maxY, ndcY);
-        }
-
-        if (outsideLeft || outsideRight || outsideBottom || outsideTop || outsideNear || outsideFar)
-            return false;
-
-        if (crossesEyePlane)
-        {
-            screenArea = float.MaxValue;
-            depth = float.NegativeInfinity;
-            return true;
-        }
-
-        // The bounds are clamped to the viewport: a cell hanging off the edge only has to
-        // fill the pixels it actually reaches.
-        float width = (MathF.Min(maxX, 1f) - MathF.Max(minX, -1f)) * 0.5f * viewportWidth;
-        float height = (MathF.Min(maxY, 1f) - MathF.Max(minY, -1f)) * 0.5f * viewportHeight;
-        screenArea = MathF.Max(width, 0f) * MathF.Max(height, 0f);
-        depth = minDepth;
-        return true;
-    }
 }
 
 /// <summary>

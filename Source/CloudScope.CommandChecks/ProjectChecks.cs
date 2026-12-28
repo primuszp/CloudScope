@@ -67,6 +67,24 @@ internal static class ProjectChecks
             }
             string before = ProjectFile.Serialize(viewer.CaptureProject());
             byte[] original = File.ReadAllBytes(project);
+            foreach (string command in new[] { "EXPORT Csv", "EXPORTOBJ", "SAVELABELS" })
+            {
+                result = commands.Execute($"{command} \"{project}\"");
+                check($"{command} preserves the open project", File.ReadAllBytes(project).SequenceEqual(original), result.Message);
+                File.WriteAllBytes(project, original);
+            }
+            if (!OperatingSystem.IsWindows())
+            {
+                string alias = Path.Combine(directory, "alias");
+                Directory.CreateSymbolicLink(alias, directory);
+                try
+                {
+                    viewer.ExportPointCloud(Path.Combine(alias, Path.GetFileName(project)), CloudScope.Loading.PointCloudExportFormat.Csv);
+                    check("Export through a linked directory cannot replace the project", File.ReadAllBytes(project).SequenceEqual(original), "");
+                }
+                finally { Directory.Delete(alias); }
+                File.WriteAllBytes(project, original);
+            }
             bool protectedSource = false;
             try { viewer.SaveProject(source); } catch (InvalidOperationException) { protectedSource = true; }
             check("A project cannot overwrite its source survey", protectedSource && File.ReadAllText(source).StartsWith("1000"), "");
@@ -150,7 +168,7 @@ internal static class ProjectChecks
     {
         string las = Path.Combine(directory, "source.las"); File.WriteAllBytes(las, LasChecks.Fixture(0, 2, 20));
         string first = Path.Combine(directory, "store a"), second = Path.Combine(directory, "store b");
-        PointTileStoreBuilder.Build(las, first); PointTileStoreBuilder.Build(las, second);
+        PointTileStoreBuilder.Build(las, first); PointTileStoreBuilder.Build(las, second, PointTileBuildOptions.Default with { WriteSourceIndices = true });
         string project = Path.Combine(directory, "streaming.cloudscope");
         using (var viewer = NewViewer())
         {
@@ -160,6 +178,13 @@ internal static class ProjectChecks
             viewer.OpenPointTileStore(second, replace: false);
             check("Adding a streamed layer preserves existing annotation references", viewer.CaptureProject().Annotations is [{ Layer: 0, Point: 0, Instance: 4 }], "");
             viewer.SetLayerVisible("store b", false);
+            var original = File.ReadAllBytes(las);
+            try { viewer.ExportMeasurements(las, CloudScope.Measurements.EngineeringExportFormat.Csv); }
+            catch (InvalidOperationException) { }
+            check("Measurement export protects even a hidden layer's LAS source", File.ReadAllBytes(las).SequenceEqual(original), "");
+            File.WriteAllBytes(las, original);
+            try { viewer.SaveProject(las); } catch (InvalidOperationException) { }
+            check("Saving a streamed project preserves the indexed survey", File.ReadAllBytes(las).SequenceEqual(original), "");
             viewer.SaveProject(project);
         }
         using var restored = NewViewer();
@@ -201,10 +226,19 @@ internal static class ProjectChecks
         var surface = new FailingSurface();
         using var viewer = new ViewerController(1280, 720, new HeadlessBackend(surface)); viewer.Load();
         viewer.LoadPointCloud([new PointData { X = 9 }]);
+        viewer.BeginPolylineDraft(Vector3.Zero); viewer.AddPolylineDraftVertex(Vector3.One); viewer.CommitPolylineDraft(false);
         string before = ProjectFile.Serialize(viewer.CaptureProject()); string? message = null;
         viewer.BackgroundMessage += value => message = value; surface.Fail = true;
         viewer.OpenProject(Path.Combine(directory, "embedded.cloudscope")); Pump(viewer, () => viewer.LoadProgress < 0);
         check("GPU publication failure restores the previous render data and preserves document state", message?.Contains("Injected GPU") == true && ProjectFile.Serialize(viewer.CaptureProject()) == before, message ?? "");
+        surface.Fail = true;
+        try { viewer.LoadPointCloud([new PointData { X = 17 }]); } catch (IOException) { }
+        check("Resident upload failure preserves existing geometry, drawing and undo history",
+            ProjectFile.Serialize(viewer.CaptureProject()) == before && viewer.UndoHistory.CanUndo, "");
+        surface.Fail = true;
+        try { viewer.OpenPointTileStore(Path.Combine(directory, "store a")); } catch (IOException) { }
+        check("Store upload failure preserves the open document and its drawing history",
+            ProjectFile.Serialize(viewer.CaptureProject()) == before && viewer.UndoHistory.CanUndo, "");
     }
 
     private static void Relocation(string directory, Action<string, bool, string> check)

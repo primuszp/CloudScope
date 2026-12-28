@@ -18,6 +18,8 @@ A File menü és a Home szalag Project csoportja ugyanezeket a parancsokat haszn
 
 A projekt a külső felméréseket nem másolja be: a források a projektfájlhoz viszonyított útvonalon szerepelnek. A teljes mappaszerkezet együtt áthelyezhető; a külön áthelyezett/hiányzó forrást a megnyitás elutasítja. A betöltött pontszámkorlát és a koordinátakeret is megmarad. Forrásfájl nélküli, programból létrehozott resident adat binárisan beágyazódik.
 
+A ZIP-en belüli `project.json` tömörítés előtti mérethatára 256 MiB. A program ezt mentéskor és megnyitáskor is ellenőrzi. Túllépéskor a korábbi mentés megmarad. A külön bináris bejegyzésként tárolt pontok és a felület nem számítanak bele ebbe a keretbe.
+
 A resident forrásnál a rendezett XYZ-geometria és koordinátakeret mellett SHA-256 védi az eredeti RGB- és attribútumadatokat is. A streaming rétegek saját projektazonosítóval rendelkeznek; indexük lenyomatát és oszlophosszaikat ellenőrizzük. Ez nem a teljes, akár terabájtos store fájltartalmi ellenőrzőösszege. Minden mentett streaming címke 64 bites pontindexe mellett a pont koordinátája is megmarad, és visszatöltéskor külön egyeznie kell. A rétegsorrend változása nem rendelhet régi címkét egy másik réteghez.
 
 A resident és streaming forrásmód továbbra is külön munkafolyamat. Resident adat mellé az ADDSTORE nem hoz létre kevert, eltérő címkeindexelésű dokumentumot; streaming jelenet indításához az OPENSTORE használható.

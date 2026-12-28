@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using CloudScope.Commands;
+using CloudScope.IO;
 using CloudScope.Labeling;
 using CloudScope.Library;
 using CloudScope.Loading;
@@ -115,7 +116,7 @@ namespace CloudScope
             _surfaceRenderer = renderBackend.CreateSurfaceRenderer();
             _highlightRenderer = renderBackend.CreateHighlightRenderer();
             _selectionGizmoRenderers = renderBackend.CreateSelectionGizmoRenderers();
-            _selection = new SelectionController(_highlightRenderer.MarkDirty);
+            _selection = new SelectionController(_highlightRenderer.MarkDirty) { ValidateLabelDestination = _document.ValidateExport };
             _processing = new ViewerProcessingService(_pendingWork.Enqueue, message => BackgroundMessage?.Invoke(message));
             _selection.Labels.LabelsChanged += _processing.CancelDocumentWork;
             _viewports = Enumerable.Range(0, 9)
@@ -296,19 +297,14 @@ namespace CloudScope
         public void LoadPointCloud(PointCloudDataset dataset)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            InvalidatePendingLoad();
-            _selection.Reset();
-            UndoHistory.Clear();
+            var identity = dataset.SourceIdentity;
+            ReplaceScene(dataset, [], null);
             _residentVisible = true;
-            DiscardCrossSection();
-            CloseLayers();
-            _document.ReplaceResident(dataset);
-            _selection.SetSourceIdentity(dataset.SourceIdentity);
+            _selection.SetSourceIdentity(identity);
             _cloudRadius = dataset.Radius;
             LoadDatasetIntoSelection();
             foreach (ViewportState viewport in _viewports)
                 FitViewport(viewport);
-            UploadDatasetView();
             StartNewProject();
         }
 
@@ -355,40 +351,31 @@ namespace CloudScope
 
             var sw = Stopwatch.StartNew();
             PointTileStore store = PointTileStore.Open(directory);
-            InvalidatePendingLoad();
-            InvalidateSurface();
             string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
-
-            if (replace)
+            try
             {
-                DiscardCrossSection();
-                // The resident path owns the frame while it holds points, so it is emptied.
-                CloseLayers();
-                _pointRenderer.Upload(PointCloudRenderData.Empty);
-                _document.ReplaceResident(null);
-                _selection.Reset();
-                UndoHistory.Clear();
+                int index = replace ? 0 : _document.Layers.Count;
+                var layer = new PointTileLayer(name, store)
+                {
+                    Tint = index == 0 ? Vector3.One : LayerTintPalette[index % LayerTintPalette.Length]
+                };
+                var frame = index == 0 ? new CoordinateFrame(store.Header.OriginX, store.Header.OriginY, store.Header.OriginZ)
+                    : _document.Frame;
+                layer.SetDocumentFrame(frame);
+                if (replace)
+                    ReplaceScene(null, [layer], null);
+                else
+                {
+                    StageScene(null, [.. _document.Layers, layer], null);
+                    InvalidatePendingLoad();
+                    _document.Layers.Add(layer);
+                }
+                _document.SetFrame(frame);
             }
-            else
-            {
-                // Adding a layer resizes the working set, so the renderer lets go of the old
-                // one before it is handed the new list.
-                _streamingRenderer.Close();
-            }
-
-            var layer = new PointTileLayer(name, store)
-            {
-                // Layers past the first are tinted apart by default, since two surveys of the
-                // same site are otherwise impossible to tell from each other.
-                Tint = _document.Layers.Count == 0 ? Vector3.One : LayerTintPalette[_document.Layers.Count % LayerTintPalette.Length]
-            };
-            if (replace || _document.Layers.Count == 0) _document.SetFrame(new(store.Header.OriginX, store.Header.OriginY, store.Header.OriginZ));
-            layer.SetDocumentFrame(_document.Frame);
-            _document.Layers.Add(layer);
+            catch { store.Dispose(); throw; }
 
             _document.SetDisplayName(_document.Layers.Count == 1 ? name : $"{_document.Layers.Count} layers");
             _cloudRadius = LayerRadius();
-            _streamingRenderer.Open(_document.Layers);
             // Selection resolves against the cell trees now, so labelling keeps working on a
             // cloud that never fits in memory.
             _selection.SetStreamedSource(_document.Layers);
@@ -396,9 +383,8 @@ namespace CloudScope
             {
                 foreach (ViewportState viewport in _viewports)
                     FitViewport(viewport);
+                StartNewProject();
             }
-
-            if (replace) StartNewProject();
             sw.Stop();
             return $"Streaming {store.Header.PointCount:N0} points from {name} "
                 + $"({store.Header.NodeCount:N0} cells, {sw.Elapsed.TotalSeconds:0.0}s).";
@@ -465,7 +451,12 @@ namespace CloudScope
             if (name.Length == 0)
             {
                 int closed = _document.Layers.Count;
-                CloseLayers();
+                if (closed > 0)
+                {
+                    _processing.CancelDocumentWork();
+                    CloseLayers();
+                    _document.SetDisplayName("");
+                }
                 return closed == 0 ? "No layers are open." : $"Closed {closed} layer(s).";
             }
 
@@ -480,17 +471,13 @@ namespace CloudScope
             if (layer is null)
                 return $"No such layer: {name}";
 
-            _streamingRenderer.Close();
+            var remaining = _document.Layers.Where(item => item != layer).ToArray();
+            StageScene(null, remaining, null);
+            _processing.CancelDocumentWork();
+            _selection.SetStreamedSource(remaining);
             _document.Layers.Remove(layer);
             layer.Store.Dispose();
-
-            if (_document.Layers.Count > 0)
-            {
-                _cloudRadius = LayerRadius();
-                _streamingRenderer.Open(_document.Layers);
-            }
-
-            _selection.SetStreamedSource(_document.Layers);
+            if (remaining.Length > 0) _cloudRadius = LayerRadius();
             UndoHistory.Clear(); // removed-layer point references cannot participate in future undo
 
             _document.SetDisplayName(_document.Layers.Count switch
@@ -637,19 +624,11 @@ namespace CloudScope
 
         public void Reset()
         {
-            InvalidatePendingLoad();
-            InvalidateSurface();
-            DiscardCrossSection();
-            CloseLayers();
+            ReplaceScene(null, [], null);
             _cloudRadius = 50f;
-            _document.ReplaceResident(null);
-
             _residentVisible = true;
-            _selection.Reset();
-            UndoHistory.Clear();
             foreach (ViewportState viewport in _viewports)
                 FitViewport(viewport);
-            _pointRenderer.Upload(PointCloudRenderData.Empty);
             StartNewProject();
         }
 
@@ -870,7 +849,7 @@ namespace CloudScope
         public string ThinPointCloud(double keepPercentage)
         {
             if (_document.Dataset == null) return "THIN requires a resident point cloud.";
-            string result = _document.Dataset.SetThinning(keepPercentage);
+            string result = _document.Dataset.SetThinning(keepPercentage, recolor: !_pointRenderer.SupportsAttributeColoring);
             LoadDatasetIntoSelection();
             UploadDatasetView();
             return result;
@@ -885,12 +864,12 @@ namespace CloudScope
             if (_document.Dataset == null) return "Reconstruction requires a resident point cloud.";
             if (_surfaceOperation.IsRunning) return "A reconstruction is already running.";
             _surfaceWorkName = "Reconstructing surface";
-            var points = _document.Dataset.ViewPoints.Take(_document.Dataset.VisibleCount).ToArray();
-            var snapshot = new PointCloudDataset(points, points.Length, _document.Dataset.Radius, _document.Dataset.HasColor, 1,
-                new PointCloudAttributes(new byte[points.Length], new ushort[points.Length], new byte[points.Length], new double[points.Length], 0, 0),
-                _document.Dataset.OriginX, _document.Dataset.OriginY, _document.Dataset.OriginZ);
+            var data = _document.Dataset;
+            // Only a separate CPU-colored view can be recolored in place while the worker runs.
+            var points = ReferenceEquals(data.ViewPoints, data.SourcePoints) ? data.SourcePoints : data.ViewPoints.ToArray();
+            var origin = _document.Frame;
             _surfaceOperation.TryStart((cancellation, progress) =>
-                SurfaceReconstruction.Build(snapshot, neighbors, maximumEdge, cancellation, progress), mesh =>
+                SurfaceReconstruction.Build(points, origin, data.HasColor, neighbors, maximumEdge, cancellation, progress), mesh =>
             {
                 _surfaceRenderer.Upload(mesh);
                 _document.SetSurface(mesh);
@@ -929,15 +908,13 @@ namespace CloudScope
         public string ExportSurfaceObj(string path)
         {
             if (_document.Surface == null) return "Run RECONSTRUCT first.";
-            if (FilePathIdentity.SamePath(path, _document.SourcePath)) return "Choose a path different from the source file.";
-            string temporary = Path.GetFullPath(path) + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
+            _document.ValidateExport(path);
+            AtomicFile.Write(path, stream =>
             {
-                using (var writer = new StreamWriter(temporary)) MeshExporter.WriteObj(writer, _document.Surface);
-                File.Move(temporary, path, overwrite: true);
-                return $"Exported {_document.Surface.Indices.Length / 3:N0} triangles to {path}.";
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+                using var writer = new StreamWriter(stream, leaveOpen: true);
+                MeshExporter.WriteObj(writer, _document.Surface);
+            });
+            return $"Exported {_document.Surface.Indices.Length / 3:N0} triangles to {path}.";
         }
 
         public string SetColorSource(ColorSource source)
@@ -962,40 +939,13 @@ namespace CloudScope
             return result;
         }
 
-        public string ClearColorSource()
-        {
-            if (_document.Dataset == null)
-                return "No point cloud is loaded.";
-
-            if (_document.Dataset.CurrentColorSource == _document.Dataset.DefaultColorSource)
-                return $"Color: {_document.Dataset.DefaultColorSource.ToDisplayName()}.";
-
-            if (_pointRenderer.CanUpdateColorSourceWithoutUpload)
-            {
-                string shaderResult = _document.Dataset.ClearColorSource(recolor: false);
-                _pointRenderer.UpdateColorSource(_document.Dataset.CurrentColorSource);
-                return shaderResult;
-            }
-
-            string result = _document.Dataset.ClearColorSource();
-            LoadDatasetIntoSelection();
-            UploadDatasetView(geometryChanged: false);
-            return result;
-        }
+        public string ClearColorSource() => _document.Dataset is { } data
+            ? SetColorSource(data.DefaultColorSource) : "No point cloud is loaded.";
 
         private void UploadDatasetView(bool geometryChanged = true)
         {
             if (geometryChanged) InvalidateSurface();
-            if (_document.Dataset == null)
-                return;
-
-            _pointRenderer.Upload(new PointCloudRenderData(
-                _document.Dataset.ViewPoints,
-                _document.Dataset.RenderOrder,
-                _document.Dataset.Attributes,
-                _document.Dataset.ViewToSource,
-                _document.Dataset.SourcePoints,
-                _document.Dataset.CurrentColorSource));
+            if (_document.Dataset != null) _pointRenderer.Upload(RenderData(_document.Dataset));
         }
 
         private static string NormalizeAttribute(string attribute) => attribute.Trim().ToUpperInvariant();
@@ -1269,8 +1219,7 @@ namespace CloudScope
 
         public string SavePlanarPolylines(string path)
         {
-            if (FilePathIdentity.SamePath(path, _document.SourcePath) || FilePathIdentity.SamePath(path, ProjectPath ?? "")
-                || _document.Layers.Any(layer => layer.IsStoreSourcePath(path)))
+            if (_document.IsProtectedExport(path))
                 return "Choose a path different from the project, open store files and source clouds.";
             PlanarPolylineFile.Save(path, _planarPolylines.Select(target => target.Polyline));
             return $"Saved {_planarPolylines.Count} planar polylines to {Path.GetFullPath(path)}.";
