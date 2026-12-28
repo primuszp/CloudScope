@@ -90,6 +90,15 @@ public sealed class CommandLineControl : UserControl
         _input.Classes.Add("commandInput");
         AutomationProperties.SetName(_input, "Command input");
         _input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
+        // macOS may deliver a plain space as text without a KeyDown.
+        _input.AddHandler(TextInputEvent, (_, e) =>
+        {
+            if (e.Text == " " && CanSubmitSpace)
+            {
+                e.Handled = true;
+                SubmitText(SelectedAnswer ?? InputText);
+            }
+        }, RoutingStrategies.Tunnel);
         _input.TextChanging += (_, _) =>
         {
             if (!_settingInput) RefreshCompletions();
@@ -365,6 +374,8 @@ public sealed class CommandLineControl : UserControl
         finally { _settingInput = false; }
     }
 
+    private bool CanSubmitSpace => !string.IsNullOrWhiteSpace(InputText) && _session.CanSubmitWithSpace(InputText);
+
     private void OnInputKeyDown(object? sender, KeyEventArgs e)
     {
         switch (e.Key)
@@ -395,7 +406,7 @@ public sealed class CommandLineControl : UserControl
                 CommandRequested?.Invoke("HISTORY");
                 break;
             case Key.Space:
-                if (!_session.CanSubmitWithSpace(InputText) || string.IsNullOrWhiteSpace(InputText)) return;
+                if (!CanSubmitSpace) return;
                 goto case Key.Enter;
             case Key.Enter:
                 if (_completionPopup.IsOpen && _completionIndex < 0)

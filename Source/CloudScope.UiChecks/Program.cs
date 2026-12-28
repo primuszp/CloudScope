@@ -157,6 +157,22 @@ if (fake.Commands.HasActiveCommand)
     fake.Commands.CancelActive();
     dock.Refresh();
 }
+// macOS can send a plain space as TextInput without a preceding KeyDown.
+Type("PLINE 0,0 A");
+Enter();
+Type("CE");
+Type(" ");
+Check("TextInput Space accepts a complete arc keyword", fake.Commands.CurrentPrompt.Contains("center point")
+    && string.IsNullOrEmpty(commandInput.Text));
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
+Type("vi");
+Type(" ");
+Check("TextInput Space accepts the command completion", Option("RESTORE") != null && string.IsNullOrEmpty(commandInput.Text));
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
 Type("ZOOM");
 Enter();
 Type("wi");
@@ -228,7 +244,9 @@ Check("An unselected browser never supplies a default answer", Option("RESTORE")
 Type("RE");
 Enter();
 Check("VIEW RE requests a saved view name", fake.Commands.ActiveStep is PromptStringStep);
-Type("Open Space");
+Type("Open");
+Type(" ");
+Type("Space");
 Check("An arbitrary name keeps spaces and is not replaced by a command", commandInput.Text == "Open Space");
 Press(Key.F2, PhysicalKey.F2);
 Check("History preserves the pending name and command", viewer.CommandHistoryVisible &&
