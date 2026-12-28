@@ -105,11 +105,17 @@ public sealed class CommandLineControl : UserControl
         };
         _input.PropertyChanged += (_, e) =>
         {
-            if (e.Property == TextBox.CaretIndexProperty || e.Property == TextBox.SelectionStartProperty ||
-                e.Property == TextBox.SelectionEndProperty)
-                _hint.IsVisible = _input.CaretIndex == InputText.Length && _input.SelectionStart == _input.SelectionEnd;
+            if (e.Property == IsFocusedProperty && _completions.Count > 0)
+            {
+                // Preserve the draft and its selected row across focus changes, but drop an empty browser.
+                if (string.IsNullOrWhiteSpace(InputText)) DismissCompletions();
+                else _completionPopup.IsOpen = _input.IsFocused;
+            }
+            if (e.Property == IsFocusedProperty || e.Property == TextBox.CaretIndexProperty ||
+                e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty)
+                _hint.IsVisible = _input.IsFocused && _input.CaretIndex == InputText.Length &&
+                    _input.SelectionStart == _input.SelectionEnd;
         };
-        _input.LostFocus += (_, _) => DismissCompletions();
         _input.DetachedFromVisualTree += (_, _) => DismissCompletions();
 
         _completionScroll.Content = _completionRows;
@@ -438,8 +444,9 @@ public sealed class CommandLineControl : UserControl
 
     public void Browse()
     {
+        bool wasOpen = _completionPopup.IsOpen;
         FocusInput();
-        if (_completionPopup.IsOpen) DismissCompletions();
+        if (wasOpen) DismissCompletions();
         else RefreshCompletions(browse: true);
     }
 

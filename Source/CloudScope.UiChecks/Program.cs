@@ -92,6 +92,12 @@ void Type(string text)
     window.KeyTextInput(text);
     Flush();
 }
+void RefocusInput()
+{
+    viewport.Focus();
+    commandInput.Focus();
+    Flush();
+}
 void Press(Key key, PhysicalKey physical, RawInputModifiers modifiers = RawInputModifiers.None)
 {
     window.KeyPress(key, modifiers, physical, "");
@@ -120,12 +126,30 @@ var suggestions = dock.GetVisualDescendants().OfType<global::Avalonia.Controls.P
 suggestions.ShouldUseOverlayLayer = true;
 IEnumerable<Button> Choices() => suggestions.Child!.GetVisualDescendants().OfType<Button>()
     .Where(button => button.Tag is CommandCompletion);
+Type("v");
+Type("i");
+viewport.Focus();
+Flush();
+Check("Leaving the command line hides suggestions without losing vi", !suggestions.IsOpen && commandInput.Text == "vi");
+commandInput.Focus();
+Flush();
+Check("Returning to the first vi restores VIEW", suggestions.IsOpen &&
+    Choices().FirstOrDefault()?.Tag is CommandCompletion { Insert: "VIEW" });
+Type(" ");
+Check("TextInput Space after refocusing runs VIEW", Option("RESTORE") != null && string.IsNullOrEmpty(commandInput.Text));
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
 viewport.Focus();
 Press(Key.Space, PhysicalKey.Space, RawInputModifiers.Control);
 Check("Ctrl+Space from the viewport lists every command once", suggestions.IsOpen && commandInput.IsFocused &&
     Choices().Count(b => b.Tag is CommandCompletion { Kind: CompletionKind.Command }) == fake.Commands.Commands.Count);
 Enter();
 Check("Enter without choosing a browser row dismisses the list", !suggestions.IsOpen && string.IsNullOrEmpty(commandInput.Text));
+Press(Key.Space, PhysicalKey.Space, RawInputModifiers.Control);
+Press(Key.Down, PhysicalKey.ArrowDown);
+RefocusInput();
+Check("An empty browser selection does not return on focus", !suggestions.IsOpen && string.IsNullOrEmpty(commandInput.Text));
 Type("vie");
 Press(Key.Tab, PhysicalKey.Tab, RawInputModifiers.Shift);
 Check("Shift+Tab selects the last result", commandInput.Text == "SETVAR VIEWNAME");
@@ -139,10 +163,20 @@ dock.Clear();
 Type("vie");
 Press(Key.Down, PhysicalKey.ArrowDown);
 Check("Arrows move the selection without changing the query", commandInput.Text == "vie");
+RefocusInput();
+Press(Key.Tab, PhysicalKey.Tab, RawInputModifiers.Shift);
+Check("After refocusing, Shift+Tab steps back from VIEWNAME to VIEW", commandInput.Text == "VIEW");
+dock.Clear();
+Type("vie");
 Press(Key.Escape, PhysicalKey.Escape);
 Check("Escape dismisses suggestions before clearing text", !suggestions.IsOpen && commandInput.Text == "vie");
+RefocusInput();
+Check("Returning after Escape keeps suggestions dismissed", !suggestions.IsOpen && commandInput.Text == "vie");
 Press(Key.Back, PhysicalKey.Backspace);
 Check("Editing after dismissal brings suggestions back", suggestions.IsOpen && commandInput.Text == "vi");
+viewport.Focus();
+Press(Key.Space, PhysicalKey.Space, RawInputModifiers.Control);
+Check("Ctrl+Space from the viewport opens suggestions for the draft", suggestions.IsOpen && commandInput.Text == "vi");
 if (Choices().FirstOrDefault(b => b.Tag is CommandCompletion { Insert: "VIEW" }) is { } view)
     Click(view);
 Check("Clicking a suggestion runs VIEW", Option("RESTORE") != null && !suggestions.IsOpen);
