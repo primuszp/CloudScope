@@ -75,18 +75,14 @@ namespace CloudScope.Library
         public uint OffsetToPointData => _header.OffsetToPointData;
         public uint NumberOfVariableLengthRecords => _header.NumberOfVariableLengthRecords;
         public byte PointDataFormatId => _header.PointDataFormatId;
+        internal bool HasRgb => PointDataFormatId is 2 or 3 or 5 or 7 or 8 or 10;
         public ushort PointDataRecordLength => _header.PointDataRecordLength;
         public uint NumberOfPointRecords => _header.NumberOfPointRecords;
 
-        public unsafe uint[] GetNumberOfPointsByReturn()
+        public uint[] GetNumberOfPointsByReturn()
         {
-            uint[] result = new uint[5];
             fixed (uint* p = _header.NumberOfPointsByReturn)
-            {
-                for (int i = 0; i < 5; i++)
-                    result[i] = p[i];
-            }
-            return result;
+                return new ReadOnlySpan<uint>(p, 5).ToArray();
         }
 
         public double XScaleFactor => _header.XScaleFactor;
@@ -110,15 +106,10 @@ namespace CloudScope.Library
         public uint NumberOfExtendedVLRs => _header.NumberOfExtendedVLRs;
         public ulong NumberOfPointRecordsExtended => _header.NumberOfPointRecordsExtended;
 
-        public unsafe ulong[] GetNumberOfPointsByReturnExtended()
+        public ulong[] GetNumberOfPointsByReturnExtended()
         {
-            ulong[] result = new ulong[15];
             fixed (ulong* p = _header.NumberOfPointsByReturnExtended)
-            {
-                for (int i = 0; i < 15; i++)
-                    result[i] = p[i];
-            }
-            return result;
+                return new ReadOnlySpan<ulong>(p, 15).ToArray();
         }
 
         public HeaderBlock GetRawBlock() => _header;

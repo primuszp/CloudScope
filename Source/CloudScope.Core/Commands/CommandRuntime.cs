@@ -40,12 +40,10 @@ public sealed class CommandContext(object target, Editor editor)
 
 public sealed class CommandRuntime : ICommandExecutor
 {
-    private readonly object _target;
     private readonly Editor _editor = new();
     private readonly CommandContext _context;
     private readonly Func<CommandDescriptor, string?>? _availability;
     private readonly Dictionary<string, Descriptor> _commands = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<string> _pending = new();
 
     private Descriptor? _active;
     private IEnumerator<PromptStep>? _steps;
@@ -58,10 +56,10 @@ public sealed class CommandRuntime : ICommandExecutor
     /// </param>
     public CommandRuntime(object target, object[] commandClasses, Func<CommandDescriptor, string?>? availability = null)
     {
-        _target = target;
         _context = new CommandContext(target, _editor);
         _availability = availability;
         foreach (object commandClass in commandClasses) Register(commandClass);
+        Commands = Array.AsReadOnly(_commands.Values.Select(d => d.Info).Distinct().ToArray());
     }
 
     public CommandRuntime(object target, params object[] commandClasses)
@@ -81,8 +79,7 @@ public sealed class CommandRuntime : ICommandExecutor
     public bool IsKnownCommand(string name) => _commands.ContainsKey(name);
     public IReadOnlyCollection<string> KnownCommandNames => _commands.Keys;
 
-    public IReadOnlyCollection<CommandDescriptor> Commands =>
-        _commands.Values.Select(d => d.Info).Distinct().ToArray();
+    public IReadOnlyCollection<CommandDescriptor> Commands { get; }
 
     public bool TryGetCommand(string name, out CommandDescriptor command)
     {
@@ -142,7 +139,7 @@ public sealed class CommandRuntime : ICommandExecutor
             // A keyword (or the default keyword on empty input) of the active prompt always
             // wins over command switching. This is what keeps a value like "Z 1 2" at a filter
             // prompt from being hijacked by the ZOOM alias "Z".
-            if (_step.Options.Resolve(trimmed) == null && !_step.AllowArbitraryInput)
+            if (!_step.AllowArbitraryInput && _step.Options.Resolve(trimmed) == null)
             {
                 // Not a keyword, and this prompt takes nothing else: at a keyword-only prompt a
                 // known command name starts a new command, the way menus and toolbars issue them.
@@ -235,10 +232,8 @@ public sealed class CommandRuntime : ICommandExecutor
         _active = descriptor;
         _step = null;
         _editor.Reset();
-        _pending.Clear();
-        foreach (string token in arguments) _pending.Enqueue(token);
-        _editor.HasArguments = _pending.Count > 0;
-        _editor.CommandLineArguments = _pending;
+        _editor.HasArguments = arguments.Count > 0;
+        _editor.CommandLineArguments = arguments;
 
         try
         {
@@ -292,10 +287,10 @@ public sealed class CommandRuntime : ICommandExecutor
     /// </summary>
     private bool TrySatisfyFromCommandLine(PromptStep step)
     {
-        if (_pending.Count == 0)
+        if (_editor.CommandLineArguments is not { Count: > 0 } pending)
             return false;
 
-        string text = TakeArgument(step, _pending);
+        string text = TakeArgument(step, pending);
 
         if (Satisfy(step, text))
             return true;
@@ -304,7 +299,7 @@ public sealed class CommandRuntime : ICommandExecutor
 
         // The typed line was wrong from here on; drop the rest rather than feeding it to
         // prompts it was never meant for.
-        _pending.Clear();
+        pending.Clear();
         return false;
     }
 
@@ -463,7 +458,7 @@ public sealed class CommandRuntime : ICommandExecutor
         if (_availability?.Invoke(descriptor.Info) is { Length: > 0 } unavailable)
             return new(CommandStatus.Failed, unavailable);
         var editor = new Editor { HasArguments = arguments.Count > 0, CommandLineArguments = arguments };
-        var context = new CommandContext(_target, editor);
+        var context = new CommandContext(_context.Target, editor);
         CommandStarted?.Invoke(this, new CommandEventArgs(descriptor.Name));
 
         try
@@ -518,7 +513,6 @@ public sealed class CommandRuntime : ICommandExecutor
         _steps = null;
         _step = null;
         _active = null;
-        _pending.Clear();
         _editor.Reset();
     }
 

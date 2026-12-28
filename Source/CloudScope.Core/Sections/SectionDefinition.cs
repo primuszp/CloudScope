@@ -63,6 +63,17 @@ public readonly record struct SectionClip(
             && MathF.Abs(Vector3.Dot(delta, Normal)) <= HalfWidth;
     }
 
+    internal void GetBounds(out Vector3 min, out Vector3 max)
+    {
+        Vector3 along = Along * HalfLength, normal = Normal * HalfWidth;
+        // Preserve the outermost rounded corner for both the slab and clipped selection.
+        Vector3 a = Vector3.ComponentMax(along, -along), n = Vector3.ComponentMax(normal, -normal);
+        min = Vector3.ComponentMin(Center - (a + n), Center - a - n);
+        max = Vector3.ComponentMax(Center + (a + n), Center + a + n);
+        min.Z = -float.MaxValue;
+        max.Z = float.MaxValue;
+    }
+
     /// <summary>Separating-axis test between this infinite-Z slab and an axis-aligned box.</summary>
     public bool IntersectsAabb(Vector3 min, Vector3 max)
     {

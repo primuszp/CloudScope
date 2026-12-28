@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using CloudScope.Library;
 using CloudScope.Library.Enums;
 
@@ -70,17 +69,10 @@ internal sealed unsafe class LazPointReader : IDisposable
             PointSourceId = p.PointSourceId,
             GpsTime = format is 0 or 2 ? 0 : p.GpsTime
         };
-        if (format is 2 or 3 or 5 or 7 or 8 or 10) { result.R = p.Rgb[0]; result.G = p.Rgb[1]; result.B = p.Rgb[2]; }
+        if (_header.HasRgb) { result.R = p.Rgb[0]; result.G = p.Rgb[1]; result.B = p.Rgb[2]; }
         if (format is 8 or 10) result.NIR = p.Rgb[3];
         if (format is 4 or 5 or 9 or 10)
-        {
-            var wave = new ReadOnlySpan<byte>(p.WavePacket, 29);
-            result.WavePacketDescriptorIndex = wave[0]; result.ByteOffsetToWaveformData = BinaryPrimitives.ReadUInt64LittleEndian(wave[1..]);
-            result.WaveformPacketSize = BinaryPrimitives.ReadUInt32LittleEndian(wave[9..]);
-            result.ReturnPointWaveformLocation = BinaryPrimitives.ReadSingleLittleEndian(wave[13..]);
-            result.WaveformParamX = BinaryPrimitives.ReadSingleLittleEndian(wave[17..]); result.WaveformParamY = BinaryPrimitives.ReadSingleLittleEndian(wave[21..]);
-            result.WaveformParamZ = BinaryPrimitives.ReadSingleLittleEndian(wave[25..]);
-        }
+            result.ReadWaveform(new ReadOnlySpan<byte>(p.WavePacket, 29));
         return result;
     }
 

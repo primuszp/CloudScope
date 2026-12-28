@@ -57,16 +57,19 @@ namespace CloudScope.Selection
         private IReadOnlyList<GripDescriptor> BuildGrips()
         {
             Matrix3 invRot = Matrix3.Transpose(Matrix3.CreateFromQuaternion(Rotation));
+            Matrix4 model = GetModelMatrix();
             for (int i = 0; i < 6; i++)
             {
                 int axis = i / 2;
                 int sign = i % 2 == 0 ? -1 : 1;
-                _grips[i] = GripDescriptor.AlongAxis(i, GripKind.AxisResize, HandleWorldPosition(i),
+                _grips[i] = GripDescriptor.AlongAxis(i, GripKind.AxisResize, HandlePosition(i, model),
                     (invRot * HandleLocalPos[i]).Normalized(), axis, sign, i == ExtrudeHandle);
             }
             for (int i = 6; i < 14; i++)
-                _grips[i] = GripDescriptor.Uniform(i, GripKind.CornerResize, HandleWorldPosition(i),
-                    (HandleWorldPosition(i) - Center).Normalized());
+            {
+                Vector3 corner = HandlePosition(i, model);
+                _grips[i] = GripDescriptor.Uniform(i, GripKind.CornerResize, corner, (corner - Center).Normalized());
+            }
             _grips[14] = GripDescriptor.Center(14, Center);
             for (int axis = 0; axis < 3; axis++)
             {
@@ -192,15 +195,11 @@ namespace CloudScope.Selection
             return GripArrowSupport.AdaptiveWorldLength(GizmoRadius, grip.Position, cam, emphasis);
         }
 
-        public override Vector3 HandleWorldPosition(int i)
-        {
-            if (i < 0 || i >= HandleCount)
-                return Center;
-            if (i >= HandleLocalPos.Length)
-                return Center;
-            Vector4 wp = new Vector4(HandleLocalPos[i], 1f) * GetModelMatrix();
-            return wp.Xyz;
-        }
+        public override Vector3 HandleWorldPosition(int i) =>
+            (uint)i < (uint)HandleLocalPos.Length ? HandlePosition(i, GetModelMatrix()) : Center;
+
+        private static Vector3 HandlePosition(int i, in Matrix4 model) =>
+            (new Vector4(HandleLocalPos[i], 1f) * model).Xyz;
 
         // Used by the Metal backend's flat-box extrude arrow.
         public float ArrowWorldLength =>

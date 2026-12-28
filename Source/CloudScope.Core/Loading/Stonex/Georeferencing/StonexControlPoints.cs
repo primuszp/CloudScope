@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using static CloudScope.Loading.Stonex.StonexPoseMath;
 
 namespace CloudScope.Loading.Stonex;
 
@@ -129,7 +130,7 @@ internal static class StonexControlPoints
                 var corrected = force - bias;
                 var n0 = corrected.Normalized();
                 var rows = KnotRows(Skew(u), Knot(times[pose])).ToList();
-                var biasJacobian = Scaled(ToMatrix(rotations[pose]) * Add(Matrix3d.Identity, Scaled(OuterSelf(n0), -1)),
+                var biasJacobian = Scaled(ToMatrix(rotations[pose]) * Add(Matrix3d.Identity, Scaled(Outer(n0, n0), -1)),
                     1 / corrected.Length);
                 for (int a = 0; a < 3; a++) rows.Add((g + 7 + a, new Vector3d(biasJacobian[0, a], biasJacobian[1, a], biasJacobian[2, a])));
                 AddColumns(normal, rhs, rows, up - u, stopInformation);
@@ -436,36 +437,4 @@ internal static class StonexControlPoints
     }
 
     private static double Component(Vector3d v, int axis) => axis == 0 ? v.X : axis == 1 ? v.Y : v.Z;
-
-    // OpenTK matrices multiply row vectors; use explicit column-vector products.
-    private static Vector3d Transform(Matrix3d m, Vector3d v) => new(
-        m.M11 * v.X + m.M12 * v.Y + m.M13 * v.Z,
-        m.M21 * v.X + m.M22 * v.Y + m.M23 * v.Z,
-        m.M31 * v.X + m.M32 * v.Y + m.M33 * v.Z);
-
-    private static Matrix3d Add(Matrix3d a, Matrix3d b) => new(
-        a.M11 + b.M11, a.M12 + b.M12, a.M13 + b.M13, a.M21 + b.M21, a.M22 + b.M22, a.M23 + b.M23,
-        a.M31 + b.M31, a.M32 + b.M32, a.M33 + b.M33);
-
-    private static Matrix3d Scaled(Matrix3d m, double s) => new(
-        m.M11 * s, m.M12 * s, m.M13 * s, m.M21 * s, m.M22 * s, m.M23 * s, m.M31 * s, m.M32 * s, m.M33 * s);
-
-    private static Matrix3d OuterSelf(Vector3d a) => new(
-        a.X * a.X, a.X * a.Y, a.X * a.Z, a.Y * a.X, a.Y * a.Y, a.Y * a.Z, a.Z * a.X, a.Z * a.Y, a.Z * a.Z);
-
-    private static Matrix3d Skew(Vector3d v) => new(0, -v.Z, v.Y, v.Z, 0, -v.X, -v.Y, v.X, 0);
-
-    private static int LowerBound(IReadOnlyList<double> times, double value)
-    {
-        int low = 0, high = times.Count;
-        while (low < high)
-        {
-            int middle = (low + high) / 2;
-            if (times[middle] < value) low = middle + 1;
-            else high = middle;
-        }
-        return low;
-    }
-
-    private static Quaterniond ToDouble(Quaternion q) => new(q.X, q.Y, q.Z, q.W);
 }

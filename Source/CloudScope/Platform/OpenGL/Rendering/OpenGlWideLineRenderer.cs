@@ -38,47 +38,15 @@ uniform float uWidth;      // line width in pixels
 noperspective out vec2 vLineCoord;
 noperspective out float vSegmentLength;
 
+" + JoinedLineShaderCore.GlslHeader + JoinedLineShaderCore.Source + @"
 void main()
 {
-    vec4 clipStart = uMVP * vec4(aStart, 1.0);
-    vec4 clipEnd   = uMVP * vec4(aEnd,   1.0);
-
-    bool  atStart = gl_VertexID < 2;
-    vec4  clipHere  = atStart ? clipStart : clipEnd;
-    vec4  clipThere = atStart ? clipEnd   : clipStart;
-    float side = (gl_VertexID % 2 == 0) ? -1.0 : 1.0;
-
-    // Behind the eye the perspective divide is meaningless; leave that end unexpanded
-    // so the segment degenerates to the thin line instead of smearing across the screen.
-    if (clipHere.w <= 0.0 || clipThere.w <= 0.0)
-    {
-        gl_Position = clipHere;
-        vLineCoord = vec2(0.0);
-        vSegmentLength = 0.0;
-        return;
-    }
-
-    vec2 halfViewport = uViewport * 0.5;
-    vec2 screenHere  = clipHere.xy  / clipHere.w  * halfViewport;
-    vec2 screenThere = clipThere.xy / clipThere.w * halfViewport;
-
-    vec2  delta  = screenThere - screenHere;
-    float length2 = dot(delta, delta);
-    vec2  direction = length2 > 1e-12 ? delta * inversesqrt(length2) : vec2(1.0, 0.0);
-    vec2  normal = vec2(-direction.y, direction.x);
-
-    float projectedLength = sqrt(length2);
-    // Always form a round screen-space capsule. It retains a width-sized footprint even
-    // when the 3D segment is viewed end-on and its projected length approaches zero.
-    float outerHalfWidth = uWidth * 0.5 + 0.5;
-    float capExtension = outerHalfWidth;
-    float capDirection = atStart ? -1.0 : 1.0;
-    vec2 offsetNdc = (normal * side * outerHalfWidth
-        + direction * capDirection * capExtension) / halfViewport;
-    gl_Position = vec4(clipHere.xy + offsetNdc * clipHere.w, clipHere.z, clipHere.w);
-    vLineCoord = vec2(atStart ? -outerHalfWidth : projectedLength + outerHalfWidth,
-        side * outerHalfWidth);
-    vSegmentLength = projectedLength;
+    vec4 a = uMVP * vec4(aStart, 1.0);
+    vec4 b = uMVP * vec4(aEnd, 1.0);
+    JoinedLineVertex line = joinedLineSegment(a, a, b, b, uViewport, uWidth, gl_VertexID);
+    gl_Position = line.position;
+    vLineCoord = line.coord;
+    vSegmentLength = line.limits.y;
 }
 ";
 
@@ -89,12 +57,11 @@ uniform float uWidth;
 noperspective in vec2 vLineCoord;
 noperspective in float vSegmentLength;
 out vec4 FragColor;
+" + JoinedLineShaderCore.GlslHeader + JoinedLineShaderCore.Source + @"
 void main()
 {
-    float alongOutside = max(max(-vLineCoord.x, vLineCoord.x - vSegmentLength), 0.0);
-    float distanceToSegment = length(vec2(alongOutside, vLineCoord.y));
-    float halfWidth = uWidth * 0.5;
-    float coverage = 1.0 - smoothstep(halfWidth - 0.5, halfWidth + 0.5, distanceToSegment);
+    float outside = max(max(-vLineCoord.x, vLineCoord.x - vSegmentLength), 0.0);
+    float coverage = lineCoverage(length(vec2(outside, vLineCoord.y)), uWidth);
     FragColor = vec4(uColor.rgb, uColor.a * coverage);
 }
 ";

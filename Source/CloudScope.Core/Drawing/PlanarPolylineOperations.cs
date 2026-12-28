@@ -36,11 +36,12 @@ internal static class PlanarPolylineOperations
         if (reverseFirst) first = ReversedCopy(first);
         if (reverseSecond) second = ReversedCopy(second);
 
-        var vertices = new List<PlanarPolylineVertex>();
-        foreach (PlanarPolylineVertex vertex in first.Vertices)
-            vertices.Add(vertex with { Position = selected.ToPlane(first.ToWorld(vertex.Position)) });
+        var vertices = new PlanarPolylineVertex[first.Vertices.Length + second.Vertices.Length - 1];
+        int count = 0;
+        foreach (var vertex in first.Vertices)
+            vertices[count++] = vertex with { Position = selected.ToPlane(first.ToWorld(vertex.Position)) };
         PlanarPolylineVertex secondStart = second.Vertices[0];
-        vertices[^1] = vertices[^1] with
+        vertices[count - 1] = vertices[count - 1] with
         {
             Bulge = secondStart.Bulge,
             StartWidth = secondStart.StartWidth,
@@ -49,17 +50,31 @@ internal static class PlanarPolylineOperations
         for (int i = 1; i < second.Vertices.Length; i++)
         {
             PlanarPolylineVertex vertex = second.Vertices[i];
-            vertices.Add(vertex with { Position = selected.ToPlane(second.ToWorld(vertex.Position)) });
+            vertices[count++] = vertex with { Position = selected.ToPlane(second.ToWorld(vertex.Position)) };
         }
-        joined = selected with { Vertices = vertices.ToArray(), Closed = false };
+        joined = selected with { Vertices = vertices, Closed = false };
         return true;
     }
 
-    private static PlanarPolyline ReversedCopy(PlanarPolyline polyline)
+    internal static PlanarPolyline ReversedCopy(PlanarPolyline polyline)
     {
-        var target = new PlanarPolylineGripTarget(polyline);
-        target.Reverse();
-        return target.Polyline.Copy();
+        PlanarPolylineVertex[] old = polyline.Vertices;
+        var reversed = new PlanarPolylineVertex[old.Length];
+        for (int i = 0; i < old.Length; i++)
+        {
+            int sourceVertex = old.Length - 1 - i;
+            int incoming = (sourceVertex - 1 + old.Length) % old.Length;
+            PlanarPolylineVertex source = old[sourceVertex];
+            PlanarPolylineVertex sourceSegment = old[incoming];
+            reversed[i] = source with
+            {
+                Bulge = -sourceSegment.Bulge,
+                StartWidth = sourceSegment.EndWidth,
+                EndWidth = sourceSegment.StartWidth
+            };
+        }
+        if (!polyline.Closed && reversed.Length > 0)
+            reversed[^1] = reversed[^1] with { Bulge = 0f, StartWidth = 0f, EndWidth = 0f };
+        return polyline with { Vertices = reversed };
     }
-
 }

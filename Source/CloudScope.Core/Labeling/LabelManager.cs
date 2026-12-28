@@ -60,91 +60,36 @@ namespace CloudScope.Labeling
         /// Previous annotations (or null for unlabeled) are recorded for undo.
         /// </summary>
         public void ApplyAnnotation(IReadOnlyCollection<int> pointIndices, PointAnnotation annotation)
+            => Change(pointIndices, annotation);
+
+        /// <summary>Remove labels from a set of points.</summary>
+        public void RemoveLabels(IReadOnlyCollection<int> pointIndices) => Change(pointIndices, null);
+
+        private void Change(IReadOnlyCollection<int> pointIndices, PointAnnotation? annotation)
         {
-            if (pointIndices.Count == 0) return;
-
-            var previous = new Dictionary<int, PointAnnotation?>(pointIndices.Count);
-            foreach (int idx in pointIndices)
+            Dictionary<int, PointAnnotation?>? previous = null;
+            foreach (int index in pointIndices)
             {
-                if (_annotations.TryGetValue(idx, out var old) && old == annotation) continue;
-                previous.TryAdd(idx, _annotations.TryGetValue(idx, out old) ? old : null);
-                _annotations[idx] = annotation;
+                var old = GetAnnotation(index);
+                if (old == annotation) continue;
+                previous ??= new(pointIndices.Count);
+                previous[index] = old;
+                SetAnnotation(index, annotation);
             }
-
-            if (previous.Count == 0) return;
-            PushUndo(new LabelAction(previous, annotation));
-            LabelsChanged?.Invoke();
+            if (previous != null) RecordChange(previous);
         }
 
-        /// <summary>Remove labels from a set of points (for eraser tool or clear).</summary>
-        public void RemoveLabels(IReadOnlyCollection<int> pointIndices)
+        public bool Undo() => Replay(_undoStack, _redoStack);
+        public bool Redo() => Replay(_redoStack, _undoStack);
+
+        private bool Replay(List<LabelAction> source, List<LabelAction> destination)
         {
-            if (pointIndices.Count == 0) return;
-
-            var previous = new Dictionary<int, PointAnnotation?>(pointIndices.Count);
-            foreach (int idx in pointIndices)
-            {
-                if (!_annotations.Remove(idx, out var old)) continue;
-                previous[idx] = old;
-            }
-
-            if (previous.Count == 0) return;
-            PushUndo(new LabelAction(previous, null));
-            LabelsChanged?.Invoke();
-        }
-
-        /// <summary>Undo the last label operation.</summary>
-        public bool Undo()
-        {
-            if (_undoStack.Count == 0) return false;
-
-            int last = _undoStack.Count - 1;
-            var action = _undoStack[last];
-            _undoStack.RemoveAt(last);
-
-            // Remember what the points looked like before the undo, so Redo can put it back.
-            var current = new Dictionary<int, PointAnnotation?>(action.PreviousAnnotations.Count);
-            foreach (var (idx, _) in action.PreviousAnnotations)
-                current[idx] = _annotations.TryGetValue(idx, out var now) ? now : null;
-
-            foreach (var (idx, previous) in action.PreviousAnnotations)
-            {
-                if (previous is null)
-                    _annotations.Remove(idx);
-                else
-                    _annotations[idx] = previous.Value;
-            }
-
-            _revision = action.BeforeRevision;
-            _redoStack.Add(action with { PreviousAnnotations = current });
-            LabelsChanged?.Invoke();
-            return true;
-        }
-
-        /// <summary>Reapplies the last undone label operation.</summary>
-        public bool Redo()
-        {
-            if (_redoStack.Count == 0) return false;
-
-            int last = _redoStack.Count - 1;
-            var action = _redoStack[last];
-            _redoStack.RemoveAt(last);
-
-            var current = new Dictionary<int, PointAnnotation?>(action.PreviousAnnotations.Count);
-            foreach (var (idx, _) in action.PreviousAnnotations)
-                current[idx] = _annotations.TryGetValue(idx, out var now) ? now : null;
-
-            foreach (var (idx, restored) in action.PreviousAnnotations)
-            {
-                if (restored is null)
-                    _annotations.Remove(idx);
-                else
-                    _annotations[idx] = restored.Value;
-            }
-
-            _revision = action.AfterRevision;
-            _undoStack.Add(action with { PreviousAnnotations = current });
-            LabelsChanged?.Invoke();
+            if (source.Count == 0) return false;
+            var action = source[^1];
+            var inverse = Snapshot(action.Values.Keys);
+            source.RemoveAt(source.Count - 1);
+            destination.Add(new(inverse, _revision));
+            Restore(action.Values, action.Revision);
             return true;
         }
 
@@ -158,9 +103,7 @@ namespace CloudScope.Labeling
                 previous[idx] = annotation;
 
             _annotations.Clear();
-            if (previous.Count == 0) return;
-            PushUndo(new LabelAction(previous, null));
-            LabelsChanged?.Invoke();
+            RecordChange(previous);
         }
 
         /// <summary>
@@ -173,11 +116,7 @@ namespace CloudScope.Labeling
             foreach (var (idx, lbl) in labels)
                 _annotations[idx] = new PointAnnotation(lbl, null);
 
-            _undoStack.Clear();
-            _redoStack.Clear();
-            _revision = ++_nextRevision;
-            MarkSaved();
-            LabelsChanged?.Invoke();
+            ResetHistory();
         }
 
         /// <summary>
@@ -186,21 +125,25 @@ namespace CloudScope.Labeling
         /// </summary>
         public void LoadFromAnnotations(Dictionary<int, PointAnnotation> annotations)
         {
-            _annotations.Clear();
-            foreach (var (idx, annotation) in annotations)
-                _annotations[idx] = annotation;
+            if (!ReferenceEquals(annotations, _annotations))
+            {
+                _annotations.Clear();
+                foreach (var (idx, annotation) in annotations)
+                    _annotations[idx] = annotation;
+            }
 
-            _undoStack.Clear();
-            _redoStack.Clear();
-            _revision = ++_nextRevision;
-            MarkSaved();
-            LabelsChanged?.Invoke();
+            ResetHistory();
         }
 
         /// <summary>Clears document state without creating an undo operation.</summary>
         public void Reset()
         {
             _annotations.Clear();
+            ResetHistory();
+        }
+
+        private void ResetHistory()
+        {
             _undoStack.Clear();
             _redoStack.Clear();
             _revision = ++_nextRevision;
@@ -208,57 +151,58 @@ namespace CloudScope.Labeling
             LabelsChanged?.Invoke();
         }
 
-        /// <summary>Imports a complete annotation set as one reversible operation.</summary>
+        /// <summary>Retain only changed indices, even when importing a complete annotation file.</summary>
         public void ReplaceAnnotations(IReadOnlyDictionary<int, PointAnnotation> annotations)
         {
-            if (_annotations.Count == annotations.Count && annotations.All(pair =>
-                _annotations.TryGetValue(pair.Key, out var current) && current == pair.Value)) return;
             var previous = new Dictionary<int, PointAnnotation?>();
-            foreach (int index in _annotations.Keys.Concat(annotations.Keys).Distinct())
-                previous[index] = _annotations.TryGetValue(index, out var value) ? value : null;
-            _annotations.Clear();
-            foreach (var (index, annotation) in annotations) _annotations[index] = annotation;
+            foreach (var (index, old) in _annotations)
+                if (!annotations.TryGetValue(index, out var next) || next != old)
+                    previous[index] = old;
+            foreach (int index in annotations.Keys)
+                if (!_annotations.ContainsKey(index)) previous[index] = null;
+
             if (previous.Count == 0) return;
-            PushUndo(new LabelAction(previous, null));
-            LabelsChanged?.Invoke();
+            foreach (int index in previous.Keys)
+                SetAnnotation(index, annotations.TryGetValue(index, out var next) ? next : null);
+            RecordChange(previous);
         }
 
-        private void Restore(IReadOnlyDictionary<int, PointAnnotation?> snapshot, long revision)
+        private void SetAnnotation(int index, PointAnnotation? annotation)
         {
-            foreach (var (index, annotation) in snapshot)
-                if (annotation is { } value) _annotations[index] = value;
-                else _annotations.Remove(index);
+            if (annotation is { } value) _annotations[index] = value;
+            else _annotations.Remove(index);
+        }
+
+        private Dictionary<int, PointAnnotation?> Snapshot(IEnumerable<int> indices) =>
+            indices.ToDictionary(index => index, GetAnnotation);
+
+        private void Restore(Dictionary<int, PointAnnotation?> snapshot, long revision)
+        {
+            foreach (var (index, annotation) in snapshot) SetAnnotation(index, annotation);
             _revision = revision;
             LabelsChanged?.Invoke();
         }
 
-        // ── Internals ────────────────────────────────────────────────────────
-
-        private void PushUndo(LabelAction action)
+        private void RecordChange(Dictionary<int, PointAnnotation?> before)
         {
-            action = action with { BeforeRevision = _revision, AfterRevision = ++_nextRevision };
-            _revision = action.AfterRevision;
+            long beforeRevision = _revision;
+            long afterRevision = _revision = ++_nextRevision;
             if (trackLocalHistory)
             {
-                _undoStack.Add(action);
+                _undoStack.Add(new(before, beforeRevision));
                 _redoStack.Clear();
-                while (_undoStack.Count > MaxUndoDepth) _undoStack.RemoveAt(0);
+                if (_undoStack.Count > MaxUndoDepth) _undoStack.RemoveAt(0);
             }
-            // Command history owns immutable changes, not calls into this manager's bounded
-            // standalone history. Its undo depth can therefore exceed MaxUndoDepth safely.
+            // Command history must remain usable after the local history has been trimmed.
             if (ActionRecorded is { } record)
             {
-                var before = action.PreviousAnnotations;
-                var after = before.Keys.ToDictionary(index => index,
-                    index => _annotations.TryGetValue(index, out var value) ? (PointAnnotation?)value : null);
-                record(new DelegateUndoAction("Label change", () => Restore(before, action.BeforeRevision),
-                    () => Restore(after, action.AfterRevision), 256 + (long)before.Count * 128));
+                var after = Snapshot(before.Keys);
+                record(new DelegateUndoAction("Label change", () => Restore(before, beforeRevision),
+                    () => Restore(after, afterRevision), 256 + (long)before.Count * 128));
             }
+            LabelsChanged?.Invoke();
         }
 
-        /// <summary>One undo frame: snapshot of previous annotations + the annotation that was applied.</summary>
-        internal sealed record LabelAction(
-            Dictionary<int, PointAnnotation?> PreviousAnnotations,
-            PointAnnotation? AppliedAnnotation, long BeforeRevision = 0, long AfterRevision = 0);
+        private sealed record LabelAction(Dictionary<int, PointAnnotation?> Values, long Revision);
     }
 }

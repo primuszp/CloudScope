@@ -25,7 +25,7 @@ namespace CloudScope.Selection
         public virtual Vector3 Center { get; set; }
         public abstract IReadOnlyList<GripDescriptor> Grips { get; }
         public IReadOnlyList<ObjectSnapPoint> SnapPoints => Grips
-            .Where(grip => IsGripVisible(grip.Index))
+            .Where(grip => ViewConstraint.IsVisible(grip))
             .Select(grip => new ObjectSnapPoint(grip.Position, ObjectSnapKind.Grip, grip.Index))
             .ToArray();
 
@@ -118,7 +118,7 @@ namespace CloudScope.Selection
             float bestDist = threshold;
             foreach (GripDescriptor grip in Grips)
             {
-                if (ViewConstraint.IsConstrained && !ViewConstraint.IsVisible(grip))
+                if (!ViewConstraint.IsVisible(grip))
                     continue;
 
                 float d = GetGripHitDistance(grip, mx, my, cam);

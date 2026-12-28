@@ -6,9 +6,10 @@ namespace CloudScope.Sections;
 public sealed class SectionCatalog
 {
     private readonly List<SectionDefinition> _items = [];
-    public IReadOnlyList<SectionDefinition> Items => _items.AsReadOnly();
+    public SectionCatalog() => Items = _items.AsReadOnly();
+    public IReadOnlyList<SectionDefinition> Items { get; }
     public int? ActiveId { get; private set; }
-    public SectionDefinition? Active => _items.FirstOrDefault(s => s.Id == ActiveId) is { Id: > 0 } value ? value : null;
+    public SectionDefinition? Active => ActiveId is { } id ? _items.Find(s => s.Id == id) : null;
     public int NextId => _items.Count == 0 ? 1 : checked(_items.Max(s => s.Id) + 1);
 
     public static void Validate(SectionDefinition section)

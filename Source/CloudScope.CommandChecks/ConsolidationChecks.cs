@@ -33,6 +33,15 @@ internal static class ConsolidationChecks
         check("Scene edit redo addresses the recreated entity by stable identity", editor.Polylines.Single().Polyline.Vertices[1] == new Vector3(4, 5, 6)
             && !ReferenceEquals(target, editor.Polylines[0]), "");
         check("Scene owners have independent entities and histories", new SceneEditor().Polylines.Count == 0 && new SceneEditor().History.Undo() == 0, "");
+        var firstLine = new PlanarPolyline(2, "A", Vector3.Zero, Vector3.UnitX, Vector3.UnitY, [new(Vector2.Zero), new(Vector2.UnitX)]);
+        var backwards = firstLine with { Id = 3, Name = "B", Vertices = [new(new(2, 0), .25f, 3, 5), new(Vector2.UnitX)] };
+        var selectedLine = editor.Add(firstLine);
+        editor.Add(backwards);
+        editor.Join(selectedLine, 0);
+        check("Joining reversed arcs preserves tapered widths, undo and redo",
+            selectedLine.Polyline.Vertices[1] == new PlanarPolylineVertex(Vector2.UnitX, -.25f, 5, 3) &&
+            editor.History.Undo() == 1 && editor.PlanarPolylines.Count == 2 &&
+            editor.History.Redo() == 1 && selectedLine.Polyline.Endpoint == new Vector3(2, 0, 0), "");
 
         string directory = Path.Combine(Path.GetTempPath(), "cloudscope-consolidation-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);

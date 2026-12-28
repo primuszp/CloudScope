@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="../../ThirdParty/gl-agg-LICENSE.txt" Link="Licenses/gl-agg-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="SharpMetal" PrivateAssets="all" Condition="'$(EnableSharpMetal)' == 'true'" />
     <PackageReference Include="ImGui.NET" PrivateAssets="all" Condition="'$(EnableImGui)' == 'true'" />
     <PackageReference Include="OpenTK" />

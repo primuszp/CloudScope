@@ -18,6 +18,7 @@ namespace CloudScope.Platform.OpenGL.Rendering
         private int _joinVao = -1;
         private int _segmentVbo = -1;
         private int _joinVbo = -1;
+        private int _patternVbo = -1;
         private Uniforms _segmentUniforms;
         private Uniforms _joinUniforms;
         private readonly int[] _viewport = new int[4];
@@ -28,11 +29,11 @@ namespace CloudScope.Platform.OpenGL.Rendering
             public readonly int Color = GL.GetUniformLocation(program, "uColor");
             public readonly int Viewport = GL.GetUniformLocation(program, "uViewport");
             public readonly int Width = GL.GetUniformLocation(program, "uWidth");
-            public readonly int Dash = GL.GetUniformLocation(program, "uDash");
         }
 
         private const string SegmentVertSrc = @"#version 330 core
 layout(location = 0) in vec3 aPrevious;
+layout(location = 4) in vec4 aPattern;
 layout(location = 1) in vec3 aStart;
 layout(location = 2) in vec3 aEnd;
 layout(location = 3) in vec3 aNext;
@@ -42,9 +43,8 @@ uniform vec2 uViewport;
 uniform float uWidth;
 
 noperspective out vec2 vCoord;
-noperspective out float vDepth;
-noperspective out float vDash;
-flat out vec2 vLimits;
+flat out vec4 vPattern;
+flat out vec4 vLimits;
 " + JoinedLineShaderCore.GlslHeader + JoinedLineShaderCore.Source + @"
 void main()
 {
@@ -54,14 +54,14 @@ void main()
         uViewport, uWidth, gl_VertexID);
     gl_Position = expanded.position;
     vCoord = expanded.coord;
-    vDepth = expanded.depth;
-    vDash = expanded.dash;
+    vPattern = aPattern;
     vLimits = expanded.limits;
 }
 ";
 
         private const string JoinVertSrc = @"#version 330 core
 layout(location = 0) in vec3 aPrevious;
+layout(location = 4) in vec4 aPattern;
 layout(location = 1) in vec3 aJoint;
 layout(location = 2) in vec3 aNext;
 
@@ -70,9 +70,8 @@ uniform vec2 uViewport;
 uniform float uWidth;
 
 noperspective out vec2 vCoord;
-noperspective out float vDepth;
-noperspective out float vDash;
-flat out vec2 vLimits;
+flat out vec4 vPattern;
+flat out vec4 vLimits;
 " + JoinedLineShaderCore.GlslHeader + JoinedLineShaderCore.Source + @"
 void main()
 {
@@ -81,8 +80,7 @@ void main()
         uViewport, uWidth, gl_VertexID);
     gl_Position = expanded.position;
     vCoord = expanded.coord;
-    vDepth = expanded.depth;
-    vDash = expanded.dash;
+    vPattern = aPattern;
     vLimits = expanded.limits;
 }
 ";
@@ -90,18 +88,15 @@ void main()
         private const string FragSrc = @"#version 330 core
 uniform vec4 uColor;
 uniform float uWidth;
-uniform float uDash;
 
 noperspective in vec2 vCoord;
-noperspective in float vDepth;
-noperspective in float vDash;
-flat in vec2 vLimits;
+flat in vec4 vPattern;
+flat in vec4 vLimits;
 out vec4 FragColor;
 " + JoinedLineShaderCore.GlslHeader + JoinedLineShaderCore.Source + @"
 void main()
 {
-    float alpha = uColor.a * joinedLineCoverage(vCoord, vLimits, vDepth, uWidth)
-        * joinedLineDash(vDash, uDash);
+    float alpha = uColor.a * joinedLineCoverage(vCoord, vLimits, vPattern, uWidth);
     if (alpha <= 0.0) discard;
     FragColor = vec4(uColor.rgb, alpha);
 }
@@ -114,7 +109,8 @@ void main()
         public void Draw(
             float[] segments, int segmentCount,
             float[] joins, int joinCount,
-            ref Matrix4 mvp, Vector4 color, float widthPixels, float dashPixels = 0f)
+            ref Matrix4 mvp, Vector4 color, float widthPixels,
+            IReadOnlyList<Vector3>? points = null, LinePattern pattern = LinePattern.Solid, float dashPixels = 0f)
         {
             if (segmentCount <= 0)
                 return;
@@ -124,16 +120,25 @@ void main()
             GL.GetInteger(GetPName.VertexArrayBinding, out int previousVao);
             GL.GetInteger(GetPName.Viewport, _viewport);
 
+            bool patterned = points != null && (pattern != LinePattern.Solid || dashPixels > 0f);
+            if (patterned)
+            {
+                float[] strokes = LinePatternGeometry.Build(points!, segmentCount == joinCount, mvp,
+                    _viewport[2], _viewport[3], pattern, widthPixels, dashPixels);
+                GL.BindBuffer(BufferTarget.ArrayBuffer, _patternVbo);
+                GL.BufferData(BufferTarget.ArrayBuffer, strokes.Length * sizeof(float), strokes, BufferUsageHint.StreamDraw);
+            }
+
             DrawStream(_segmentProgram, _segmentVao, _segmentVbo, _segmentUniforms,
                 segments, segmentCount * PolylineRenderGeometry.SegmentFloats,
                 PolylineRenderGeometry.VerticesPerSegment, segmentCount,
-                PrimitiveType.TriangleStrip, ref mvp, color, widthPixels, dashPixels);
+                PrimitiveType.TriangleStrip, ref mvp, color, widthPixels, patterned, 0);
 
             if (joinCount > 0)
                 DrawStream(_joinProgram, _joinVao, _joinVbo, _joinUniforms,
                     joins, joinCount * PolylineRenderGeometry.JoinFloats,
                     PolylineRenderGeometry.VerticesPerJoin, joinCount,
-                    PrimitiveType.Triangles, ref mvp, color, widthPixels, dashPixels);
+                    PrimitiveType.Triangles, ref mvp, color, widthPixels, patterned, segmentCount - joinCount);
 
             GL.BindVertexArray(previousVao);
             GL.UseProgram(previousProgram);
@@ -142,7 +147,7 @@ void main()
         private void DrawStream(
             int program, int vao, int vbo, Uniforms uniforms,
             float[] data, int floatCount, int verticesPerInstance, int instanceCount,
-            PrimitiveType primitive, ref Matrix4 mvp, Vector4 color, float widthPixels, float dashPixels)
+            PrimitiveType primitive, ref Matrix4 mvp, Vector4 color, float widthPixels, bool patterned, int firstPattern)
         {
             GL.UseProgram(program);
             GL.BindVertexArray(vao);
@@ -154,7 +159,18 @@ void main()
             // uViewport is a vec2: keep these floating point so OpenTK dispatches glUniform2f.
             GL.Uniform2(uniforms.Viewport, MathF.Max(_viewport[2], 1f), MathF.Max(_viewport[3], 1f));
             GL.Uniform1(uniforms.Width, widthPixels);
-            GL.Uniform1(uniforms.Dash, dashPixels);
+            if (patterned)
+            {
+                GL.BindBuffer(BufferTarget.ArrayBuffer, _patternVbo);
+                GL.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, 0,
+                    (IntPtr)(firstPattern * LinePatternGeometry.Stride * sizeof(float)));
+                GL.EnableVertexAttribArray(4);
+            }
+            else
+            {
+                GL.DisableVertexAttribArray(4);
+                GL.VertexAttrib4(4, 0f, 0f, 0f, 0f);
+            }
             GL.DrawArraysInstanced(primitive, 0, verticesPerInstance, instanceCount);
         }
 
@@ -170,6 +186,7 @@ void main()
             _joinUniforms = new Uniforms(_joinProgram);
             _segmentVbo = GL.GenBuffer();
             _joinVbo = GL.GenBuffer();
+            _patternVbo = GL.GenBuffer();
             _segmentVao = CreateInstanceVao(_segmentVbo, PolylineRenderGeometry.SegmentFloats / 3);
             _joinVao = CreateInstanceVao(_joinVbo, PolylineRenderGeometry.JoinFloats / 3);
         }
@@ -188,6 +205,7 @@ void main()
                 GL.EnableVertexAttribArray(attribute);
                 GL.VertexAttribDivisor(attribute, 1);
             }
+            GL.VertexAttribDivisor(4, 1);
             GL.BindVertexArray(0);
             return vao;
         }
@@ -199,6 +217,7 @@ void main()
             if (_segmentVao != -1) { GL.DeleteVertexArray(_segmentVao); _segmentVao = -1; }
             if (_joinVao != -1) { GL.DeleteVertexArray(_joinVao); _joinVao = -1; }
             if (_segmentVbo != -1) { GL.DeleteBuffer(_segmentVbo); _segmentVbo = -1; }
+            if (_patternVbo != -1) { GL.DeleteBuffer(_patternVbo); _patternVbo = -1; }
             if (_joinVbo != -1) { GL.DeleteBuffer(_joinVbo); _joinVbo = -1; }
         }
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.Versioning;
+using CloudScope.Loading;
 using CloudScope.Platform.MacOS.ObjC;
 using SharpMetal.Metal;
 
@@ -21,6 +22,41 @@ namespace CloudScope.Platform.Metal
             if (buffer.Contents == IntPtr.Zero) { Release(buffer.NativePtr); throw new InvalidOperationException("The Metal buffer is not CPU accessible."); }
             return buffer;
         }
+
+        // On unified memory, a managed copy would duplicate the entire cloud on the GPU.
+        public static MTLResourceOptions CloudStorageMode(MTLDevice device) =>
+            device.HasUnifiedMemory
+                ? MTLResourceOptions.ResourceStorageModeShared
+                : MTLResourceOptions.ResourceStorageModeManaged;
+
+        public static void MarkUploaded(MTLDevice device, MTLBuffer buffer, ulong offset, ulong length)
+        {
+            if (!device.HasUnifiedMemory)
+                buffer.DidModifyRange(new SharpMetal.Foundation.NSRange { location = offset, length = length });
+        }
+
+        public static unsafe MTLBuffer CreateClassPalette(MTLDevice device)
+        {
+            const int PaletteSize = 256;
+            ulong byteSize = (ulong)(PaletteSize * sizeof(MetalPaletteColor));
+            var buffer = AllocateBuffer(device, byteSize, MTLResourceOptions.ResourceStorageModeManaged);
+            var destination = (MetalPaletteColor*)buffer.Contents.ToPointer();
+            for (int i = 0; i < PaletteSize; i++)
+            {
+                var color = ClassColorPalette.GetColor((byte)i);
+                destination[i] = new MetalPaletteColor(color.X, color.Y, color.Z);
+            }
+            buffer.DidModifyRange(new SharpMetal.Foundation.NSRange { location = 0, length = byteSize });
+            return buffer;
+        }
+
+        public static void Release(ref MTLBuffer[] buffers)
+        {
+            for (int i = 0; i < buffers.Length; i++)
+                Release(ref buffers[i]);
+            buffers = [];
+        }
+
         /// <summary>Releases a Metal object handle, ignoring null.</summary>
         public static void Release(IntPtr nativePtr) => ObjectiveCRuntime.Release(nativePtr);
 

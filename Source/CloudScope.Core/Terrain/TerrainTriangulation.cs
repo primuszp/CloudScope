@@ -27,7 +27,7 @@ public static class TerrainTriangulation
             if ((i & 4095) == 0) { cancellation.ThrowIfCancellationRequested(); progress?.Report((int)(20L * i / Math.Max(1, points.Count))); }
             if (include != null && !include(i)) continue;
             var p = points[i];
-            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) throw new InvalidDataException("TIN requires finite coordinates.");
+            if (!p.HasFinitePosition) throw new InvalidDataException("TIN requires finite coordinates.");
             var key = options.CellSize == 0 ? ((double)p.X, (double)p.Y)
                 : (Math.Floor(p.X / options.CellSize), Math.Floor(p.Y / options.CellSize));
             if (!double.IsFinite(key.Item1) || !double.IsFinite(key.Item2))

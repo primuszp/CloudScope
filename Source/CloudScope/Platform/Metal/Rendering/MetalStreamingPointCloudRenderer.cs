@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using CloudScope.Loading;
 using CloudScope.Rendering;
@@ -86,7 +85,7 @@ namespace CloudScope.Platform.Metal.Rendering
                 device, MTLPixelFormat.BGRA8Unorm, MTLPixelFormat.Depth32Float, _context.SampleCount);
             _depthState = MetalShaderLibrary.CreateDepthState(device, depthWrite: true);
 
-            UploadClassPalette(device);
+            _classPaletteBuffer = MetalResources.CreateClassPalette(device);
 
             if (_pendingLayers is { } pending)
             {
@@ -125,7 +124,7 @@ namespace CloudScope.Platform.Metal.Rendering
             int chunkCount = (pageCount + PagesPerChunk - 1) / PagesPerChunk;
             _pointChunks = new MTLBuffer[chunkCount];
             _attributeChunks = _hasAttributes ? new MTLBuffer[chunkCount] : Array.Empty<MTLBuffer>();
-            MTLResourceOptions storage = CloudStorageMode(device);
+            MTLResourceOptions storage = MetalResources.CloudStorageMode(device);
             for (int chunk = 0; chunk < chunkCount; chunk++)
             {
                 int chunkPoints = Math.Min(PagesPerChunk, pageCount - chunk * PagesPerChunk) * PageSizeInPoints;
@@ -170,7 +169,7 @@ namespace CloudScope.Platform.Metal.Rendering
             MTLDevice device = _context.Device;
             MTLBuffer pointBuffer = _pointChunks[chunk];
             points.CopyTo(new Span<GpuPointVertex>(pointBuffer.Contents.ToPointer(), PointsPerChunk)[offset..]);
-            MarkUploaded(device, pointBuffer, (ulong)offset * GpuPointVertex.Stride,
+            MetalResources.MarkUploaded(device, pointBuffer, (ulong)offset * GpuPointVertex.Stride,
                 (ulong)points.Length * GpuPointVertex.Stride);
 
             if (attributes.IsEmpty || _attributeChunks.Length == 0)
@@ -179,7 +178,7 @@ namespace CloudScope.Platform.Metal.Rendering
             MTLBuffer attributeBuffer = _attributeChunks[chunk];
             attributes.CopyTo(
                 new Span<GpuPointAttribute>(attributeBuffer.Contents.ToPointer(), PointsPerChunk)[offset..]);
-            MarkUploaded(device, attributeBuffer, (ulong)offset * GpuPointAttribute.Stride,
+            MetalResources.MarkUploaded(device, attributeBuffer, (ulong)offset * GpuPointAttribute.Stride,
                 (ulong)attributes.Length * GpuPointAttribute.Stride);
         }
 
@@ -276,11 +275,10 @@ namespace CloudScope.Platform.Metal.Rendering
         {
             Release();
 
-            MetalResources.Release(_classPaletteBuffer.NativePtr);
+            MetalResources.Release(ref _classPaletteBuffer);
             MetalResources.Release(_pipeline.NativePtr);
             MetalResources.Release(_attributePipeline.NativePtr);
             MetalResources.Release(_depthState.NativePtr);
-            _classPaletteBuffer = default;
             _pipeline = default;
             _attributePipeline = default;
             _depthState = default;
@@ -295,48 +293,11 @@ namespace CloudScope.Platform.Metal.Rendering
             _layers = Array.Empty<PointTileLayer>();
             _pendingLayers = null;
 
-            foreach (MTLBuffer chunk in _pointChunks)
-                MetalResources.Release(chunk.NativePtr);
-            foreach (MTLBuffer chunk in _attributeChunks)
-                MetalResources.Release(chunk.NativePtr);
-
-            _pointChunks = Array.Empty<MTLBuffer>();
-            _attributeChunks = Array.Empty<MTLBuffer>();
+            MetalResources.Release(ref _pointChunks);
+            MetalResources.Release(ref _attributeChunks);
             _visits = Array.Empty<PointTileVisit>();
             _ranges = Array.Empty<PointDrawRange>();
             _batches = Array.Empty<PointTileLayerBatch>();
-        }
-
-        /// <summary>
-        /// Storage mode for the working set: shared where the CPU and the GPU read the same
-        /// pages, managed otherwise — the same reasoning as the resident path.
-        /// </summary>
-        private static MTLResourceOptions CloudStorageMode(MTLDevice device) =>
-            device.HasUnifiedMemory
-                ? MTLResourceOptions.ResourceStorageModeShared
-                : MTLResourceOptions.ResourceStorageModeManaged;
-
-        /// <summary>Publishes a page's bytes to the GPU; only a managed buffer needs telling.</summary>
-        private static void MarkUploaded(MTLDevice device, MTLBuffer buffer, ulong offset, ulong length)
-        {
-            if (!device.HasUnifiedMemory)
-                buffer.DidModifyRange(new SharpMetal.Foundation.NSRange { location = offset, length = length });
-        }
-
-        private unsafe void UploadClassPalette(MTLDevice device)
-        {
-            const int PaletteSize = 256;
-            ulong byteSize = (ulong)(PaletteSize * Unsafe.SizeOf<MetalPaletteColor>());
-            _classPaletteBuffer = MetalResources.AllocateBuffer(device, byteSize, MTLResourceOptions.ResourceStorageModeManaged);
-            var destination = (MetalPaletteColor*)_classPaletteBuffer.Contents.ToPointer();
-            for (int i = 0; i < PaletteSize; i++)
-            {
-                Vector3 color = ClassColorPalette.GetColor((byte)i);
-                destination[i] = new MetalPaletteColor(color.X, color.Y, color.Z);
-            }
-
-            _classPaletteBuffer.DidModifyRange(
-                new SharpMetal.Foundation.NSRange { location = 0, length = byteSize });
         }
     }
 }

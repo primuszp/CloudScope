@@ -309,8 +309,8 @@ public sealed class PromptPointStep(string message) : PromptStep(message, allowA
     public static bool TryParsePoint(string input, Vector3? basePoint, double planeZ, out Vector3 point)
     {
         point = default;
-        string text = input.Trim();
-        bool relative = text.StartsWith('@');
+        ReadOnlySpan<char> text = input.AsSpan().Trim();
+        bool relative = !text.IsEmpty && text[0] == '@';
         if (relative)
         {
             if (basePoint == null)
@@ -338,26 +338,18 @@ public sealed class PromptPointStep(string message) : PromptStep(message, allowA
             return IsFinite(point);
         }
 
-        string[] parts = text.Split(',', StringSplitOptions.TrimEntries);
-        if (parts.Length is not (2 or 3))
-            return false;
+        Span<Range> fields = stackalloc Range[4];
+        int count = text.Split(fields, ',', StringSplitOptions.TrimEntries);
+        if (count is not (2 or 3)) return false;
 
-        var values = new float[3];
-        for (int i = 0; i < parts.Length; i++)
-        {
-            if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) || !float.IsFinite(values[i]))
-                return false;
-        }
+        Span<float> values = stackalloc float[3];
+        values[2] = relative ? 0f : (float)planeZ;
+        for (int i = 0; i < count; i++)
+            if (!float.TryParse(text[fields[i]], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i])
+                || !float.IsFinite(values[i])) return false;
 
-        if (relative)
-        {
-            Vector3 origin = basePoint!.Value;
-            point = origin + new Vector3(values[0], values[1], parts.Length == 3 ? values[2] : 0f);
-        }
-        else
-        {
-            point = new Vector3(values[0], values[1], parts.Length == 3 ? values[2] : (float)planeZ);
-        }
+        point = new Vector3(values[0], values[1], values[2]);
+        if (relative) point += basePoint!.Value;
         return IsFinite(point);
     }
 

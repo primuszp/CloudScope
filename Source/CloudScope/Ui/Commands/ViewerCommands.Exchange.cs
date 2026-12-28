@@ -8,34 +8,12 @@ public sealed partial class ViewerCommands
     [CommandMethod("OPENE57", Flags = CommandFlags.NoUndoMarker, Group = CommandGroup.File, Scope = CommandScope.Viewer,
         Summary = "Loads E57 numeric bitpack scans with pose transforms and checksum validation.", Syntax = "OPENE57 <path> [max points]")]
     public IEnumerable<PromptStep> OpenE57(CommandContext context)
-    {
-        var path = context.Editor.GetFileNameForOpen("Enter E57 file path:").Filtering("e57").Requiring();
-        yield return path;
-        if (!path.IsOk) yield break;
-        var limit = PointCountLimit(context.Editor);
-        yield return limit;
-        if (!limit.IsOk) yield break;
-        var approval = new ProjectChangeApproval();
-        foreach (var step in ProtectProject(context, approval)) yield return step;
-        if (!approval.Approved) yield break;
-        context.Editor.WriteMessage(context.GetTarget<ViewerController>().OpenE57PointCloud(path.Value, limit.Value));
-    }
+        => OpenResident(context, "E57");
 
     [CommandMethod("OPENPTX", Flags = CommandFlags.NoUndoMarker, Group = CommandGroup.File, Scope = CommandScope.Viewer,
         Summary = "Loads PTX scans using their scanner transforms.", Syntax = "OPENPTX <path> [max points]")]
     public IEnumerable<PromptStep> OpenPtx(CommandContext context)
-    {
-        var path = context.Editor.GetFileNameForOpen("Enter PTX file path:").Filtering("ptx").Requiring();
-        yield return path;
-        if (!path.IsOk) yield break;
-        var limit = PointCountLimit(context.Editor);
-        yield return limit;
-        if (!limit.IsOk) yield break;
-        var approval = new ProjectChangeApproval();
-        foreach (var step in ProtectProject(context, approval)) yield return step;
-        if (!approval.Approved) yield break;
-        context.Editor.WriteMessage(context.GetTarget<ViewerController>().OpenPtxPointCloud(path.Value, limit.Value));
-    }
+        => OpenResident(context, "PTX");
 
     private static readonly Keyword[] ExportKeywords =
     [new("PLYBINARY", "PlyBinary"), new("PLYASCII", "PlyAscii"), new("XYZ", "Xyz"), new("PTS", "Pts"), new("CSV", "Csv")];

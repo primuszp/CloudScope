@@ -394,6 +394,7 @@ fragment float4 color_fragment(ColorVertexOut in [[stage_in]], constant ColorUni
 @"#include <metal_stdlib>
 using namespace metal;
 
+" + JoinedLineShaderCore.MetalHeader + JoinedLineShaderCore.Source + @"
 struct ColorUniforms { float4x4 mvp; float4 color; float4 line; };
 struct ColorVertexOut
 {
@@ -420,45 +421,19 @@ vertex ColorVertexOut wide_line_vertex(
     float4 clipThere = atStart ? clipEnd   : clipStart;
     float side = (vertexId % 2u == 0u) ? -1.0 : 1.0;
 
+    JoinedLineVertex line = joinedLineSegment(clipStart, clipStart, clipEnd, clipEnd,
+        uniforms.line.xy, uniforms.line.z, int(vertexId));
     ColorVertexOut out;
-    if (clipHere.w <= 0.0 || clipThere.w <= 0.0)
-    {
-        out.position = clipHere;
-        out.lineCoord = float2(0.0);
-        out.segmentLength = 0.0;
-        return out;
-    }
-
-    float2 halfViewport = max(uniforms.line.xy, float2(1.0)) * 0.5;
-    float2 screenHere  = clipHere.xy  / clipHere.w  * halfViewport;
-    float2 screenThere = clipThere.xy / clipThere.w * halfViewport;
-
-    float2 delta = screenThere - screenHere;
-    float length2 = dot(delta, delta);
-    float2 direction = length2 > 1e-12 ? delta * rsqrt(length2) : float2(1.0, 0.0);
-    float2 normal = float2(-direction.y, direction.x);
-
-    float projectedLength = sqrt(length2);
-    // Each edge is a round screen-space capsule with a constant pixel diameter, including
-    // when the 3D edge is viewed end-on and has an almost zero projected length.
-    float outerHalfWidth = uniforms.line.z * 0.5 + 0.5;
-    float capExtension = outerHalfWidth;
-    float capDirection = atStart ? -1.0 : 1.0;
-    float2 offsetNdc = (normal * side * outerHalfWidth
-        + direction * capDirection * capExtension) / halfViewport;
-    out.position = float4(clipHere.xy + offsetNdc * clipHere.w, clipHere.z, clipHere.w);
-    out.lineCoord = float2(atStart ? -outerHalfWidth : projectedLength + outerHalfWidth,
-        side * outerHalfWidth);
-    out.segmentLength = projectedLength;
+    out.position = line.position;
+    out.lineCoord = line.coord;
+    out.segmentLength = line.limits.y;
     return out;
 }
 
 fragment float4 wide_line_fragment(ColorVertexOut in [[stage_in]], constant ColorUniforms& uniforms [[buffer(1)]])
 {
-    float alongOutside = max(max(-in.lineCoord.x, in.lineCoord.x - in.segmentLength), 0.0);
-    float distanceToSegment = length(float2(alongOutside, in.lineCoord.y));
-    float halfWidth = uniforms.line.z * 0.5;
-    float coverage = 1.0 - smoothstep(halfWidth - 0.5, halfWidth + 0.5, distanceToSegment);
+    float outside = max(max(-in.lineCoord.x, in.lineCoord.x - in.segmentLength), 0.0);
+    float coverage = lineCoverage(length(float2(outside, in.lineCoord.y)), uniforms.line.z);
     return float4(uniforms.color.rgb, uniforms.color.a * coverage);
 }";
 
@@ -478,9 +453,8 @@ struct JoinedLineOut
     // Pixel measurements, so they must interpolate after the perspective divide exactly
     // like GLSL's noperspective qualifier.
     float2 coord [[user(locn0), center_no_perspective]];
-    float depth [[user(locn1), center_no_perspective]];
-    float dash [[user(locn3), center_no_perspective]];
-    float2 limits [[user(locn2), flat]];
+    float4 pattern [[user(locn1), flat]];
+    float4 limits [[user(locn2), flat]];
 };
 " + JoinedLineShaderCore.Source + @"
 // One instance per segment: four points (previous, start, end, next) expanded into a quad.
@@ -488,6 +462,7 @@ vertex JoinedLineOut joined_line_segment_vertex(
     uint vertexId [[vertex_id]],
     uint instanceId [[instance_id]],
     const device packed_float3* points [[buffer(0)]],
+    const device float4* patterns [[buffer(2)]],
     constant ColorUniforms& uniforms [[buffer(1)]])
 {
     uint base = instanceId * 4u;
@@ -500,8 +475,7 @@ vertex JoinedLineOut joined_line_segment_vertex(
     JoinedLineOut out;
     out.position = expanded.position;
     out.coord = expanded.coord;
-    out.depth = expanded.depth;
-    out.dash = expanded.dash;
+    out.pattern = uniforms.line.w > 0.0 ? patterns[instanceId] : float4(0.0);
     out.limits = expanded.limits;
     return out;
 }
@@ -511,6 +485,7 @@ vertex JoinedLineOut joined_line_join_vertex(
     uint vertexId [[vertex_id]],
     uint instanceId [[instance_id]],
     const device packed_float3* points [[buffer(0)]],
+    const device float4* patterns [[buffer(2)]],
     constant ColorUniforms& uniforms [[buffer(1)]])
 {
     uint base = instanceId * 3u;
@@ -522,8 +497,7 @@ vertex JoinedLineOut joined_line_join_vertex(
     JoinedLineOut out;
     out.position = expanded.position;
     out.coord = expanded.coord;
-    out.depth = expanded.depth;
-    out.dash = expanded.dash;
+    out.pattern = uniforms.line.w > 0.0 ? patterns[instanceId] : float4(0.0);
     out.limits = expanded.limits;
     return out;
 }
@@ -531,8 +505,7 @@ vertex JoinedLineOut joined_line_join_vertex(
 fragment float4 joined_line_fragment(
     JoinedLineOut in [[stage_in]], constant ColorUniforms& uniforms [[buffer(1)]])
 {
-    float coverage = joinedLineCoverage(in.coord, in.limits, in.depth, uniforms.line.z)
-        * joinedLineDash(in.dash, uniforms.line.w);
+    float coverage = joinedLineCoverage(in.coord, in.limits, in.pattern, uniforms.line.z);
     return float4(uniforms.color.rgb, uniforms.color.a * coverage);
 }";
 

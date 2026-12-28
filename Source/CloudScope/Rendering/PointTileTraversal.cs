@@ -70,13 +70,12 @@ internal static class PointTileTraversal
         if (layers.Count == 0 || drawBudget <= 0 || residentPageBudget <= 0 || destination.IsEmpty)
             return 0;
 
-        var layerViews = scratch.PrepareLayers(layers.Count);
+        var layerViews = scratch.Reset(layers.Count);
         float pointArea = MathF.Max(view.PointSize * view.PointSize, 1f);
 
         // Breadth-first by depth: a nearer cell is both more valuable to draw and more urgent
         // to load, so the budget and the load queue are spent on it first. The queue is a
         // binary heap keyed on the cell's near distance.
-        PointTileHeap heap = scratch.Reset();
         for (int layerIndex = 0; layerIndex < layers.Count; layerIndex++)
         {
             PointTileLayer layer = layers[layerIndex];
@@ -91,14 +90,14 @@ internal static class PointTileTraversal
             {
                 if (TryProject(layerNodes[root], view, layerViews[layerIndex],
                         out float rootArea, out float rootDepth))
-                    heap.Push(layerIndex, root, rootDepth, rootArea);
+                    scratch.Push(layerIndex, root, rootDepth, rootArea);
             }
         }
 
         int count = 0, plannedPages = 0;
-        while (count < destination.Length
-            && heap.TryPop(out int layer, out int index, out float depth, out float screenArea))
+        while (count < destination.Length && scratch.TryPop(out var cell))
         {
+            var (layer, index, depth, screenArea) = cell;
             PointTileNode[] nodes = layers[layer].Store.Nodes;
             PointTileNode node = nodes[index];
             if (node.PointCount > 0)
@@ -130,7 +129,7 @@ internal static class PointTileTraversal
                     continue;
                 if (TryProject(nodes[childIndex], view, layerViews[layer],
                         out float childArea, out float childDepth))
-                    heap.Push(layer, childIndex, childDepth, childArea);
+                    scratch.Push(layer, childIndex, childDepth, childArea);
             }
         }
 

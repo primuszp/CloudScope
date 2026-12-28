@@ -16,7 +16,11 @@
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <PackageReference Include="OpenTK" />
     <PackageReference Include="OpenTK.Mathematics" />
-    <PackageReference Include="SharpMetal" />
+    <PackageReference Include="SharpMetal" Condition="'$(EnableSharpMetal)' == 'true'" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EnableSharpMetal)' != 'true'">
+    <Compile Remove="Hosting/Platform/MacOS/MacOsEmbeddedMetalHost.cs" />
   </ItemGroup>
 
   <ItemGroup>

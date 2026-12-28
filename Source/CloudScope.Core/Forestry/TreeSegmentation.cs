@@ -45,7 +45,7 @@ public static class TreeSegmentation
             !Positive(options.MaximumSeedDistance) || !Positive(options.CompetitorCellSize) ||
             !Positive(options.MinimumTrunkSpan) || options.MinimumTrunkPoints < 1)
             return new([], requestedSeed, 0, "Tree segmentation requires finite coordinates and positive parameters.");
-        if (points.Any(p => { cancellation.ThrowIfCancellationRequested(); return !float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z); }))
+        if (points.Any(p => { cancellation.ThrowIfCancellationRequested(); return !p.HasFinitePosition; }))
             return new([], requestedSeed, 0, "Tree segmentation requires finite point coordinates.");
 
         int seedIndex = Nearest(points, requestedSeed, options.MaximumSeedDistance, excludedPointIndices, cancellation);
@@ -60,9 +60,7 @@ public static class TreeSegmentation
         {
             if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
             if (excludedPointIndices?.Contains(i) == true) continue;
-            float dx = points[i].X - seed.X;
-            float dy = points[i].Y - seed.Y;
-            if (dx * dx + dy * dy <= maxR2) candidates.Add(i);
+            if (DistanceSquaredXY(points[i], seed) <= maxR2) candidates.Add(i);
         }
 
         float voxel = MathF.Max(options.VoxelSize, 0.02f);
@@ -165,15 +163,14 @@ public static class TreeSegmentation
         return found;
     }
 
-    private static float DistanceSquaredXY(PointData p, Vector3 q) =>
-        (p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y);
+    private static float DistanceSquaredXY(PointData p, Vector3 q) => DistanceSquaredXY(Position(p), q);
     private static float DistanceSquaredXY(Vector3 p, Vector3 q) =>
         (p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y);
     private static Vector3 Position(PointData p) => new(p.X, p.Y, p.Z);
 
     private readonly record struct Cell(int X, int Y, int Z)
     {
-        public static Cell Of(PointData p, float s) => new((int)MathF.Floor(p.X / s), (int)MathF.Floor(p.Y / s), (int)MathF.Floor(p.Z / s));
+        public static Cell Of(PointData p, float s) => Of(Position(p), s);
         public static Cell Of(Vector3 p, float s) => new((int)MathF.Floor(p.X / s), (int)MathF.Floor(p.Y / s), (int)MathF.Floor(p.Z / s));
     }
 }

@@ -27,15 +27,12 @@ namespace CloudScope.Platform.OpenGL.Rendering
         private readonly float[] _shadowData = new float[24];
         private readonly float[] _indData = new float[24];
         private readonly float[] _viewportBorderData = new float[30];
+        private readonly float[] _snapVertices = new float[GripOverlayGeometry.FloatsPerGrip];
         private float[] _gripVertices = Array.Empty<float>();
         private int _gripVbo = -1;
-        private int _polylineVbo = -1;
 
         /// <summary>Interleaved position + color vertices, as the overlay buffers store them.</summary>
         private const int PivotVertexStride = 6 * sizeof(float);
-
-        /// <summary>Pixel width of the selection-mode indicator cross.</summary>
-        private const float ModeIndicatorWidth = 2.5f;
 
         private const string VertSrc = @"
 #version 330 core
@@ -178,18 +175,11 @@ void main()
             EnsureCrosshairResources();
 
             Vector2 extent = OverlayLayout.CrosshairExtent(width, height);
-            float sX = extent.X;
-            float sY = extent.Y;
-            const float g = 0.5f;
-
-            _crossData[0] = -sX; _crossData[1] = 0f;  _crossData[2] = 0f; _crossData[3] = g; _crossData[4] = g; _crossData[5] = g;
-            _crossData[6] =  sX; _crossData[7] = 0f;  _crossData[8] = 0f; _crossData[9] = g; _crossData[10] = g; _crossData[11] = g;
-            _crossData[12] = 0f; _crossData[13] = -sY; _crossData[14] = 0f; _crossData[15] = g; _crossData[16] = g; _crossData[17] = g;
-            _crossData[18] = 0f; _crossData[19] =  sY; _crossData[20] = 0f; _crossData[21] = g; _crossData[22] = g; _crossData[23] = g;
+            OverlayLayout.FillCrosshair(_crossData, Vector2.Zero, extent, new Vector3(0.5f));
+            OverlayLayout.FillCrosshair(_shadowData, Vector2.Zero, extent, Vector3.Zero);
 
             GL.BindVertexArray(_crosshairVao);
             GL.BindBuffer(BufferTarget.ArrayBuffer, _crosshairVbo);
-            GL.BufferData(BufferTarget.ArrayBuffer, _crossData.Length * sizeof(float), _crossData, BufferUsageHint.DynamicDraw);
 
             GL.UseProgram(_lineShader);
             GL.Uniform1(_uAlphaLine, alpha * 0.55f);
@@ -200,7 +190,6 @@ void main()
 
             Matrix4 shadow = Matrix4.CreateTranslation(1f / width, -1f / height, 0);
             GL.UniformMatrix4(_uViewLine, false, ref shadow);
-            FillCrosshairShadow(sX, sY);
             GL.BufferData(BufferTarget.ArrayBuffer, _shadowData.Length * sizeof(float), _shadowData, BufferUsageHint.DynamicDraw);
             GL.DrawArrays(PrimitiveType.Lines, 0, 4);
 
@@ -218,9 +207,7 @@ void main()
 
             (Vector2 center, Vector2 extent) = OverlayLayout.ModeIndicator(width, height);
             Vector3 color = OverlayLayout.ModeColor(toolType);
-            float dotX = center.X;
-            float dotY = center.Y;
-            float r = color.X, g = color.Y, b = color.Z;
+            OverlayLayout.FillCrosshair(_indData, center, extent, color);
 
             GL.UseProgram(_lineShader);
             GL.Uniform1(_uAlphaLine, 0.9f);
@@ -229,38 +216,22 @@ void main()
             GL.UniformMatrix4(_uProjLine, false, ref ident);
             GL.Disable(EnableCap.DepthTest);
 
-            float sz = extent.X;
-            float szy = extent.Y;
-            _indData[0] = dotX - sz; _indData[1] = dotY;       _indData[2] = 0f; _indData[3] = r; _indData[4] = g; _indData[5] = b;
-            _indData[6] = dotX + sz; _indData[7] = dotY;       _indData[8] = 0f; _indData[9] = r; _indData[10] = g; _indData[11] = b;
-            _indData[12] = dotX;     _indData[13] = dotY - szy; _indData[14] = 0f; _indData[15] = r; _indData[16] = g; _indData[17] = b;
-            _indData[18] = dotX;     _indData[19] = dotY + szy; _indData[20] = 0f; _indData[21] = r; _indData[22] = g; _indData[23] = b;
-
             GL.BindVertexArray(_crosshairVao);
             GL.BindBuffer(BufferTarget.ArrayBuffer, _crosshairVbo);
             GL.BufferData(BufferTarget.ArrayBuffer, _indData.Length * sizeof(float), _indData, BufferUsageHint.DynamicDraw);
             Matrix4 screenSpace = Matrix4.Identity;
             _wideLines.Draw(_crosshairVbo, 0, 4, ref screenSpace, new Vector4(color, 0.9f),
-                ModeIndicatorWidth, PivotVertexStride);
+                OverlayLayout.ModeIndicatorWidth, PivotVertexStride);
             GL.Enable(EnableCap.DepthTest);
         }
 
         public void RenderViewportBorder(IRenderFrameData frameData, int width, int height, bool active)
         {
             EnsureCrosshairResources();
-            float insetX = 1f / Math.Max(width, 1);
-            float insetY = 1f / Math.Max(height, 1);
-            float left = -1f + insetX, right = 1f - insetX;
-            float bottom = -1f + insetY, top = 1f - insetY;
             (float r, float g, float b, float a) = active
                 ? RenderPalette.ViewportBorderActive
                 : RenderPalette.ViewportBorderInactive;
-            var color = new Vector3(r, g, b);
-            WriteBorderVertex(0, left, top, color);
-            WriteBorderVertex(1, right, top, color);
-            WriteBorderVertex(2, right, bottom, color);
-            WriteBorderVertex(3, left, bottom, color);
-            WriteBorderVertex(4, left, top, color);
+            OverlayLayout.FillViewportBorder(_viewportBorderData, width, height, new Vector3(r, g, b));
 
             GL.BindVertexArray(_crosshairVao);
             GL.BindBuffer(BufferTarget.ArrayBuffer, _crosshairVbo);
@@ -279,16 +250,7 @@ void main()
 
         public void RenderSectionGuide(
             IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj, SectionDefinition section)
-        {
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildOutline(section),
-                closed: true, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildBaseline(section),
-                closed: false, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildArrowShaft(section),
-                closed: false, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildArrowHead(section),
-                closed: false, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-        }
+            => SectionGuideGeometry.Render(this, frameData, ref view, ref proj, section);
 
         public void RenderGrips(
             IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj,
@@ -314,7 +276,7 @@ void main()
         public void RenderPolyline(
             IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj,
             IReadOnlyList<Vector3> points, bool closed, Vector4 color, float widthPixels, bool depthTest = true,
-            float dashPixels = 0f)
+            float dashPixels = 0f, LinePattern pattern = LinePattern.Solid)
         {
             int segmentCount = PolylineRenderGeometry.SegmentCount(points.Count, closed);
             if (segmentCount == 0) return;
@@ -339,7 +301,7 @@ void main()
             // Match Metal and the pivot renderer: test the line against the scene, but never
             // let its antialiased fragments write depth and mask the adjacent geometry.
             GL.DepthMask(false);
-            _joinedLines.Draw(segments, segmentCount, joins, joinCount, ref mvp, color, widthPixels, dashPixels);
+            _joinedLines.Draw(segments, segmentCount, joins, joinCount, ref mvp, color, widthPixels, points, pattern, dashPixels);
             GL.DepthMask(true);
             GL.Disable(EnableCap.PolygonOffsetFill);
             GL.Enable(EnableCap.DepthTest);
@@ -354,35 +316,15 @@ void main()
                 RenderPolyline(frameData, ref view, ref proj, [start, end], false,
                     GripOverlayGeometry.SnapColor(snap.Kind, 0.72f), 1.25f, depthTest: false);
 
-            GripKind kind = snap.Kind switch
-            {
-                ObjectSnapKind.Midpoint => GripKind.Midpoint,
-                ObjectSnapKind.Quadrant => GripKind.Quadrant,
-                ObjectSnapKind.Center => GripKind.Center,
-                _ => GripKind.Endpoint
-            };
-            GripDescriptor[] marker = [new(0, kind, snap.Position, Vector3.Zero, GripConstraint.ViewPlane)];
-            float[] vertices = new float[GripOverlayGeometry.FloatsPerGrip];
-            GripOverlayGeometry.Fill(marker, camera, vertices);
+            GripOverlayGeometry.FillSnapMarker(snap, camera, _snapVertices);
             if (_gripVbo == -1) _gripVbo = GL.GenBuffer();
             GL.BindBuffer(BufferTarget.ArrayBuffer, _gripVbo);
-            GL.BufferData(BufferTarget.ArrayBuffer, vertices.Length * sizeof(float), vertices, BufferUsageHint.DynamicDraw);
+            GL.BufferData(BufferTarget.ArrayBuffer, _snapVertices.Length * sizeof(float), _snapVertices, BufferUsageHint.DynamicDraw);
             Matrix4 mvp = view * proj;
             GL.Disable(EnableCap.DepthTest);
             _wideLines.Draw(_gripVbo, 0, GripOverlayGeometry.VerticesPerGrip, ref mvp,
                 GripOverlayGeometry.SnapColor(snap.Kind), 2f);
             GL.Enable(EnableCap.DepthTest);
-        }
-
-        private void WriteBorderVertex(int vertex, float x, float y, Vector3 color)
-        {
-            int i = vertex * 6;
-            _viewportBorderData[i] = x;
-            _viewportBorderData[i + 1] = y;
-            _viewportBorderData[i + 2] = 0f;
-            _viewportBorderData[i + 3] = color.X;
-            _viewportBorderData[i + 4] = color.Y;
-            _viewportBorderData[i + 5] = color.Z;
         }
 
         private void EnsurePivotResources()
@@ -455,14 +397,6 @@ void main()
             GL.EnableVertexAttribArray(1);
         }
 
-        private void FillCrosshairShadow(float sX, float sY)
-        {
-            _shadowData[0] = -sX; _shadowData[1] = 0f;  _shadowData[2] = 0f; _shadowData[3] = 0f; _shadowData[4] = 0f; _shadowData[5] = 0f;
-            _shadowData[6] =  sX; _shadowData[7] = 0f;  _shadowData[8] = 0f; _shadowData[9] = 0f; _shadowData[10] = 0f; _shadowData[11] = 0f;
-            _shadowData[12] = 0f; _shadowData[13] = -sY; _shadowData[14] = 0f; _shadowData[15] = 0f; _shadowData[16] = 0f; _shadowData[17] = 0f;
-            _shadowData[18] = 0f; _shadowData[19] =  sY; _shadowData[20] = 0f; _shadowData[21] = 0f; _shadowData[22] = 0f; _shadowData[23] = 0f;
-        }
-
         public void Dispose()
         {
             _wideLines.Dispose();
@@ -470,11 +404,6 @@ void main()
             {
                 GL.DeleteBuffer(_gripVbo);
                 _gripVbo = -1;
-            }
-            if (_polylineVbo != -1)
-            {
-                GL.DeleteBuffer(_polylineVbo);
-                _polylineVbo = -1;
             }
             _joinedLines.Dispose();
             foreach (int pivotVbo in _pivotVbos)

@@ -15,21 +15,18 @@ internal sealed class PointTileTraversalScratch
     private PointTileHeapEntry[] _entries = new PointTileHeapEntry[1024];
     private int _count;
     private Matrix4AndSection[] _layerViews = [];
-    internal Matrix4AndSection[] PrepareLayers(int count)
+
+    internal Matrix4AndSection[] Reset(int count)
     {
+        _count = 0;
         if (_layerViews.Length < count) Array.Resize(ref _layerViews, count);
         return _layerViews;
     }
+
     internal struct Matrix4AndSection
     {
         public OpenTK.Mathematics.Matrix4 Projection;
         public CloudScope.Sections.SectionClip Section;
-    }
-
-    public PointTileHeap Reset()
-    {
-        _count = 0;
-        return new PointTileHeap(this);
     }
 
     internal void Push(int layer, int index, float depth, float screenArea)
@@ -50,23 +47,15 @@ internal sealed class PointTileTraversalScratch
         }
     }
 
-    internal bool TryPop(out int layer, out int index, out float depth, out float screenArea)
+    internal bool TryPop(out PointTileHeapEntry root)
     {
         if (_count == 0)
         {
-            layer = 0;
-            index = 0;
-            depth = 0f;
-            screenArea = 0f;
+            root = default;
             return false;
         }
 
-        PointTileHeapEntry root = _entries[0];
-        layer = root.Layer;
-        index = root.Index;
-        depth = root.Depth;
-        screenArea = root.ScreenArea;
-
+        root = _entries[0];
         _entries[0] = _entries[--_count];
         int parent = 0;
         while (true)
@@ -88,19 +77,5 @@ internal sealed class PointTileTraversalScratch
         return true;
     }
 
-    private readonly record struct PointTileHeapEntry(int Layer, int Index, float Depth, float ScreenArea);
-}
-
-/// <summary>Nearest-first view of a <see cref="PointTileTraversalScratch"/> for one frame.</summary>
-internal readonly ref struct PointTileHeap
-{
-    private readonly PointTileTraversalScratch _scratch;
-
-    internal PointTileHeap(PointTileTraversalScratch scratch) => _scratch = scratch;
-
-    public void Push(int layer, int index, float depth, float screenArea)
-        => _scratch.Push(layer, index, depth, screenArea);
-
-    public bool TryPop(out int layer, out int index, out float depth, out float screenArea)
-        => _scratch.TryPop(out layer, out index, out depth, out screenArea);
+    internal readonly record struct PointTileHeapEntry(int Layer, int Index, float Depth, float ScreenArea);
 }

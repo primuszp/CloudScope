@@ -47,42 +47,19 @@ public sealed class CrossSectionGripTarget : ITransactionalGripTarget
     {
         SectionDefinition section = Section;
         Vector3 n = section.Normal * (section.Width * 0.5f);
-        return SegmentDistance(camera, section.Start, section.End, mouseX, mouseY) <= 8f
-            || SegmentDistance(camera, section.Start + n, section.End + n, mouseX, mouseY) <= 8f
-            || SegmentDistance(camera, section.Start - n, section.End - n, mouseX, mouseY) <= 8f;
+        return GripHitTestSupport.SegmentDistance(camera, section.Start, section.End, mouseX, mouseY) <= 8f
+            || GripHitTestSupport.SegmentDistance(camera, section.Start + n, section.End + n, mouseX, mouseY) <= 8f
+            || GripHitTestSupport.SegmentDistance(camera, section.Start - n, section.End - n, mouseX, mouseY) <= 8f;
     }
 
     public int HitTestHandles(int mouseX, int mouseY, OrbitCamera camera, float threshold = 12f)
-    {
-        int best = -1;
-        float bestDistance = threshold;
-        foreach (GripDescriptor grip in Grips)
-        {
-            float distance = GripManipulator3D.PointHitDistance(grip, camera, mouseX, mouseY);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                best = grip.Index;
-            }
-        }
-        return best;
-    }
+        => GripHitTestSupport.Nearest(_grips, camera, mouseX, mouseY, threshold);
 
-    public GripDescriptor GetGrip(int handle) => TryGetGrip(handle, out GripDescriptor grip)
-        ? grip
-        : throw new ArgumentOutOfRangeException(nameof(handle));
+    public GripDescriptor GetGrip(int handle) => TryGetGrip(handle, out var grip)
+        ? grip : throw new ArgumentOutOfRangeException(nameof(handle));
 
     public bool TryGetGrip(int handle, out GripDescriptor grip)
-    {
-        foreach (GripDescriptor candidate in Grips)
-        {
-            if (candidate.Index != handle) continue;
-            grip = candidate;
-            return true;
-        }
-        grip = default;
-        return false;
-    }
+        => GripHitTestSupport.TryGet(_grips, handle, out grip);
 
     public void BeginHandleDrag(int handle, int mouseX, int mouseY, OrbitCamera camera)
     {
@@ -192,11 +169,4 @@ public sealed class CrossSectionGripTarget : ITransactionalGripTarget
 
     private static float HorizontalDistance(Vector3 a, Vector3 b) =>
         new Vector2(a.X - b.X, a.Y - b.Y).Length;
-
-    private static float SegmentDistance(OrbitCamera camera, Vector3 a, Vector3 b, int x, int y)
-    {
-        var (ax, ay, aBehind) = camera.WorldToScreen(a);
-        var (bx, by, bBehind) = camera.WorldToScreen(b);
-        return aBehind || bBehind ? float.MaxValue : GripInteractionMath.SegmentDistance(x, y, ax, ay, bx, by);
-    }
 }

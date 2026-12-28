@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using CloudScope.Loading;
 using CloudScope.Rendering;
@@ -52,7 +51,7 @@ namespace CloudScope.Platform.Metal.Rendering
                 device, MTLPixelFormat.BGRA8Unorm, MTLPixelFormat.Depth32Float, _context.SampleCount);
             _depthState = MetalShaderLibrary.CreateDepthState(device, depthWrite: true);
 
-            UploadClassPalette(device);
+            _classPaletteBuffer = MetalResources.CreateClassPalette(device);
 
             // Flush any data that arrived before the Metal device was ready.
             if (_pendingData is { } pendingData)
@@ -69,8 +68,7 @@ namespace CloudScope.Platform.Metal.Rendering
             _hasAttributes = data.HasAttributes;
             _hasSourceColors = data.HasSourceColors;
             _colorSource = data.ColorSource;
-            ReleasePointChunks();
-            ReleaseAttributeChunks();
+            ReleaseChunks();
 
             // Device not ready yet (called before Initialize / app.Run) — defer.
             if (_context.Device.NativePtr == IntPtr.Zero)
@@ -186,13 +184,11 @@ namespace CloudScope.Platform.Metal.Rendering
 
         public void Dispose()
         {
-            ReleasePointChunks();
-            ReleaseAttributeChunks();
-            MetalResources.Release(_classPaletteBuffer.NativePtr);
+            ReleaseChunks();
+            MetalResources.Release(ref _classPaletteBuffer);
             MetalResources.Release(_pipeline.NativePtr);
             MetalResources.Release(_attributePipeline.NativePtr);
             MetalResources.Release(_depthState.NativePtr);
-            _classPaletteBuffer = default;
             _pipeline = default;
             _attributePipeline = default;
             _depthState = default;
@@ -203,27 +199,6 @@ namespace CloudScope.Platform.Metal.Rendering
         }
 
         // ── Private ───────────────────────────────────────────────────────────────
-
-        /// <summary>
-        /// Storage mode for the cloud's buffers.
-        /// </summary>
-        /// <remarks>
-        /// On a unified-memory device the CPU and the GPU read the same pages, so a shared
-        /// buffer is written once; a managed one keeps a second copy on the GPU side and pays
-        /// for a synchronize after every write. At a hundred million points that second copy
-        /// is gigabytes of memory and seconds of load time for nothing.
-        /// </remarks>
-        private static MTLResourceOptions CloudStorageMode(MTLDevice device) =>
-            device.HasUnifiedMemory
-                ? MTLResourceOptions.ResourceStorageModeShared
-                : MTLResourceOptions.ResourceStorageModeManaged;
-
-        /// <summary>Publishes CPU writes to the GPU; only a managed buffer needs telling.</summary>
-        private static void MarkUploaded(MTLDevice device, MTLBuffer buffer, ulong byteSize)
-        {
-            if (!device.HasUnifiedMemory)
-                buffer.DidModifyRange(new SharpMetal.Foundation.NSRange { location = 0, length = byteSize });
-        }
 
         private unsafe void UploadToGpu(PointCloudRenderData data, int residentCount, int[]? uploadOrder)
         {
@@ -240,10 +215,10 @@ namespace CloudScope.Platform.Metal.Rendering
                 int count = PointRenderUploadBuilder.GetChunkPointCount(residentCount, chunk, PointsPerChunk);
                 ulong byteSize = (ulong)(count * PointStride);
 
-                var buffer = MetalResources.AllocateBuffer(device, byteSize, CloudStorageMode(device));
+                var buffer = MetalResources.AllocateBuffer(device, byteSize, MetalResources.CloudStorageMode(device));
                 var destination = new Span<GpuPointVertex>(buffer.Contents.ToPointer(), count);
                 PointRenderUploadBuilder.FillPoints(data, destination, pointOffset, uploadOrder);
-                MarkUploaded(device, buffer, byteSize);
+                MetalResources.MarkUploaded(device, buffer, 0, byteSize);
 
                 _pointChunks[chunk] = buffer;
                 _chunkCounts[chunk] = count;
@@ -265,50 +240,21 @@ namespace CloudScope.Platform.Metal.Rendering
                 int count = PointRenderUploadBuilder.GetChunkPointCount(residentCount, chunk, PointsPerChunk);
                 ulong byteSize = (ulong)(count * AttributeStride);
 
-                var buffer = MetalResources.AllocateBuffer(device, byteSize, CloudStorageMode(device));
+                var buffer = MetalResources.AllocateBuffer(device, byteSize, MetalResources.CloudStorageMode(device));
                 var dst = (GpuPointAttribute*)buffer.Contents.ToPointer();
                 PointRenderAttributeBuilder.Fill(
                     data, new Span<GpuPointAttribute>(dst, count), pointOffset, uploadOrder);
 
-                MarkUploaded(device, buffer, byteSize);
+                MetalResources.MarkUploaded(device, buffer, 0, byteSize);
                 _attributeChunks[chunk] = buffer;
             }
         }
 
-        private unsafe void UploadClassPalette(MTLDevice device)
+        private void ReleaseChunks()
         {
-            const int PaletteSize = 256;
-            ulong byteSize = (ulong)(PaletteSize * Unsafe.SizeOf<MetalPaletteColor>());
-            _classPaletteBuffer = MetalResources.AllocateBuffer(device, byteSize, MTLResourceOptions.ResourceStorageModeManaged);
-            var dst = (MetalPaletteColor*)_classPaletteBuffer.Contents.ToPointer();
-            for (int i = 0; i < PaletteSize; i++)
-            {
-                var color = ClassColorPalette.GetColor((byte)i);
-                dst[i] = new MetalPaletteColor(color.X, color.Y, color.Z);
-            }
-
-            _classPaletteBuffer.DidModifyRange(new SharpMetal.Foundation.NSRange { location = 0, length = byteSize });
-        }
-
-        private void ReleasePointChunks()
-        {
-            foreach (var chunk in _pointChunks)
-            {
-                if (chunk.NativePtr != IntPtr.Zero)
-                    MetalResources.Release(chunk.NativePtr);
-            }
-            _pointChunks = Array.Empty<MTLBuffer>();
-            _chunkCounts = Array.Empty<int>();
-        }
-
-        private void ReleaseAttributeChunks()
-        {
-            foreach (var chunk in _attributeChunks)
-            {
-                if (chunk.NativePtr != IntPtr.Zero)
-                    MetalResources.Release(chunk.NativePtr);
-            }
-            _attributeChunks = Array.Empty<MTLBuffer>();
+            MetalResources.Release(ref _pointChunks);
+            MetalResources.Release(ref _attributeChunks);
+            _chunkCounts = [];
         }
     }
 }

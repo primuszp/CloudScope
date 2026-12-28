@@ -213,13 +213,13 @@ public sealed partial class ViewerController
         }
         else
         {
-            _document.SetDisplayName(_document.Layers.Count == 0 ? "" : _document.Layers.Count == 1 ? _document.Layers[0].Name : $"{_document.Layers.Count} layers");
+            _document.UpdateLayerName();
             _cloudRadius = _document.Layers.Count == 0 ? 50 : LayerRadius();
         }
         _selection.RestoreProject(prepared.Streamed, prepared.Annotations);
         LabelRegistry.LoadFrom(prepared.State.Definitions);
-        foreach (var line in prepared.State.Polylines) AddPolyline(line, select: false);
-        foreach (var line in prepared.State.PlanarPolylines) AddPlanarPolyline(line, select: false);
+        foreach (var line in prepared.State.Polylines) _document.Editor.Add(line);
+        foreach (var line in prepared.State.PlanarPolylines) _document.Editor.Add(line);
         _document.Sections.Replace(prepared.State.Sections, prepared.State.ActiveSectionId);
         _document.Measurements.Replace(prepared.State.Measurements);
         SetCrossSectionState(_document.Sections.Active);
@@ -232,7 +232,6 @@ public sealed partial class ViewerController
     {
         _viewportLayout = (ViewportLayoutKind)w.Layout; _previousViewportLayout = (ViewportLayoutKind)w.PreviousLayout;
         _auxiliaryViewportView = (ViewportViewKind)w.AuxiliaryView; _activeViewportIndex = w.ActiveViewport;
-        _forceAuxiliaryViewRefresh = false;
         UpdateViewportLayout();
         for (int i = 0; i < _viewports.Length; i++)
         {

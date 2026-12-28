@@ -40,43 +40,20 @@ public sealed class PolylineGripTarget : ITransactionalGripTarget
         {
             Vector3 a = vertices[segment];
             Vector3 b = vertices[(segment + 1) % vertices.Length];
-            var (ax, ay, ab) = camera.WorldToScreen(a);
-            var (bx, by, bb) = camera.WorldToScreen(b);
-            if (!ab && !bb && GripInteractionMath.SegmentDistance(mouseX, mouseY, ax, ay, bx, by) <= 8f)
+            if (GripHitTestSupport.SegmentDistance(camera, a, b, mouseX, mouseY) <= 8f)
                 return true;
         }
         return false;
     }
 
     public int HitTestHandles(int mouseX, int mouseY, OrbitCamera camera, float threshold = 12f)
-    {
-        int best = -1;
-        float bestDistance = threshold;
-        foreach (GripDescriptor grip in Grips)
-        {
-            float distance = GripManipulator3D.PointHitDistance(grip, camera, mouseX, mouseY);
-            if (distance >= bestDistance) continue;
-            bestDistance = distance;
-            best = grip.Index;
-        }
-        return best;
-    }
+        => GripHitTestSupport.Nearest(_grips, camera, mouseX, mouseY, threshold);
 
-    public GripDescriptor GetGrip(int handle) => TryGetGrip(handle, out GripDescriptor grip)
-        ? grip
-        : throw new ArgumentOutOfRangeException(nameof(handle));
+    public GripDescriptor GetGrip(int handle) => TryGetGrip(handle, out var grip)
+        ? grip : throw new ArgumentOutOfRangeException(nameof(handle));
 
     public bool TryGetGrip(int handle, out GripDescriptor grip)
-    {
-        foreach (GripDescriptor candidate in Grips)
-        {
-            if (candidate.Index != handle) continue;
-            grip = candidate;
-            return true;
-        }
-        grip = default;
-        return false;
-    }
+        => GripHitTestSupport.TryGet(_grips, handle, out grip);
 
     public void BeginHandleDrag(int handle, int mouseX, int mouseY, OrbitCamera camera)
     {

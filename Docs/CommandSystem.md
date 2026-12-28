@@ -108,9 +108,15 @@ a writer pointing at the field that already exists, so it cannot drift from what
 actually doing. `SETVAR` and `GETVAR` read and write it, `SETVAR ? *` lists it, and the
 convenience commands (`POINTSIZE`, `COLORBY`, `PROJECTION`) write through the same setters.
 
-Registered today: `PDSIZE`, `PERSPECTIVE`, `COLORSOURCE`, `VPORTLAYOUT`, `VIEWNAME`,
+Registered today: `PDSIZE`, `LINEWIDTH`, `LINETYPE`, `PERSPECTIVE`, `COLORSOURCE`, `VPORTLAYOUT`, `VIEWNAME`,
 `SELMODE`, `SELTOOL`, `CLABEL`, `CINSTANCE`, `PTMAX`, `PTRESIDENT`, `RENDERBACKEND`,
 `SOURCENAME`, `LOADEDPOINTS`, `VISIBLEPOINTS`, `FPS`, `LABELCOUNT`.
+
+`SETVAR LINEWIDTH 2.5` sets the screen width of drawing polylines in pixels (0.1–32,
+default 2). `SETVAR LINETYPE DashDot` selects a pattern. Choices are `Solid` (default),
+`Dashed`, `Dotted`, `DashDot` and `DashDotDot`. These session settings affect existing
+and new polylines. They leave the survey geometry, PLINE widths and exported coordinates
+unchanged. The cursor preview keeps its own dashed pattern.
 
 ## Undo
 

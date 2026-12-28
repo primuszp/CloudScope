@@ -107,7 +107,7 @@ namespace CloudScope.Platform.Metal.Rendering
             // Every encoded Metal draw must retain its own vertex contents until the
             // command buffer completes. Reusing one buffer here made rotation rings
             // and arrow handles display the last uploaded line series repeatedly.
-            MTLBuffer dynamicBuffer = UploadDynamic(vertices);
+            MTLBuffer dynamicBuffer = Renderer.CreateFrameBuffer(vertices);
             Renderer.Draw(dynamicBuffer, vertexCount, primitive, Matrix4.Identity, color, depthTest: false,
                 lineWidthPixels: lineWidthPixels);
         }
@@ -124,17 +124,15 @@ namespace CloudScope.Platform.Metal.Rendering
             if (pointCount < 3)
                 return;
 
-            MTLBuffer segments = UploadDynamic(
+            MTLBuffer segments = Renderer.CreateFrameBuffer(
                 PolylineRenderGeometry.BuildSegmentInstances(points, pointCount, closed: true));
-            MTLBuffer joins = UploadDynamic(
+            MTLBuffer joins = Renderer.CreateFrameBuffer(
                 PolylineRenderGeometry.BuildJoinInstances(points, pointCount, closed: true));
             Renderer.DrawJoinedLine(
                 segments, PolylineRenderGeometry.SegmentCount(pointCount, closed: true),
                 joins, PolylineRenderGeometry.JoinCount(pointCount, closed: true),
                 mvp, color, depthTest, lineWidthPixels, occludedOnly);
         }
-
-        private MTLBuffer UploadDynamic(float[] vertices) => Renderer.CreateFrameBuffer(vertices);
 
         public virtual void Dispose()
         {
@@ -177,8 +175,6 @@ namespace CloudScope.Platform.Metal.Rendering
 
         private MTLBuffer _edgeBuffer;
         private MTLBuffer _faceBuffer;
-        private MTLBuffer _placementFillBuffer;
-        private MTLBuffer _placementLineBuffer;
         private readonly float[] _ringBuf = new float[SmoothRingSegments * 3];
 
         public override void Render(IRenderFrameData frameData, ISelectionTool tool, Matrix4 view, Matrix4 proj, OrbitCamera camera)
@@ -208,20 +204,20 @@ namespace CloudScope.Platform.Metal.Rendering
             float nx1 = Math.Max(x0, x1) / (float)viewportWidth  * 2f - 1f;
             float ny0 = 1f - Math.Max(y0, y1) / (float)viewportHeight * 2f;
             float ny1 = 1f - Math.Min(y0, y1) / (float)viewportHeight * 2f;
-            Renderer.UpdateBuffer(ref _placementFillBuffer, new[]
+            MTLBuffer fill = Renderer.CreateFrameBuffer(new[]
             {
                 nx0,ny0,0f, nx1,ny0,0f, nx1,ny1,0f,
                 nx0,ny0,0f, nx1,ny1,0f, nx0,ny1,0f,
             });
-            Renderer.Draw(_placementFillBuffer, 6, MTLPrimitiveType.Triangle,
+            Renderer.Draw(fill, 6, MTLPrimitiveType.Triangle,
                 Matrix4.Identity, new Vector4(0f, 0.78f, 1f, 0.12f), depthTest: false);
 
-            Renderer.UpdateBuffer(ref _placementLineBuffer, new[]
+            MTLBuffer line = Renderer.CreateFrameBuffer(new[]
             {
                 nx0,ny0,0f, nx1,ny0,0f, nx1,ny0,0f, nx1,ny1,0f,
                 nx1,ny1,0f, nx0,ny1,0f, nx0,ny1,0f, nx0,ny0,0f,
             });
-            Renderer.Draw(_placementLineBuffer, 8, MTLPrimitiveType.Line,
+            Renderer.Draw(line, 8, MTLPrimitiveType.Line,
                 Matrix4.Identity, new Vector4(0f, 0.82f, 1f, 0.9f), depthTest: false,
                 lineWidthPixels: 1.5f);
         }
@@ -230,8 +226,6 @@ namespace CloudScope.Platform.Metal.Rendering
         {
             MetalResources.Release(ref _edgeBuffer);
             MetalResources.Release(ref _faceBuffer);
-            MetalResources.Release(ref _placementFillBuffer);
-            MetalResources.Release(ref _placementLineBuffer);
             base.Dispose();
         }
 

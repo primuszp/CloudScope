@@ -18,7 +18,8 @@ LAS3 = np.dtype([("X", "<i4", 3), ("I", "<u2"), ("f", "u1"), ("c", "u1"), ("a", 
 
 def las_parts(folder):
     for path in sorted(folder.glob("*.las")):
-        head = path.read_bytes()[:375] if path.stat().st_size < 375 else open(path, "rb").read(375)
+        with path.open("rb") as stream:
+            head = stream.read(375)
         offset, count = struct.unpack_from("<I", head, 96)[0], struct.unpack_from("<I", head, 107)[0]
         if head[104] != 3 or struct.unpack_from("<H", head, 105)[0] != 34:
             raise ValueError(f"{path} is not LAS point format 3")

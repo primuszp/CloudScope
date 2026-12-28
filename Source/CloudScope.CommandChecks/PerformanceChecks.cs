@@ -3,6 +3,9 @@ using System.Text.Json;
 using CloudScope;
 using CloudScope.Commands;
 using CloudScope.Drawing;
+using CloudScope.Labeling;
+using CloudScope.Sections;
+using CloudScope.Selection;
 using CloudScope.Rendering;
 using CloudScope.Loading;
 using OpenTK.Mathematics;
@@ -11,6 +14,24 @@ internal static class PerformanceChecks
 {
     public static void Run(Action<string, bool, string> check)
     {
+        var runtime = new CommandRuntime(new object(), new ReviewProbe());
+        var editor = new SceneEditor();
+        int displayLength = ColorSource.Height.ToDisplayName().Length;
+        long uiBefore = GC.GetAllocatedBytesForCurrentThread();
+        int entries = 0;
+        for (int i = 0; i < 100; i++)
+            entries += runtime.Commands.Count + editor.Sections.Items.Count + editor.Measurements.Items.Count + ColorSource.Height.ToDisplayName().Length;
+        long uiBytes = GC.GetAllocatedBytesForCurrentThread() - uiBefore;
+        check("Repeated command, catalog and color lookups reuse their read-only views",
+            entries == 100 * (runtime.Commands.Count + displayLength) && uiBytes < 1024, uiBytes.ToString());
+        var path = new PlanarPolyline(1, "Taper", Vector3.Zero, Vector3.UnitX, Vector3.UnitY,
+            Enumerable.Range(0, 1000).Select(i => new PlanarPolylineVertex(new(i, 0), 0, 2, 4)).ToArray());
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var edges = PlanarPolylineGeometry.TessellateWidthEdges(path);
+        long edgeBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        check("Tapered strokes share a single centre path and keep incoming widths at joints",
+            edges.Left.Length == 1000 && edges.Left[0].Y == 1 && edges.Right[1].Y == -2
+            && edges.Left[^1].Y == 2 && edgeBytes < 80_000, edgeBytes.ToString());
         const int pointCount = 100_000, selectedCount = pointCount / 2;
         var source = Enumerable.Range(0, pointCount).Select(i => new PointData { Z = i }).ToArray();
         var data = new PointCloudDataset(source, pointCount, pointCount, false, 1,
@@ -46,10 +67,30 @@ internal static class PerformanceChecks
         }
         check("Undo history evicts old groups within its memory budget", undo.Depth == 2 && undo.EstimatedRetainedBytes == 1024 && notices == 1, "");
         check("Retained undo and redo remain coherent after eviction", undo.Undo(3) == 2 && value == 1 && undo.Redo(2) == 2 && value == 3, "");
-        var labels = new CloudScope.Labeling.LabelManager(trackLocalHistory: false);
+        undo.SetMark();
+        undo.BeginMark("Large edit");
+        undo.Record(new DelegateUndoAction("First", () => { }, () => { }, long.MaxValue));
+        undo.Record(new DelegateUndoAction("Second", () => { }, () => { }, 1));
+        bool overflow = false;
+        try { undo.Commit(); } catch (OverflowException) { overflow = true; }
+        check("An oversized undo group is evicted atomically without overflowing the memory total",
+            !overflow && undo.Depth == 0 && undo.Back() == 0 && notices == 2, "");
+        undo.Clear();
+        var labels = new LabelManager(trackLocalHistory: false);
         labels.ActionRecorded += undo.Record;
         labels.ApplyLabel([0, 1, 2], "Tree");
         check("Viewer label changes use only the common bounded history", !labels.Undo(), "");
+        var original = Enumerable.Range(0, 1000).ToDictionary(i => i, i => new PointAnnotation("Tree", i));
+        labels.LoadFromAnnotations(original);
+        undo.Clear();
+        var replacement = new Dictionary<int, PointAnnotation>(original) { [4] = new("Ground", null), [1000] = new("Tree", 7) };
+        replacement.Remove(6);
+        labels.ReplaceAnnotations(replacement);
+        labels.ReplaceAnnotations(replacement);
+        check("Sparse label import retains one undo group for only the changed indices",
+            undo.Depth == 1 && undo.Undo() == 1 && !labels.HasUnsavedChanges && labels.Count == original.Count &&
+            original.All(p => labels.GetAnnotation(p.Key) == p.Value) && undo.Redo() == 1 && labels.HasUnsavedChanges &&
+            labels.Count == replacement.Count && replacement.All(p => labels.GetAnnotation(p.Key) == p.Value), "");
         int freed = 0;
         using (var pool = new FrameResourcePool<byte[]>(n => new byte[n], a => a.Length, _ => freed++, maximumCachedBytes: 64))
         {
@@ -60,6 +101,26 @@ internal static class PerformanceChecks
         }
         check("Bounded GPU cache releases each resource once", freed == 10, "");
         var line = Fixture(50);
+        IGripTarget[] targets = [new PlanarPolylineGripTarget(line),
+            new PolylineGripTarget(new(2, "3D", [Vector3.Zero, Vector3.One], true)),
+            new CrossSectionGripTarget(new(3, "Section", Vector3.Zero, Vector3.UnitX, 2))];
+        long gripStart = GC.GetAllocatedBytesForCurrentThread();
+        bool consistent = true;
+        foreach (var target in targets)
+        {
+            consistent &= !target.TryGetGrip(-1, out _) && !target.TryGetGrip(target.Grips.Count, out _);
+            for (int i = 0; i < target.Grips.Count; i++)
+                consistent &= target.TryGetGrip(i, out var grip) && grip == target.Grips[i] && grip.Index == i;
+        }
+        long gripBytes = GC.GetAllocatedBytesForCurrentThread() - gripStart;
+        check("Drawing and section handles resolve directly without per-grip allocations", consistent && gripBytes < 1024, gripBytes.ToString());
+        long parseStart = GC.GetAllocatedBytesForCurrentThread();
+        bool valid = true;
+        for (int i = 0; i < 100; i++)
+            valid &= PromptPointStep.TryParsePoint(" @ 1, -2, 3 ", Vector3.One, 0, out var point) && point == new Vector3(2, -1, 4);
+        long parseBytes = GC.GetAllocatedBytesForCurrentThread() - parseStart;
+        check("Scripted coordinates avoid per-point arrays and reject trailing fields",
+            valid && parseBytes < 1024 && !PromptPointStep.TryParsePoint("1,2,3,4", out _), parseBytes.ToString());
         var cache = new PolylineGeometryCache();
         for (int frame = 0; frame < 10; frame++)
         {

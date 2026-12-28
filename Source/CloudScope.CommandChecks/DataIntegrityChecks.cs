@@ -8,6 +8,13 @@ internal static class DataIntegrityChecks
 {
     public static void Run(Action<string, bool, string> check)
     {
+        var registry = new LabelRegistry(seedDefaults: false);
+        registry.Define("Tree", 5);
+        registry.Define("Road", 11);
+        registry.LoadFrom(registry.Definitions.Where(d => d.Code == 5));
+        check("Label definitions can be reloaded from a filtered view of the same registry",
+            registry.Definitions.Count == 1 && registry.CodeFor("Tree") == 5, "");
+
         DirectoryInfo temp = Directory.CreateTempSubdirectory("cloudscope-integrity-");
         try
         {

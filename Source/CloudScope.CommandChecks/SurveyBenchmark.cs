@@ -42,7 +42,10 @@ internal static class SurveyBenchmark
         sourceCount = store.Header.PointCount;
         if (sourceCount == 0) throw new InvalidDataException("The survey is empty.");
         var roots = PointTileVolumeQuery.FindRoots(store.Nodes);
-        var first = new GpuPointVertex[1]; store.ReadPoints(0, first);
+        // Parallel chunks finish in any order. Anchor the query in the same spatial cell across builds.
+        var anchor = store.Nodes.Where(n => n.PointCount > 0).MinBy(n => (n.Level, n.MinX, n.MinY, n.MinZ));
+        var first = new GpuPointVertex[1];
+        store.ReadPoints(anchor.PointOffset, first);
         var h = store.Header;
         var half = new Vector3((float)(h.MaxX - h.MinX), (float)(h.MaxY - h.MinY), (float)(h.MaxZ - h.MinZ)) * .01f;
         half = Vector3.ComponentMax(half, new Vector3(.01f));

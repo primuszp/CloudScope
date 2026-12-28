@@ -18,62 +18,78 @@ public static class GripOverlayGeometry
         float displayScale = 1f)
     {
         int count = Math.Min(grips.Count, vertices.Length / FloatsPerGrip);
-        Span<Vector3> shape = stackalloc Vector3[VerticesPerGrip];
         for (int i = 0; i < count; i++)
         {
             GripDescriptor grip = grips[i];
-            float logicalToPhysical = float.IsFinite(displayScale) && displayScale > 0f
-                ? displayScale : 1f;
-            float radius = MathF.Max(
-                camera.WorldUnitsPerPixel(grip.Position) * RadiusPixels * logicalToPhysical,
-                0.00001f);
-            (Vector3 right, Vector3 up) = GripAxes(camera, radius);
-
-            if (grip.Kind == GripKind.Center)
-            {
-                for (int segment = 0; segment < 8; segment++)
-                {
-                    float a0 = segment * MathF.PI / 4f;
-                    float a1 = (segment + 1) * MathF.PI / 4f;
-                    shape[segment * 2] = grip.Position
-                        + right * MathF.Cos(a0) + up * MathF.Sin(a0);
-                    shape[segment * 2 + 1] = grip.Position
-                        + right * MathF.Cos(a1) + up * MathF.Sin(a1);
-                }
-            }
-            else if (grip.Kind is GripKind.Endpoint or GripKind.Midpoint or GripKind.CornerResize
-                or GripKind.WidthResize or GripKind.Direction or GripKind.Quadrant)
-            {
-                Vector3 top = grip.Position + up;
-                Vector3 rightPoint = grip.Position + right;
-                Vector3 bottom = grip.Position - up;
-                Vector3 leftPoint = grip.Position - right;
-                WriteEdge(shape, 0, top, rightPoint);
-                WriteEdge(shape, 1, rightPoint, bottom);
-                WriteEdge(shape, 2, bottom, leftPoint);
-                WriteEdge(shape, 3, leftPoint, top);
-                FillDegenerate(shape, 8, grip.Position);
-            }
-            else
-            {
-                // Fallback handles retain a square marker; point and resize grips above
-                // share the same diamond geometry across polylines and selection tools.
-                Vector3 a = grip.Position - right + up;
-                Vector3 b = grip.Position + right + up;
-                Vector3 c = grip.Position + right - up;
-                Vector3 d = grip.Position - right - up;
-                WriteEdge(shape, 0, a, b);
-                WriteEdge(shape, 1, b, c);
-                WriteEdge(shape, 2, c, d);
-                WriteEdge(shape, 3, d, a);
-                FillDegenerate(shape, 8, grip.Position);
-            }
-
-            int vertex = i * VerticesPerGrip;
-            for (int shapeVertex = 0; shapeVertex < shape.Length; shapeVertex++)
-                Write(vertices, vertex + shapeVertex, shape[shapeVertex]);
+            FillMarker(grip.Position, grip.Kind, camera, vertices.Slice(i * FloatsPerGrip, FloatsPerGrip), displayScale);
         }
         return count;
+    }
+
+    internal static void FillSnapMarker(ObjectSnapResult snap, OrbitCamera camera, float[] vertices, float displayScale = 1f)
+    {
+        GripKind kind = snap.Kind switch
+        {
+            ObjectSnapKind.Midpoint => GripKind.Midpoint,
+            ObjectSnapKind.Quadrant => GripKind.Quadrant,
+            ObjectSnapKind.Center => GripKind.Center,
+            _ => GripKind.Endpoint
+        };
+        FillMarker(snap.Position, kind, camera, vertices, displayScale);
+    }
+
+    private static void FillMarker(Vector3 position, GripKind kind, OrbitCamera camera, Span<float> vertices, float displayScale)
+    {
+        Span<Vector3> shape = stackalloc Vector3[VerticesPerGrip];
+        float logicalToPhysical = float.IsFinite(displayScale) && displayScale > 0f
+            ? displayScale : 1f;
+        float radius = MathF.Max(
+            camera.WorldUnitsPerPixel(position) * RadiusPixels * logicalToPhysical,
+            0.00001f);
+        (Vector3 right, Vector3 up) = GripAxes(camera, radius);
+
+        if (kind == GripKind.Center)
+        {
+            for (int segment = 0; segment < 8; segment++)
+            {
+                float a0 = segment * MathF.PI / 4f;
+                float a1 = (segment + 1) * MathF.PI / 4f;
+                shape[segment * 2] = position
+                    + right * MathF.Cos(a0) + up * MathF.Sin(a0);
+                shape[segment * 2 + 1] = position
+                    + right * MathF.Cos(a1) + up * MathF.Sin(a1);
+            }
+        }
+        else if (kind is GripKind.Endpoint or GripKind.Midpoint or GripKind.CornerResize
+            or GripKind.WidthResize or GripKind.Direction or GripKind.Quadrant)
+        {
+            Vector3 top = position + up;
+            Vector3 rightPoint = position + right;
+            Vector3 bottom = position - up;
+            Vector3 leftPoint = position - right;
+            WriteEdge(shape, 0, top, rightPoint);
+            WriteEdge(shape, 1, rightPoint, bottom);
+            WriteEdge(shape, 2, bottom, leftPoint);
+            WriteEdge(shape, 3, leftPoint, top);
+            shape[8..].Fill(position);
+        }
+        else
+        {
+            // Fallback handles retain a square marker; point and resize grips above
+            // share the same diamond geometry across polylines and selection tools.
+            Vector3 a = position - right + up;
+            Vector3 b = position + right + up;
+            Vector3 c = position + right - up;
+            Vector3 d = position - right - up;
+            WriteEdge(shape, 0, a, b);
+            WriteEdge(shape, 1, b, c);
+            WriteEdge(shape, 2, c, d);
+            WriteEdge(shape, 3, d, a);
+            shape[8..].Fill(position);
+        }
+
+        for (int i = 0; i < shape.Length; i++)
+            Write(vertices, i, shape[i]);
     }
 
     /// <summary>
@@ -117,10 +133,5 @@ public static class GripOverlayGeometry
     {
         shape[edge * 2] = start;
         shape[edge * 2 + 1] = end;
-    }
-
-    private static void FillDegenerate(Span<Vector3> shape, int start, Vector3 point)
-    {
-        for (int i = start; i < shape.Length; i++) shape[i] = point;
     }
 }

@@ -1,9 +1,7 @@
 using System;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
-using CloudScope.Store;
 
 namespace CloudScope.Rendering;
 
@@ -77,7 +75,8 @@ internal sealed class PointTileResidency : IDisposable
     private readonly BlockingCollection<PointTileCellKey> _requests =
         new(new ConcurrentQueue<PointTileCellKey>(), MaxPendingLoads);
     private readonly ConcurrentQueue<Loaded> _completed = new();
-    private readonly Queue<Quarantined> _quarantine = new();
+    // Evicted entries own their pages until the last frame using them finishes.
+    private readonly Queue<Entry> _quarantine = new();
     private readonly Thread _loader;
     private readonly CancellationTokenSource _shutdown = new();
 
@@ -102,6 +101,14 @@ internal sealed class PointTileResidency : IDisposable
 
     public int FreePageCount => _pages.FreePageCount;
 
+    public void PrepareFrame(long sequence, long completedSequence)
+    {
+        _frame = sequence;
+        _completedFrame = completedSequence;
+        ReleaseQuarantinedPages();
+        PumpCompletedLoads();
+    }
+
     /// <summary>
     /// Takes this frame's visible cells and emits the draw ranges for those already resident,
     /// queueing the rest. Cells not named here become eviction candidates.
@@ -112,14 +119,6 @@ internal sealed class PointTileResidency : IDisposable
     /// pages go to the GPU in a single call instead of one per run of neighbouring cells.
     /// </param>
     /// <returns>How many batches were filled.</returns>
-    public void PrepareFrame(long sequence, long completedSequence)
-    {
-        _frame = sequence;
-        _completedFrame = completedSequence;
-        ReleaseQuarantinedPages();
-        PumpCompletedLoads();
-    }
-
     public int BeginFrame(
         ReadOnlySpan<PointTileVisit> visible,
         Span<PointDrawRange> destination,
@@ -179,7 +178,7 @@ internal sealed class PointTileResidency : IDisposable
     /// <summary>Returns pages the GPU can no longer be reading to the free list.</summary>
     private void ReleaseQuarantinedPages()
     {
-        while (_quarantine.TryPeek(out Quarantined oldest) && oldest.FreedFrame <= _completedFrame)
+        while (_quarantine.TryPeek(out Entry oldest) && oldest.LastUsedFrame <= _completedFrame)
         {
             _pages.Free(_quarantine.Dequeue().Pages);
         }
@@ -237,7 +236,7 @@ internal sealed class PointTileResidency : IDisposable
                         remaining -= pointsOnPage;
                     }
 
-                    _resident[loaded.Key] = new Entry(pages, pageCount, data.Count, _frame);
+                    _resident[loaded.Key] = new Entry(pages, data.Count, _frame);
                     uploaded += pageCount;
                 }
                 catch (Exception error)
@@ -297,7 +296,7 @@ internal sealed class PointTileResidency : IDisposable
     private void Evict(PointTileCellKey key)
     {
         if (_resident.Remove(key, out Entry entry))
-            _quarantine.Enqueue(new Quarantined(entry.Pages.AsSpan(0, entry.PageCount).ToArray(), entry.LastUsedFrame));
+            _quarantine.Enqueue(entry);
     }
 
     private int QuarantinedPageCount
@@ -305,7 +304,7 @@ internal sealed class PointTileResidency : IDisposable
         get
         {
             int count = 0;
-            foreach (Quarantined entry in _quarantine)
+            foreach (Entry entry in _quarantine)
                 count += entry.Pages.Length;
             return count;
         }
@@ -356,20 +355,17 @@ internal sealed class PointTileResidency : IDisposable
         _failed.Clear();
 
         foreach (Entry entry in _resident.Values)
-            _pages.Free(entry.Pages.AsSpan(0, entry.PageCount));
+            _pages.Free(entry.Pages);
         _resident.Clear();
 
-        while (_quarantine.TryDequeue(out Quarantined quarantined))
+        while (_quarantine.TryDequeue(out Entry quarantined))
             _pages.Free(quarantined.Pages);
 
         _requests.Dispose();
         _shutdown.Dispose();
     }
 
-    /// <summary>Pages freed at <paramref name="FreedFrame"/>, not yet safe to reuse.</summary>
-    private readonly record struct Quarantined(int[] Pages, long FreedFrame);
-
-    private readonly record struct Entry(int[] Pages, int PageCount, int PointCount, long LastUsedFrame);
+    private readonly record struct Entry(int[] Pages, int PointCount, long LastUsedFrame);
 
     private readonly record struct Loaded(
         PointTileCellKey Key, PointTileCellData? Data, Exception? Error);

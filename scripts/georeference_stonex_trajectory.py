@@ -34,7 +34,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from check_stonex_trajectory import REFERENCE, read_estimate
 from diagnose_stonex_motion_tilt import read_gnss
-from match_stonex_targets import gga
+from match_stonex_targets import dated_gga, gga
 from stonex_eov import wgs84_to_eov
 
 HEADER = "unix_time_utc,x_m,y_m,z_m,qx,qy,qz,qw"
@@ -43,16 +43,9 @@ GPS_EPOCH, WEEK, LEAP = 315964800, 7 * 86400, 18
 
 def read_fixes(survey):
     nav, = survey.glob("*_Rtk.dfnav")
-    rmc = read_gnss(nav)[:, 0]
-    fixes = gga(nav)
-    if rmc[-1] - rmc[0] >= 86400:
-        raise ValueError("Expected a survey shorter than a day")
-    # GGA carries no date. Join the fixes to valid RMC epochs on the same UTC clock.
-    _, i, j = np.intersect1d(np.round(rmc % 86400, 3), np.round(fixes[:, 0], 3), return_indices=True)
-    order = np.argsort(rmc[i])
-    i, j = i[order], j[order]
-    east, north = wgs84_to_eov(fixes[j, 1], fixes[j, 2])[:2]
-    return rmc[i], np.column_stack([east, north, fixes[j, 3]]), fixes[j, 5]
+    times, fixes = dated_gga(read_gnss(nav)[:, 0], gga(nav))
+    east, north = wgs84_to_eov(fixes[:, 1], fixes[:, 2])[:2]
+    return times, np.column_stack([east, north, fixes[:, 3]]), fixes[:, 5]
 
 
 class Track:
@@ -150,16 +143,33 @@ def solve(track, fix_t, fix_xyz, use_fix, plates, args):
     knots = np.arange(track.t[0], track.t[-1] + args.knot_seconds, args.knot_seconds)
     knots[-1] = max(knots[-1], track.t[-1])
     k = len(knots)
-    estimate_bias = len(plates) >= 2
+    n_plates = len(plates)
+    estimate_bias = n_plates >= 2
     plate_t = np.array([p[0].mean() for p in plates])
     plate_truth = np.array([p[3] for p in plates]).reshape(-1, 3)
     dpsi = np.zeros(len(track.t))
     gw = use_fix.astype(float)
 
+    # Only the observations and their robust weights change between iterations.
+    a_fix = design(knots, fix_t)
+    fix_rows = a_fix[use_fix]
+    extra = int(estimate_bias)
+    if estimate_bias:
+        fix_rows = np.column_stack((fix_rows, np.ones(len(fix_rows))))
+    if n_plates:
+        plate_rows = np.hstack((design(knots, plate_t), np.zeros((n_plates, extra)))) / args.plate_sigma
+    prior = np.zeros((k - 2 + extra, k + extra))
+    for r in range(k - 2):
+        prior[r, r:r + 3] = (1, -2, 1)
+    prior[:k - 2] /= args.smooth_sigma
+    if estimate_bias:
+        prior[-1, -1] = 1 / 10.0  # Bound the bias on short routes.
+    prior_target = np.zeros(len(prior))
+
     def plate_local(sol):
         """Plate centre in the levelled local frame, including the turn of its lever arm by dpsi."""
         out = []
-        for (t, body, offset, _), tm in zip(plates, plate_t):
+        for t, body, offset, _ in plates:
             loc, rot = track.at(t)
             turn = Rotation.from_euler("z", np.interp(t, track.t, sol)[:, None])
             out.append((loc + turn.apply(rot.apply(body))).mean(0) + offset)
@@ -167,8 +177,8 @@ def solve(track, fix_t, fix_xyz, use_fix, plates, args):
 
     for _ in range(4):
         plocal = plate_local(dpsi)
-        if len(plates) >= 2:
-            psi, shift = rigid_fit(plocal, plate_truth, np.ones(len(plates)))
+        if estimate_bias:
+            psi, shift = rigid_fit(plocal, plate_truth, np.ones(n_plates))
         else:
             for _ in range(6):
                 psi, shift = rigid_fit(local_fix[use_fix], fix_xyz[use_fix], gw[use_fix])
@@ -176,31 +186,21 @@ def solve(track, fix_t, fix_xyz, use_fix, plates, args):
                 gw = use_fix * huber(np.hypot(r[:, 0], r[:, 1]), args.gnss_sigma * 1.5)
         rz = Rotation.from_euler("z", psi)
         # Linear drift and GNSS bias, per axis, with robust GNSS weights.
-        a_fix, a_plate = design(knots, fix_t), design(knots, plate_t)
-        diff = np.zeros((k - 2, k))
-        for r in range(k - 2):
-            diff[r, r:r + 3] = (1, -2, 1)
+        fix_delta = fix_xyz[use_fix] - rz.apply(local_fix[use_fix]) - shift
+        if n_plates:
+            plate_target = (plate_truth - rz.apply(plocal) - shift) / args.plate_sigma
         for _ in range(6):
             values, bias = np.zeros((k, 3)), np.zeros(3)
             for axis in range(3):
                 sigma_g = args.gnss_sigma * (2 if axis == 2 else 1)
                 wf = np.sqrt(gw[use_fix]) / sigma_g
-                af = a_fix[use_fix]
-                bcol_f = np.ones((len(af), 1)) if estimate_bias else np.zeros((len(af), 0))
-                blocks = [np.hstack([af, bcol_f]) * wf[:, None]]
-                targets = [(fix_xyz[use_fix, axis] - rz.apply(local_fix[use_fix])[:, axis] - shift[axis]) * wf]
-                if len(plates):
-                    bcol_p = np.zeros((len(plates), 1 if estimate_bias else 0))
-                    blocks.append(np.hstack([a_plate, bcol_p]) / args.plate_sigma)
-                    targets.append((plate_truth[:, axis] - rz.apply(plocal)[:, axis] - shift[axis]) / args.plate_sigma)
-                extra = 1 if estimate_bias else 0
-                blocks.append(np.hstack([diff, np.zeros((k - 2, extra))]) / args.smooth_sigma)
-                targets.append(np.zeros(k - 2))
-                if estimate_bias:  # weak prior keeps the bias bounded on short routes
-                    prior = np.zeros((1, k + 1))
-                    prior[0, -1] = 1 / 10.0
-                    blocks.append(prior)
-                    targets.append(np.zeros(1))
+                blocks = [fix_rows * wf[:, None]]
+                targets = [fix_delta[:, axis] * wf]
+                if n_plates:
+                    blocks.append(plate_rows)
+                    targets.append(plate_target[:, axis])
+                blocks.append(prior)
+                targets.append(prior_target)
                 x = np.linalg.lstsq(np.vstack(blocks), np.concatenate(targets), rcond=None)[0]
                 values[:, axis] = x[:k]
                 if estimate_bias:

@@ -50,18 +50,26 @@ public static class PlanarPolylineGeometry
     public static Vector3[] Tessellate(
         PlanarPolyline polyline,
         float maxAngleStepDegrees = DefaultMaxAngleStepDegrees)
-    {
-        if (polyline.Vertices.Length == 0)
-            return [];
+        => BuildPath(polyline, maxAngleStepDegrees).ToArray();
 
-        var points = new List<Vector3> { polyline.ToWorld(polyline.Vertices[0].Position) };
+    private static List<Vector3> BuildPath(PlanarPolyline polyline, float maxAngleStepDegrees, List<float>? widths = null)
+    {
+        if (polyline.Vertices.Length == 0) return [];
+        var points = new List<Vector3>(polyline.SegmentCount + 1) { polyline.ToWorld(polyline.Vertices[0].Position) };
+        widths?.Add(polyline.Vertices[0].StartWidth);
         for (int segment = 0; segment < polyline.SegmentCount; segment++)
         {
+            var start = polyline.Vertices[segment];
             int next = (segment + 1) % polyline.Vertices.Length;
-            AppendSegment(polyline, polyline.Vertices[segment], polyline.Vertices[next],
-                maxAngleStepDegrees, points);
+            int first = points.Count;
+            AppendSegment(polyline, start, polyline.Vertices[next], maxAngleStepDegrees, points);
+            if (widths == null) continue;
+            // Each joint already has the incoming segment's end width.
+            int steps = points.Count - first;
+            for (int i = 1; i <= steps; i++)
+                widths.Add(MathHelper.Lerp(start.StartWidth, start.EndWidth, (float)i / steps));
         }
-        return points.ToArray();
+        return points;
     }
 
     public static bool HasWidth(PlanarPolyline polyline) =>
@@ -129,24 +137,9 @@ public static class PlanarPolylineGeometry
         if (polyline.SegmentCount == 0)
             return ([], []);
 
-        var centers = new List<Vector3>();
-        var widths = new List<float>();
-        for (int segment = 0; segment < polyline.SegmentCount; segment++)
-        {
-            int next = (segment + 1) % polyline.Vertices.Length;
-            PlanarPolylineVertex start = polyline.Vertices[segment];
-            PlanarPolylineVertex end = polyline.Vertices[next];
-            var segmentPoints = new List<Vector3> { polyline.ToWorld(start.Position) };
-            AppendSegment(polyline, start, end, maxAngleStepDegrees, segmentPoints);
-            int first = segment == 0 ? 0 : 1;
-            for (int i = first; i < segmentPoints.Count; i++)
-            {
-                float t = segmentPoints.Count == 1 ? 0f : (float)i / (segmentPoints.Count - 1);
-                centers.Add(segmentPoints[i]);
-                widths.Add(MathHelper.Lerp(start.StartWidth, start.EndWidth, t));
-            }
-        }
-
+        var widths = new List<float>(polyline.SegmentCount + 1);
+        var centers = BuildPath(polyline, maxAngleStepDegrees, widths);
+        Vector3 normal = polyline.Normal;
         var left = new Vector3[centers.Count];
         var right = new Vector3[centers.Count];
         for (int i = 0; i < centers.Count; i++)
@@ -156,7 +149,7 @@ public static class PlanarPolylineGeometry
             Vector3 tangent = centers[next] - centers[previous];
             if (tangent.LengthSquared < 1e-10f) tangent = polyline.AxisX;
             tangent.Normalize();
-            Vector3 side = Vector3.Cross(polyline.Normal, tangent);
+            Vector3 side = Vector3.Cross(normal, tangent);
             if (side.LengthSquared < 1e-10f) side = polyline.AxisY;
             side.Normalize();
             Vector3 offset = side * (widths[i] * 0.5f);

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using CloudScope.Library;
 
@@ -76,12 +75,6 @@ public readonly record struct PointTileBuildOptions
 /// </remarks>
 public static class PointTileStoreBuilder
 {
-    /// <summary>Resolution of the survey grid, per axis.</summary>
-    private const int SurveyResolution = 128;
-
-    private const int SurveyCellCount = SurveyResolution * SurveyResolution * SurveyResolution;
-    private const int ReadBatchPoints = 1 << 18;
-
     public static PointTileBuildReport Build(string lasPath, string outputDirectory,
         PointTileBuildOptions options = default, IProgress<PointTileBuildProgress>? progress = null,
         CancellationToken cancellation = default)
@@ -140,13 +133,18 @@ public static class PointTileStoreBuilder
         var sourceReader = new LasPointStream(reader, bounds);
 
         var stage = Stopwatch.StartNew();
-        long[] surveyCounts = Survey(sourceReader, pointCount, progress, cancellation);
+        var surveyCounts = new long[ChunkPlan.SurveyCellCount];
+        sourceReader.ForEachBatch(PointTileBuildStage.Surveying, progress, cancellation, batch =>
+        {
+            foreach (ref readonly var point in batch)
+                surveyCounts[sourceReader.SurveyCell(point)]++;
+        });
         TimeSpan surveyTime = stage.Elapsed;
 
         stage.Restart();
         ChunkPlan plan = ChunkPlan.FromSurvey(surveyCounts, options.ChunkTargetPoints);
         long[] chunkCounts = Distribute(
-            sourceReader, pointCount, plan, scratch, options.WriteSourceIndices, progress, cancellation);
+            sourceReader, plan, scratch, options.WriteSourceIndices, progress, cancellation);
         TimeSpan distributeTime = stage.Elapsed;
 
         stage.Restart();
@@ -156,7 +154,7 @@ public static class PointTileStoreBuilder
         TimeSpan cellTime;
         TimeSpan writeTime;
         using (var writer = new PointTileStoreWriter(
-            outputDirectory, sourceReader.HasAttributes, options.WriteSourceIndices))
+            outputDirectory, hasAttributes: true, options.WriteSourceIndices))
         {
             written = BuildCells(plan, chunkCounts, scratch, bounds, options, writer, progress, cancellation);
             cellTime = stage.Elapsed;
@@ -187,31 +185,8 @@ public static class PointTileStoreBuilder
             surveyTime, distributeTime, cellTime, writeTime, total.Elapsed);
     }
 
-    private static long[] Survey(LasPointStream source, long pointCount, IProgress<PointTileBuildProgress>? progress, CancellationToken cancellation)
-    {
-        var counts = new long[SurveyCellCount];
-        var batch = new StorePoint[Math.Min(pointCount, ReadBatchPoints)];
-        long done = 0;
-        while (done < pointCount)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            int read = source.Read(done, batch);
-            if (read == 0)
-                break;
-
-            for (int i = 0; i < read; i++)
-                counts[source.SurveyCell(batch[i])]++;
-
-            done += read;
-            progress?.Report(new PointTileBuildProgress(PointTileBuildStage.Surveying, done, pointCount));
-        }
-
-        return counts;
-    }
-
     private static long[] Distribute(
         LasPointStream source,
-        long pointCount,
         ChunkPlan plan,
         string scratchDirectory,
         bool withSourceIndices,
@@ -223,26 +198,13 @@ public static class PointTileStoreBuilder
             for (int i = 0; i < writers.Length; i++)
                 writers[i] = new ChunkWriter(Path.Combine(scratchDirectory, $"chunk{i:D5}.bin"), withSourceIndices);
 
-            var batch = new StorePoint[Math.Min(pointCount, ReadBatchPoints)];
-            long done = 0;
-            while (done < pointCount)
+            source.ForEachBatch(PointTileBuildStage.Distributing, progress, cancellation, batch =>
             {
-                cancellation.ThrowIfCancellationRequested();
-                int read = source.Read(done, batch);
-                if (read == 0)
-                    break;
+                foreach (ref readonly var point in batch)
+                    writers[plan.ChunkOf(source.SurveyCell(point))].Add(point);
+            });
 
-                for (int i = 0; i < read; i++)
-                    writers[plan.ChunkOf(source.SurveyCell(batch[i]))].Add(batch[i]);
-
-                done += read;
-                progress?.Report(new PointTileBuildProgress(PointTileBuildStage.Distributing, done, pointCount));
-            }
-
-            var counts = new long[writers.Length];
-            for (int i = 0; i < writers.Length; i++)
-                counts[i] = writers[i].Count;
-            return counts;
+            return writers.Select(writer => writer.Count).ToArray();
         }
         finally
         {
@@ -261,14 +223,12 @@ public static class PointTileStoreBuilder
         IProgress<PointTileBuildProgress>? progress, CancellationToken cancellation)
     {
         long done = 0;
-        long total = 0;
-        foreach (long count in chunkCounts)
-            total += count;
+        long total = chunkCounts.Sum();
 
         // One chunk per core at a time: each build holds its chunk in memory, so the peak is
         // the chunk size times the degree of parallelism, not the size of the cloud.
-        var options2 = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2), CancellationToken = cancellation };
-        Parallel.For(0, plan.ChunkCount, options2, chunkIndex =>
+        var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2), CancellationToken = cancellation };
+        Parallel.For(0, plan.ChunkCount, parallelOptions, chunkIndex =>
         {
             if (chunkCounts[chunkIndex] == 0)
                 return;

@@ -36,6 +36,24 @@ internal static class LasChecks
                 check($"LAS format {format}: classification export preserves flags", (byte)updated.GetPoints().Single().Classification == 6 &&
                     updated.GetPoints().Single().ClassificationSynthetic, "");
             }
+            // A maximum stride crosses the raw read boundary after 512 points.
+            const int stride = ushort.MaxValue;
+            var wide = Fixture(0, 2, stride);
+            BinaryPrimitives.WriteUInt32LittleEndian(wide.AsSpan(107), 513);
+            using (var stream = File.Create(file))
+            {
+                stream.Write(wide);
+                stream.Position = 227 + 512 * stride;
+                stream.Write(wide.AsSpan(227));
+            }
+            using (var reader = new LasReader(file))
+            {
+                var buffer = new LasPoint[514];
+                buffer[513].X = -1;
+                check("LAS bulk decoding crosses a batch boundary without overwriting spare capacity",
+                    reader.FillBuffer(buffer) == 513 && buffer[511].X == 1000 && buffer[512].X == 1001 &&
+                    buffer[512].Z == reader.GetPoints().Last().Z && buffer[513].X == -1, "");
+            }
             foreach (ushort red in new ushort[] { 255, 65535 })
             {
                 var rgb = Fixture(2, 2, 26);

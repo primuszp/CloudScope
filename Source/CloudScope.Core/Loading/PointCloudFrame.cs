@@ -22,6 +22,13 @@ internal readonly record struct PointCloudFrame(double X, double Y, double Z, fl
         return new(x, y, z, (float)radius);
     }
 
+    public void SetPosition(ref PointData point, double x, double y, double z)
+    {
+        point.X = Local(x, X);
+        point.Y = Local(y, Y);
+        point.Z = Local(z, Z);
+    }
+
     public static float Local(double world, double origin)
     {
         float local = (float)(world - origin);
@@ -29,4 +36,22 @@ internal readonly record struct PointCloudFrame(double X, double Y, double Z, fl
             throw new InvalidDataException("Point coordinate exceeds the finite local rendering range.");
         return local;
     }
+}
+
+/// <summary>Accumulates world bounds for formats with no usable extent in the header.</summary>
+internal sealed class PointCloudBounds
+{
+    private double _minX = double.PositiveInfinity, _minY = double.PositiveInfinity;
+    private double _maxX = double.NegativeInfinity, _maxY = double.NegativeInfinity;
+    public double MinZ { get; private set; } = double.PositiveInfinity;
+    public double MaxZ { get; private set; } = double.NegativeInfinity;
+
+    public void Include(double x, double y, double z)
+    {
+        _minX = Math.Min(_minX, x); _maxX = Math.Max(_maxX, x);
+        _minY = Math.Min(_minY, y); _maxY = Math.Max(_maxY, y);
+        MinZ = Math.Min(MinZ, z); MaxZ = Math.Max(MaxZ, z);
+    }
+
+    public PointCloudFrame Frame() => PointCloudFrame.FromBounds(_minX, _minY, MinZ, _maxX, _maxY, MaxZ);
 }

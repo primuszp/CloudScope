@@ -59,8 +59,10 @@ namespace CloudScope.Labeling
 
         public void LoadFrom(IEnumerable<LabelDefinition> definitions)
         {
+            // An iterator may read our own live Definitions view. Project loads already use arrays.
+            LabelDefinition[] snapshot = definitions as LabelDefinition[] ?? definitions.ToArray();
             _defs.Clear();
-            foreach (LabelDefinition def in definitions)
+            foreach (LabelDefinition def in snapshot)
                 _defs[def.Name] = def;
             Changed?.Invoke();
         }

@@ -44,6 +44,19 @@ class GopostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_poses(path)
 
+    def test_imu_wraparound_and_flagged_signed_channels(self):
+        anchor = b"FM\0A\x10" + bytes(16) + b"\xe4"
+        # Ticks are 500 us either side of the wrap. The high nibble is a flag.
+        first = bytes.fromhex("464d00391b0cfeff 010000b0 feffffbf 030000b0 fcffffbf 000000b8 ffffffb7 34")
+        last = bytes.fromhex("464d00391bf40100 0a0000b0 140000b0 1e0000b0 280000b0 320000b0 3c0000b0 ce")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"samples.fmimr"
+            path.write_bytes(bytes(1029) + anchor + first + anchor + last + last[:17])
+            t, acc, gyro = read_imu(path)
+        np.testing.assert_allclose(t, [0, .001])
+        np.testing.assert_allclose(acc, np.array([[1, -2, 3], [10, 20, 30]]) * .00015322890249)
+        np.testing.assert_allclose(gyro, np.array([[-4, -2**27, 2**27 - 1], [40, 50, 60]]) * 6.10865e-7)
+
     @unittest.skipUnless(PROJECT.exists(), "GOpost project not available")
     def test_factory_command_matches_logged_call(self):
         logged = SlamRun(PROJECT).log()["input"].replace("  ", " ").removesuffix(" nullptr").split()

@@ -14,7 +14,7 @@ internal sealed class MetalSurfaceRenderer(MetalRenderContext context) : ISurfac
     private int _count;
     public void Upload(SurfaceMesh? mesh)
     {
-        if (_buffer.NativePtr != IntPtr.Zero) { MetalResources.Release(_buffer.NativePtr); _buffer = default; }
+        MetalResources.Release(ref _buffer);
         _count = mesh?.Indices.Length ?? 0;
         if (_count == 0) return;
         float[] data = new float[_count * 3];
@@ -33,7 +33,7 @@ internal sealed class MetalSurfaceRenderer(MetalRenderContext context) : ISurfac
     }
     public void Dispose()
     {
-        if (_buffer.NativePtr != IntPtr.Zero) MetalResources.Release(_buffer.NativePtr);
+        MetalResources.Release(ref _buffer);
         _renderer.Dispose();
     }
 }

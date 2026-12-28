@@ -230,7 +230,7 @@ public sealed class PointTileStore : IDisposable
     public string Directory { get; }
     public PointTileStoreHeader Header { get; }
 
-    /// <summary>The cell table, depth-first from the root. Small enough to stay resident.</summary>
+    /// <summary>The cell table, breadth-first within each chunk. Small enough to stay resident.</summary>
     public PointTileNode[] Nodes { get; }
 
     public static PointTileStore Open(string directory)
@@ -242,10 +242,7 @@ public sealed class PointTileStore : IDisposable
         if (header.NodeCount <= 0 || index.LongLength != PointTileStoreHeader.Stride + (long)header.NodeCount * PointTileNode.Stride)
             throw new InvalidDataException("Invalid point tile store index length.");
 
-        var nodes = new PointTileNode[header.NodeCount];
-        MemoryMarshal.Cast<byte, PointTileNode>(
-                index.AsSpan(PointTileStoreHeader.Stride, header.NodeCount * PointTileNode.Stride))
-            .CopyTo(nodes);
+        var nodes = MemoryMarshal.Cast<byte, PointTileNode>(index.AsSpan(PointTileStoreHeader.Stride)).ToArray();
         PointTileValidation.Validate(directory, header, nodes);
 
         MemoryMappedFile? points = null, attributes = null, sourceIndices = null;

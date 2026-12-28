@@ -56,8 +56,6 @@ public sealed partial class ViewerCommands
         new("PARALLEL", "PArallel", "ORTHO", "ORTHOGRAPHIC")
     ];
 
-    private static readonly Keyword SourceKeyword = new("SOURCE", "Source");
-
     private static readonly Keyword[] LayerKeywords =
     [
         new("LIST", "List"),

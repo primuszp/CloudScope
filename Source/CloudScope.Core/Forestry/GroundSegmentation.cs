@@ -60,7 +60,7 @@ public static class GroundSegmentation
         foreach (PointData point in points)
         {
             cancellation.ThrowIfCancellationRequested();
-            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
+            if (!point.HasFinitePosition)
                 return Failed("CSF requires finite point coordinates.");
             minX = MathF.Min(minX, point.X); maxX = MathF.Max(maxX, point.X);
             minY = MathF.Min(minY, point.Y); maxY = MathF.Max(maxY, point.Y);

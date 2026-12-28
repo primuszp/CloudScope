@@ -1,4 +1,5 @@
-﻿using CloudScope.Library.Enums;
+﻿using System.Buffers.Binary;
+using CloudScope.Library.Enums;
 
 namespace CloudScope.Library
 {
@@ -42,6 +43,18 @@ namespace CloudScope.Library
         public float WaveformParamX { get; set; }
         public float WaveformParamY { get; set; }
         public float WaveformParamZ { get; set; }
+
+        // LAS and LASzip expose the same 29-byte waveform packet.
+        internal void ReadWaveform(ReadOnlySpan<byte> wave)
+        {
+            WavePacketDescriptorIndex = wave[0];
+            ByteOffsetToWaveformData = BinaryPrimitives.ReadUInt64LittleEndian(wave[1..]);
+            WaveformPacketSize = BinaryPrimitives.ReadUInt32LittleEndian(wave[9..]);
+            ReturnPointWaveformLocation = BinaryPrimitives.ReadSingleLittleEndian(wave[13..]);
+            WaveformParamX = BinaryPrimitives.ReadSingleLittleEndian(wave[17..]);
+            WaveformParamY = BinaryPrimitives.ReadSingleLittleEndian(wave[21..]);
+            WaveformParamZ = BinaryPrimitives.ReadSingleLittleEndian(wave[25..]);
+        }
 
         public override string ToString()
         {

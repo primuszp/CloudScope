@@ -37,10 +37,22 @@ struct JoinedLineVertex
 {
     vec4 position;   // clip space
     vec2 coord;      // pixels: along/across the segment, or radial offset inside a join
-    vec2 limits;     // pixels: the along range that is body rather than round cap
-    float depth;     // pixels: how deep inside the stroke this corner is known to be
-    float dash;      // pixels along the dash pattern, or negative where the stroke is solid
+    vec4 limits;     // body interval for segments, two unit rays for joins
 };
+
+// Rougier, JCGT 2013, listing 1 and gl-agg/path.frag (ThirdParty/gl-agg-LICENSE.txt).
+// Leave two additional Gaussian radii outside the nominal edge in the geometry.
+#define LINE_AA 0.5
+float lineRadius(float width) { return 0.5 * max(width, 1.0) + 2.0 * LINE_AA; }
+
+float lineCoverage(float distanceToStroke, float width)
+{
+    // Put the half-coverage contour at the requested width, including 1 px dots
+    // straddling a pixel boundary (sqrt(log(2)) Gaussian radii from the core).
+    float core = 0.5 * max(width, 1.0) - 0.83255 * LINE_AA;
+    float d = max(distanceToStroke - core, 0.0) / LINE_AA;
+    return min(width, 1.0) * exp(-d * d);
+}
 
 vec2 joinedLinePerpendicular(vec2 v) { return vec2(-v.y, v.x); }
 
@@ -50,34 +62,29 @@ bool joinedLineSamePoint(vec4 a, vec4 b)
     return dot(delta, delta) < 1e-12;
 }
 
-// Offset of one quad corner at a joint (xy), plus a flag (z) telling whether this is the
-// inner corner. The outside of the bend keeps the plain normal offset so the round-join fan
-// can fill the wedge; the inside moves to the intersection of the two offset edges, which is
-// what makes neighbouring quads tile instead of overlap. The inner corner is a miter tip
-// deep inside the stroke, so it is marked and never faded by the edge coverage.
-vec3 joinedLineJointOffset(
+// A plain outer normal leaves space for the arc. On the inside both quads
+// stop at the same miter, so translucent strokes only blend once.
+vec2 joinedLineJointOffset(
     vec2 incoming, vec2 outgoing, vec2 normal,
     float side, float halfWidth, float incomingLength, float outgoingLength)
 {
     float turn = incoming.x * outgoing.y - incoming.y * outgoing.x;
     float innerSide = turn >= 0.0 ? 1.0 : -1.0;
     vec2 plain = normal * side * halfWidth;
-    if (abs(turn) < 1e-6 && dot(incoming, outgoing) > 0.0)
-        return vec3(plain, 0.0);
-    if (side != innerSide)
-        return vec3(plain, 0.0);
+    if (side != innerSide || (abs(turn) < 1e-6 && dot(incoming, outgoing) > 0.0))
+        return plain;
 
     vec2 incomingNormal = joinedLinePerpendicular(incoming);
     vec2 miterSum = incomingNormal + joinedLinePerpendicular(outgoing);
     if (dot(miterSum, miterSum) < 1e-12)
-        return vec3(plain, 0.0);   // a 180 degree reversal has no intersection
+        return plain;   // a 180 degree reversal has no intersection
 
     vec2 miter = normalize(miterSum);
     float miterLength = halfWidth / max(abs(dot(miter, incomingNormal)), 0.1);
     // Both segments clamp against the same shorter neighbour, so their inner corners stay
     // on one point; without the clamp a sharp bend folds the quad past its far end.
     miterLength = min(miterLength, min(incomingLength, outgoingLength));
-    return vec3(miter * innerSide * miterLength, 1.0);
+    return miter * innerSide * miterLength;
 }
 
 // vertexIndex 0..3 of a triangle strip: 0 and 1 at the start point, 2 and 3 at the end.
@@ -91,9 +98,7 @@ JoinedLineVertex joinedLineSegment(
     vec4 clipHere = atStart ? clipStart : clipEnd;
     result.position = clipHere;
     result.coord = vec2(0.0, 0.0);
-    result.limits = vec2(0.0, 0.0);
-    result.depth = 0.0;
-    result.dash = -1.0;
+    result.limits = vec4(0.0);
 
     // Behind the eye the perspective divide is meaningless; collapsing the quad keeps the
     // segment from smearing across the whole viewport.
@@ -108,22 +113,20 @@ JoinedLineVertex joinedLineSegment(
     vec2 direction = length2 > 1e-12 ? delta * inversesqrt(length2) : vec2(1.0, 0.0);
     vec2 normal = joinedLinePerpendicular(direction);
     float segmentLength = sqrt(length2);
-    // The half pixel carries the analytic edge fringe; the fragment measures coverage
-    // against the requested width, so geometry and fringe stay consistent everywhere.
-    float halfWidth = width * 0.5 + 0.5;
+    float halfWidth = lineRadius(width);
 
     bool startJoins = clipPrevious.w > 0.0 && !joinedLineSamePoint(clipPrevious, clipStart);
     bool endJoins = clipNext.w > 0.0 && !joinedLineSamePoint(clipNext, clipEnd);
 
     vec2 here = atStart ? pStart : pEnd;
-    vec3 offset;
+    vec2 offset;
     if (atStart ? startJoins : endJoins)
     {
         vec4 clipOther = atStart ? clipPrevious : clipNext;
         vec2 other = clipOther.xy / clipOther.w * halfViewport;
         float otherLength = length(other - here);
-        vec2 incoming = atStart ? normalize(here - other) : direction;
-        vec2 outgoing = atStart ? direction : normalize(other - here);
+        vec2 incoming = atStart && otherLength > 1e-6 ? (here - other) / otherLength : direction;
+        vec2 outgoing = !atStart && otherLength > 1e-6 ? (other - here) / otherLength : direction;
         offset = joinedLineJointOffset(
             incoming, outgoing, normal, side, halfWidth,
             atStart ? otherLength : segmentLength,
@@ -132,22 +135,13 @@ JoinedLineVertex joinedLineSegment(
     else
     {
         // A free end is extended by the half width and rounded by the fragment shader.
-        offset = vec3(normal * side * halfWidth + direction * (atStart ? -halfWidth : halfWidth), 0.0);
+        offset = normal * side * halfWidth + direction * (atStart ? -halfWidth : halfWidth);
     }
 
-    vec2 point = here + offset.xy;
-    // A miter tip sits on both offset lines at once, so its own segment measures it as an
-    // edge fragment. Marking it as fully interior keeps the corner filled instead of
-    // tapering into a transparent notch that widens as the bend gets sharper.
-    result.depth = offset.z > 0.5 ? 0.0 : halfWidth;
-    result.position = vec4(
-        clipHere.xy + (point - here) / halfViewport * clipHere.w, clipHere.z, clipHere.w);
-    vec2 fromStart = point - pStart;
-    result.coord = vec2(dot(fromStart, direction), dot(fromStart, normal));
-    result.dash = result.coord.x;
-    result.limits = vec2(
-        startJoins ? -JOINED_LINE_UNBOUNDED : 0.0,
-        endJoins ? JOINED_LINE_UNBOUNDED : segmentLength);
+    result.position = vec4(clipHere.xy + offset / halfViewport * clipHere.w, clipHere.z, clipHere.w);
+    result.coord = vec2((atStart ? 0.0 : segmentLength) + dot(offset, direction), dot(offset, normal));
+    result.limits = vec4(startJoins ? -JOINED_LINE_UNBOUNDED : 0.0,
+                         endJoins ? JOINED_LINE_UNBOUNDED : segmentLength, 0.0, 0.0);
     return result;
 }
 
@@ -160,9 +154,7 @@ JoinedLineVertex joinedLineJoin(
     JoinedLineVertex result;
     result.position = clipJoint;
     result.coord = vec2(0.0, 0.0);
-    result.limits = vec2(0.0, 0.0);
-    result.depth = 0.0;
-    result.dash = -1.0;   // a round join is never dashed: it would gnaw holes into the corner
+    result.limits = vec4(0.0);
     if (clipPrevious.w <= 0.0 || clipJoint.w <= 0.0 || clipNext.w <= 0.0)
         return result;
 
@@ -185,7 +177,7 @@ JoinedLineVertex joinedLineJoin(
         return result;   // collinear: the segment quads already meet without a gap
 
     float innerSide = turn >= 0.0 ? 1.0 : -1.0;
-    float halfWidth = width * 0.5 + 0.5;
+    float halfWidth = lineRadius(width);
     vec2 incomingNormal = joinedLinePerpendicular(incoming);
 
     int triangle = vertexIndex / 3;
@@ -193,52 +185,76 @@ JoinedLineVertex joinedLineJoin(
     vec2 point;
     if (corner == 0)
     {
-        // The fan starts at the miter tip the two segment quads also stop at, so the three
-        // pieces tile exactly. Like there, the tip is interior and must not fade.
-        point = pJoint + joinedLineJointOffset(
+        point = joinedLineJointOffset(
             incoming, outgoing, incomingNormal, innerSide, halfWidth,
-            incomingLength, outgoingLength).xy;
-        result.depth = 0.0;
+            incomingLength, outgoingLength);
     }
     else
     {
-        result.depth = halfWidth;
         float step = float(triangle + corner - 1) / JOINED_LINE_ARC_SEGMENTS;
         vec2 spoke = incomingNormal * (-innerSide) * halfWidth;
         float rotation = angle * step;
         float cosine = cos(rotation);
         float sine = sin(rotation);
-        point = pJoint + vec2(
+        point = vec2(
             spoke.x * cosine - spoke.y * sine,
             spoke.x * sine + spoke.y * cosine);
     }
 
     result.position = vec4(
-        clipJoint.xy + (point - pJoint) / halfViewport * clipJoint.w, clipJoint.z, clipJoint.w);
-    result.coord = point - pJoint;
+        clipJoint.xy + point / halfViewport * clipJoint.w, clipJoint.z, clipJoint.w);
+    result.coord = point;
+    result.limits = vec4(-incoming, outgoing);
     return result;
 }
 
-// One period of the dash pattern in pixels; the stroke is on for the first 55 percent of it.
-// The pattern restarts at every vertex, which is what a CAD rubber band does as well, and
-// keeps the phase independent of the camera so a dash cannot crawl along the line.
-float joinedLineDash(float dash, float period)
+// Analytic dash atlas for gl-agg patterns (1,2), (0,2), (1,2,0,2), (1,2,0,2,0,2).
+// The nearest mark is either behind the sample or ahead of it. Never let a mark
+// beyond a free end bleed back into the last gap.
+float lineDashDistance(float along, vec2 bounds, vec4 pattern)
 {
-    if (period <= 0.0 || dash < 0.0)
-        return 1.0;
-    float phase = dash - period * floor(dash / period);
-    float on = period * 0.55;
-    return clamp(min(phase, on - phase) + 0.5, 0.0, 1.0);
+    float period = pattern.y;
+    float units = pattern.z;
+    float unit = period / units;
+    // Clip against the full path, even when a cap spans several short segments.
+    // An interval beginning exactly at the terminal endpoint is outside.
+    float end = min(bounds.y, pattern.w);
+    float x = min(max(along, bounds.x), end - 1e-4);
+    float start = period * floor((x + pattern.x) / period) - pattern.x;
+    float stop = min(start + (units == 2.0 ? 0.0 : unit), end);
+    float d = abs(along - clamp(along, start, stop));
+    if (start + period < end - 1e-4) d = min(d, abs(start + period - along));
+    if (units >= 5.0 && start + 3.0 * unit < end - 1e-4)
+        d = min(d, abs(start + 3.0 * unit - along));
+    if (units == 7.0 && start + 5.0 * unit < end - 1e-4)
+        d = min(d, abs(start + 5.0 * unit - along));
+    return d;
 }
 
-// Distance to the ideal capsule, in pixels, turned into an antialiased edge. A join passes
-// limits (0, 0), which reduces the measurement to the radius around the joint.
-float joinedLineCoverage(vec2 coord, vec2 limits, float depth, float width)
+float joinedLineCoverage(vec2 coord, vec4 limits, vec4 pattern, float width)
 {
-    float outside = max(max(limits.x - coord.x, coord.x - limits.y), 0.0);
-    float distanceToLine = min(length(vec2(outside, coord.y)), depth);
-    float halfWidth = width * 0.5;
-    return 1.0 - smoothstep(halfWidth - 0.5, halfWidth + 0.5, distanceToLine);
+    // Project the join onto the nearer arm. In the outer wedge the closest
+    // point is the joint itself. In the inner wedge use the arm's true distance.
+    if (dot(limits.zw, limits.zw) > 0.0)
+    {
+        float a = max(dot(coord, limits.xy), 0.0);
+        float b = max(dot(coord, limits.zw), 0.0);
+        vec2 delta = coord - (a > b ? a * limits.xy : b * limits.zw);
+        coord = vec2(a > b ? -a : b, length(delta));
+        limits = vec4(-JOINED_LINE_UNBOUNDED, JOINED_LINE_UNBOUNDED, 0.0, 0.0);
+    }
+    // The cursor rubber band keeps its original flat caps and duty cycle.
+    if (pattern.y > 0.0 && pattern.z == 0.0)
+    {
+        float u = coord.x + pattern.x;
+        u -= pattern.y * floor(u / pattern.y);
+        float coverage = clamp(min(u, pattern.y * 0.55 - u) + 0.5, 0.0, 1.0);
+        if (coord.x > limits.y || coord.x < limits.x) return 0.0;
+        return lineCoverage(abs(coord.y), width) * coverage;
+    }
+    float outside = pattern.y > 0.0 ? lineDashDistance(coord.x, limits.xy, pattern)
+        : max(max(limits.x - coord.x, coord.x - limits.y), 0.0);
+    return lineCoverage(length(vec2(outside, coord.y)), width);
 }
 ";
 }

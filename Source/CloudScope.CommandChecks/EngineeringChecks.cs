@@ -12,6 +12,19 @@ internal static class EngineeringChecks
 {
     public static void Run(Action<string, bool, string> check)
     {
+        var slab = new SectionPointQuery(new(1, "Offset", new(10, 5, 0), new(14, 5, 0), 2));
+        PointData[] points = [new() { X = 10, Y = 4, Z = -5 }, new() { X = 12, Y = 5, Z = 7 }, new() { X = 15, Y = 5 }];
+        var unclipped = new SectionSelectionQuery(slab, SectionClip.None);
+        check("Disabled section clipping preserves the original volume away from the origin",
+            unclipped.Resolve(points).SequenceEqual(new[] { 0, 1 }), "");
+        var clip = new SectionDefinition(2, "Side", new(12, 4, 0), new(12, 6, 0), 1).ToClip();
+        check("Intersecting two section volumes preserves the vertical extent",
+            new SectionSelectionQuery(slab, clip).Resolve(points).SequenceEqual(new[] { 1 }), "");
+        var diagonal = new SectionDefinition(3, "Diagonal", new(-4, 0, 0), new(-1, 4, 0), 0.1f);
+        var region = new SectionPointQuery(new(4, "Wide", new(-6, 0, 0), new(6, 0, 0), 12));
+        var corner = new SectionSelectionQuery(region, diagonal.ToClip());
+        check("Diagonal bounds retain a corner rounded onto the section boundary",
+            corner.Contains(-0.96f, 3.97f, 0) && corner.Resolve([new() { X = -0.96f, Y = 3.97f }]).Count == 1, "");
         var distance = new Measurement(1, "D", MeasurementKind.Distance, [Vector3.Zero, new(3, 4, 12)]).Evaluate();
         check("Engineering distance uses 3D, horizontal, signed height and percent slope", distance.Spatial == 13 && distance.Horizontal == 5 && distance.DeltaZ == 12 && distance.SlopePercent == 240, "");
         var vertical = new Measurement(1, "V", MeasurementKind.Distance, [new(1, 2, 3), new(1, 2, -2)]).Evaluate();

@@ -491,11 +491,12 @@ public sealed partial class ViewerCommands
         var viewer = context.GetTarget<ViewerController>();
         Editor ed = context.Editor;
 
+        string defaultLayout = DescribeLayout(_lastViewportLayout);
         PromptStep layout = ed
             .GetKeywords(
-                $"Enter viewport layout [Single/2/3/4/5/6/7/8/9/Plan/PRevious] <{DescribeLayout(_lastViewportLayout)}>:",
+                $"Enter viewport layout [Single/2/3/4/5/6/7/8/9/Plan/PRevious] <{defaultLayout}>:",
                 ViewportLayoutKeywords)
-            .WithDefaultKeyword(DescribeLayoutKeyword(_lastViewportLayout));
+            .WithDefaultKeyword(defaultLayout);
         yield return layout;
         if (layout.Status != PromptStatus.Keyword) yield break;
 
@@ -527,15 +528,10 @@ public sealed partial class ViewerCommands
                     : ViewportLayoutKind.TwoVertical;
                 _lastViewportArrangement = kind;
                 break;
-            case "THREE": kind = ViewportLayoutKind.Three; break;
-            case "FOUR": kind = ViewportLayoutKind.Four; break;
-            case "FIVE": kind = ViewportLayoutKind.Five; break;
-            case "SIX": kind = ViewportLayoutKind.Six; break;
-            case "SEVEN": kind = ViewportLayoutKind.Seven; break;
-            case "EIGHT": kind = ViewportLayoutKind.Eight; break;
-            case "NINE": kind = ViewportLayoutKind.Nine; break;
             default:
-                yield break;
+                // The remaining registered keywords match the enum names Three through Nine.
+                if (!Enum.TryParse(layout.Keyword, ignoreCase: true, out kind)) yield break;
+                break;
         }
 
         PromptStep view = ed
@@ -547,51 +543,16 @@ public sealed partial class ViewerCommands
         yield return view;
         if (view.Status != PromptStatus.Keyword) yield break;
 
-        _lastViewportView = ParseViewportView(view.Keyword);
-        if (kind != ViewportLayoutKind.Previous)
-            _lastViewportLayout = kind;
-
+        _lastViewportView = Enum.Parse<ViewportViewKind>(view.Keyword, ignoreCase: true);
+        _lastViewportLayout = kind;
         ed.WriteMessage(viewer.SetViewportLayout(kind, _lastViewportView));
     }
 
-    private static ViewportViewKind ParseViewportView(string keyword) => keyword switch
-    {
-        "BOTTOM" => ViewportViewKind.Bottom,
-        "LEFT" => ViewportViewKind.Left,
-        "RIGHT" => ViewportViewKind.Right,
-        "FRONT" => ViewportViewKind.Front,
-        "BACK" => ViewportViewKind.Back,
-        "ISOMETRIC" => ViewportViewKind.Isometric,
-        _ => ViewportViewKind.Top
-    };
-
     private static string DescribeLayout(ViewportLayoutKind layout) => layout switch
     {
+        ViewportLayoutKind.SinglePerspective => "Single",
         ViewportLayoutKind.SingleTop => "Plan",
         ViewportLayoutKind.TwoVertical or ViewportLayoutKind.TwoHorizontal => "Two",
-        ViewportLayoutKind.Three => "Three",
-        ViewportLayoutKind.Four => "Four",
-        ViewportLayoutKind.Five => "Five",
-        ViewportLayoutKind.Six => "Six",
-        ViewportLayoutKind.Seven => "Seven",
-        ViewportLayoutKind.Eight => "Eight",
-        ViewportLayoutKind.Nine => "Nine",
-        ViewportLayoutKind.Previous => "PRevious",
-        _ => "Single"
-    };
-
-    private static string DescribeLayoutKeyword(ViewportLayoutKind layout) => layout switch
-    {
-        ViewportLayoutKind.SingleTop => "PLAN",
-        ViewportLayoutKind.TwoVertical or ViewportLayoutKind.TwoHorizontal => "TWO",
-        ViewportLayoutKind.Three => "THREE",
-        ViewportLayoutKind.Four => "FOUR",
-        ViewportLayoutKind.Five => "FIVE",
-        ViewportLayoutKind.Six => "SIX",
-        ViewportLayoutKind.Seven => "SEVEN",
-        ViewportLayoutKind.Eight => "EIGHT",
-        ViewportLayoutKind.Nine => "NINE",
-        ViewportLayoutKind.Previous => "PREVIOUS",
-        _ => "SINGLE"
+        _ => layout.ToString()
     };
 }

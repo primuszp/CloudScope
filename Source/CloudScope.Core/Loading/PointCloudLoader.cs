@@ -12,7 +12,7 @@ namespace CloudScope.Loading
         {
             cancellation.ThrowIfCancellationRequested();
             var hdr = reader.Header;
-            bool hasColor = HasRgb(hdr);
+            bool hasColor = hdr.HasRgb;
             long requested = maxPoints > 0 ? Math.Min(maxPoints, reader.PointCount) : reader.PointCount;
             if (requested > Array.MaxLength)
                 throw new InvalidOperationException($"Point limit {requested:N0} exceeds the in-memory viewer limit of {Array.MaxLength:N0} points.");
@@ -64,8 +64,6 @@ namespace CloudScope.Loading
             return new LoadedPointCloud(points, loaded, frame.Radius, hasColor, colorScale, cx, cy, cz, attributes);
         }
 
-        internal static bool HasRgb(LasHeader header) => header.PointDataFormatId is 2 or 3 or 5 or 7 or 8 or 10;
-
         internal static float DetectColorScale(ReadOnlySpan<LasPoint> sample)
         {
             int count = Math.Min(sample.Length, ColorSampleSize);
@@ -106,11 +104,12 @@ namespace CloudScope.Loading
                 return;
             }
 
-            float t = spanZ > 0 ? (float)((source.Z - minZ) / spanZ) : 0.5f;
-            point.SetHeightColor(Math.Clamp(t, 0f, 1f));
+            point.SetHeightColor(source.Z, minZ, spanZ);
         }
 
-        private static void ReportProgress(long loaded, long total, IProgress<int>? progress, ref int lastPct)
+        internal static float RgbScale(double maximum) => maximum <= 1 ? 1f : maximum <= 255 ? 1f / 255 : 1f / 65535;
+
+        internal static void ReportProgress(long loaded, long total, IProgress<int>? progress, ref int lastPct)
         {
             if (total <= 0) return;
 

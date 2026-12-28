@@ -12,9 +12,7 @@ public static class CommandScopePolicy
         bool viewerAvailable,
         bool documentAvailable) => command.Scope switch
         {
-            CommandScope.Viewer when !viewerAvailable =>
-                $"{command.GlobalName} requires an available viewer.",
-            CommandScope.Document when !viewerAvailable =>
+            CommandScope.Viewer or CommandScope.Document when !viewerAvailable =>
                 $"{command.GlobalName} requires an available viewer.",
             CommandScope.Document when !documentAvailable =>
                 $"{command.GlobalName} requires an open point cloud. Use OPEN or OPENSTORE first.",

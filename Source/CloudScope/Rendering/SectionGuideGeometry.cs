@@ -13,6 +13,15 @@ internal static class SectionGuideGeometry
 
     public const float WidthPixels = 2f;
 
+    public static void Render(IOverlayRenderer renderer, IRenderFrameData frame, ref Matrix4 view,
+        ref Matrix4 projection, SectionDefinition section)
+    {
+        renderer.RenderPolyline(frame, ref view, ref projection, BuildOutline(section), true, Color, WidthPixels, depthTest: false);
+        renderer.RenderPolyline(frame, ref view, ref projection, BuildBaseline(section), false, Color, WidthPixels, depthTest: false);
+        renderer.RenderPolyline(frame, ref view, ref projection, BuildArrowShaft(section), false, Color, WidthPixels, depthTest: false);
+        renderer.RenderPolyline(frame, ref view, ref projection, BuildArrowHead(section), false, Color, WidthPixels, depthTest: false);
+    }
+
     /// <summary>The section rectangle, as a closed loop.</summary>
     public static Vector3[] BuildOutline(SectionDefinition section)
     {

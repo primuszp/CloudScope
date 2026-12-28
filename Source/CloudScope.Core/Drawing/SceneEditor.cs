@@ -88,7 +88,7 @@ public sealed class SceneEditor
             return "A closed polyline cannot be joined at an endpoint.";
 
         tolerance = MathF.Max(tolerance, 0f);
-        PlanarPolyline a = selected.Polyline.Copy();
+        PlanarPolyline a = selected.Polyline;
         PlanarPolylineGripTarget? otherTarget = null;
         PlanarPolyline? joined = null;
         foreach (PlanarPolylineGripTarget candidate in _planar)
@@ -97,8 +97,7 @@ public sealed class SceneEditor
             if (MathF.Abs(Vector3.Dot(candidate.Polyline.Origin - a.Origin, a.Normal)) > tolerance)
                 continue;
 
-            PlanarPolyline b = candidate.Polyline.Copy();
-            if (PlanarPolylineOperations.TryJoin(a, b, tolerance, out joined))
+            if (PlanarPolylineOperations.TryJoin(a, candidate.Polyline, tolerance, out joined))
             {
                 otherTarget = candidate;
                 break;

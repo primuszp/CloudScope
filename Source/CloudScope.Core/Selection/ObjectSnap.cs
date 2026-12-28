@@ -84,8 +84,7 @@ public sealed class ObjectSnapEngine
         // to come within a few pixels of one, which is the behaviour ORTHO promises.
         if (orthoMode && basePoint is { } origin)
         {
-            ObjectSnapResult axisResult = FindAxisSnap(mouseX, mouseY, camera, origin,
-                float.PositiveInfinity);
+            ObjectSnapResult axisResult = FindAxisSnap(mouseX, mouseY, camera, origin);
             if (axisResult.IsSnapped)
                 return axisResult;
         }
@@ -106,9 +105,7 @@ public sealed class ObjectSnapEngine
         {
             foreach (ObjectSnapPoint point in source.SnapPoints)
             {
-                float distance = GripManipulator3D.PointHitDistance(
-                    new GripDescriptor(0, GripKind.Endpoint, point.Position, Vector3.Zero, GripConstraint.ViewPlane),
-                    camera, mouseX, mouseY);
+                float distance = GripHitTestSupport.PointDistance(camera, point.Position, mouseX, mouseY);
                 if (distance >= bestDistance) continue;
                 bestDistance = distance;
                 best = point;
@@ -121,11 +118,10 @@ public sealed class ObjectSnapEngine
             : default;
     }
 
-    private ObjectSnapResult FindAxisSnap(int mouseX, int mouseY, OrbitCamera camera, Vector3 origin,
-        float thresholdPixels)
+    private static ObjectSnapResult FindAxisSnap(int mouseX, int mouseY, OrbitCamera camera, Vector3 origin)
     {
-        Vector3[] axes = [Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ];
-        ObjectSnapKind[] kinds = [ObjectSnapKind.AxisX, ObjectSnapKind.AxisY, ObjectSnapKind.AxisZ];
+        ReadOnlySpan<Vector3> axes = [Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ];
+        ReadOnlySpan<ObjectSnapKind> kinds = [ObjectSnapKind.AxisX, ObjectSnapKind.AxisY, ObjectSnapKind.AxisZ];
         var (originX, originY, originBehind) = camera.WorldToScreen(origin);
         if (originBehind) return default;
 
@@ -136,7 +132,7 @@ public sealed class ObjectSnapEngine
         Vector3 rayDirection = rayEnd - rayStart;
         if (rayDirection.LengthSquared < 1e-10f) return default;
         rayDirection.Normalize();
-        float bestDistance = thresholdPixels;
+        float bestDistance = float.PositiveInfinity;
         ObjectSnapResult best = default;
         for (int axisIndex = 0; axisIndex < axes.Length; axisIndex++)
         {

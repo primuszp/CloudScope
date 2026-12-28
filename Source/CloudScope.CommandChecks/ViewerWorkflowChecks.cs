@@ -17,6 +17,16 @@ internal static class ViewerWorkflowChecks
             viewer.Load();
             var dispatcher = new ViewerCommandDispatcher(viewer);
             var keyboard = new ViewerKeyboardState();
+            foreach (var filter in new[] { "las;laz", "ply", "xyz", "pts", "ptx", "e57" })
+            {
+                string command = filter == "las;laz" ? "OPEN" : "OPEN" + filter.ToUpperInvariant();
+                dispatcher.Execute(command);
+                bool required = dispatcher.ActiveStep is PromptFileStep { MustExist: true, Mode: PromptFileMode.OpenFile } file && file.Filter == filter;
+                dispatcher.Execute($"\"{path}\"");
+                check($"{command} keeps its file filter and cancels before starting a load", required &&
+                    dispatcher.ActiveStep is PromptIntegerStep && dispatcher.CancelActive().Status == CommandStatus.Cancelled &&
+                    viewer.LoadProgress < 0, "");
+            }
             var result = dispatcher.Execute($"OPENXYZ \"{path}\" 7");
             check("OPENXYZ accepts quoted path and point limit in one command", result.Status == CommandStatus.Ended && result.Message.Contains("Reading"), result.Message);
             PumpUntil(() => viewer.LoadProgress < 0);

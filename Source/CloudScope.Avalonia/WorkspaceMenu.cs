@@ -44,7 +44,7 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
             return item;
         }
 
-        if (entry.Shortcut.Length > 0 && TryParseGesture(entry.Shortcut, out KeyGesture? gesture))
+        if (ParseGesture(entry.Shortcut) is { } gesture)
             item.InputGesture = gesture;
 
         item.Click += (_, _) => activate(entry.Command);
@@ -54,13 +54,8 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
     private NativeMenu BuildNativeMenu(IReadOnlyList<CommandMenuEntry> model)
     {
         var menu = new NativeMenu();
-        foreach (CommandMenuEntry group in model)
-        {
-            var groupItem = new NativeMenuItem(group.Header) { Menu = new NativeMenu() };
-            foreach (CommandMenuEntry child in group.Items)
-                groupItem.Menu.Add(BuildNativeItem(child));
-            menu.Items.Add(groupItem);
-        }
+        foreach (CommandMenuEntry entry in model)
+            menu.Add(BuildNativeItem(entry));
 
         return menu;
     }
@@ -73,13 +68,11 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
         var item = new NativeMenuItem(entry.Header);
         if (entry.IsSubmenu)
         {
-            item.Menu = new NativeMenu();
-            foreach (CommandMenuEntry child in entry.Items)
-                item.Menu.Add(BuildNativeItem(child));
+            item.Menu = BuildNativeMenu(entry.Items);
             return item;
         }
 
-        if (entry.Shortcut.Length > 0 && TryParseGesture(entry.Shortcut, out KeyGesture? gesture))
+        if (ParseGesture(entry.Shortcut) is { } gesture)
             item.Gesture = gesture;
 
         item.Click += (_, _) => activate(entry.Command);
@@ -87,12 +80,9 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
     }
 
     // "Mod" is Cmd on macOS and Ctrl elsewhere, so one menu model serves both platforms.
-    private KeyGesture? ParseGesture(string shortcut) =>
-        TryParseGesture(shortcut, out KeyGesture? gesture) ? gesture : null;
-
-    private bool TryParseGesture(string shortcut, out KeyGesture? gesture)
+    private KeyGesture? ParseGesture(string shortcut)
     {
-        gesture = null;
+        if (shortcut.Length == 0) return null;
         string text = shortcut.Replace("Mod+", native ? "Meta+" : "Ctrl+");
 
         // Avalonia names the number-row keys D0..D9, so a shortcut written the way it is read
@@ -102,14 +92,12 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
 
         try
         {
-            gesture = KeyGesture.Parse(text);
-            return true;
+            return KeyGesture.Parse(text);
         }
         catch (Exception)
         {
             // A shortcut this platform cannot express is not worth failing startup over.
-            return false;
+            return null;
         }
     }
-
 }

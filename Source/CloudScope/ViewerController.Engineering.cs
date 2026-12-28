@@ -17,7 +17,7 @@ public sealed partial class ViewerController
     {
         var measurement = new Measurement(_document.Measurements.NextId, name, kind, points.ToArray());
         measurement.Evaluate();
-        ReplaceMeasurements([.. Measurements, measurement]);
+        _document.Editor.ReplaceMeasurements([.. Measurements, measurement]);
         return Describe(measurement);
     }
 
@@ -25,12 +25,7 @@ public sealed partial class ViewerController
     {
         var next = Measurements.Where(m => !string.Equals(m.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (next.Length == Measurements.Count) return "Measurement not found.";
-        ReplaceMeasurements(next); return "Measurement removed.";
-    }
-
-    private void ReplaceMeasurements(Measurement[] next)
-    {
-        _document.Editor.ReplaceMeasurements(next);
+        _document.Editor.ReplaceMeasurements(next); return "Measurement removed.";
     }
 
     public string MeasurementDescription => Measurements.Count == 0 ? "No measurements."

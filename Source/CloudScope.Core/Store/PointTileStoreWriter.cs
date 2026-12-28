@@ -16,7 +16,6 @@ namespace CloudScope.Store;
 internal sealed class PointTileStoreWriter : IDisposable
 {
     private readonly string _directory;
-    private readonly bool _hasAttributes;
     private readonly FileStream _points;
     private readonly FileStream? _attributes;
     private readonly FileStream? _sourceIndices;
@@ -27,7 +26,6 @@ internal sealed class PointTileStoreWriter : IDisposable
     public PointTileStoreWriter(string directory, bool hasAttributes, bool hasSourceIndices = false)
     {
         _directory = directory;
-        _hasAttributes = hasAttributes;
         _points = Create(PointTileStore.PointFileName);
         _attributes = hasAttributes ? Create(PointTileStore.AttributeFileName) : null;
         _sourceIndices = hasSourceIndices ? Create(PointTileStore.SourceIndexFileName) : null;
@@ -55,13 +53,11 @@ internal sealed class PointTileStoreWriter : IDisposable
 
         var breadthFirst = new List<int>(cells.Count) { 0 };
         var firstChild = new int[cells.Count];
-        var childCount = new int[cells.Count];
         for (int i = 0; i < breadthFirst.Count; i++)
         {
             cancellation.ThrowIfCancellationRequested();
             List<int> children = cells[breadthFirst[i]].Children;
             firstChild[i] = children.Count > 0 ? breadthFirst.Count : -1;
-            childCount[i] = children.Count;
             breadthFirst.AddRange(children);
         }
 
@@ -80,7 +76,7 @@ internal sealed class PointTileStoreWriter : IDisposable
                     offset,
                     cell.PointCount,
                     firstChild[i] < 0 ? -1 : baseIndex + firstChild[i],
-                    childCount[i],
+                    cell.Children.Count,
                     cell.Level));
             }
         }
@@ -130,7 +126,7 @@ internal sealed class PointTileStoreWriter : IDisposable
         _sourceIndices?.Flush(true);
 
         var header = new PointTileStoreHeader(
-            _pointOffset, _nodes.Count, MaxLevel, _hasAttributes, _sourceIndices is not null,
+            _pointOffset, _nodes.Count, MaxLevel, _attributes is not null, _sourceIndices is not null,
             bounds.OriginX, bounds.OriginY, bounds.OriginZ,
             bounds.MinX, bounds.MinY, bounds.MinZ,
             bounds.MaxX, bounds.MaxY, bounds.MaxZ);

@@ -10,6 +10,7 @@ Time is measured in seconds from the first sample frame using a 1 ms nominal gri
 derived from the sample count (reported with --info).
 """
 import argparse
+from pathlib import Path
 import struct
 import numpy as np
 
@@ -17,8 +18,7 @@ GYRO = 6.10865e-7
 ACC = .00015322890249
 
 
-def frames(buf):
-    pos = 1024
+def frames(buf, pos=1024):
     n = len(buf)
     while pos + 5 <= n:
         if buf[pos:pos + 2] != b"FM":
@@ -38,6 +38,20 @@ def first_anchor(buf):
     raise ValueError("no anchor")
 
 
+def sample_times(buf):
+    """Return sample offsets and seconds from the first 24-bit tick, starting at a valid anchor."""
+    records = frames(buf, first_anchor(buf))
+    at = np.fromiter((pos for pos, typ, _ in records if typ == 0x1b39), dtype=np.intp)
+    raw = np.frombuffer(buf, np.uint8)
+    ticks = raw[at+5].astype(np.int64) | raw[at+6].astype(np.int64) << 8 | raw[at+7].astype(np.int64) << 16
+    t = np.unwrap(ticks.astype(float), period=1 << 24) * 1e-6
+    return at, t - t[0]
+
+
+def signed28(word):
+    return ((word & 0x0FFFFFFF) ^ 0x08000000) - 0x08000000
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src"); ap.add_argument("dst", nargs="?")
@@ -49,26 +63,13 @@ def main():
     ap.add_argument("--shift-samples", type=int, default=0, help="delay all channel values by N samples (1 ms each)")
     ap.add_argument("--info", action="store_true")
     a = ap.parse_args()
-    buf = bytearray(open(a.src, "rb").read())
-    start = first_anchor(buf)
-    # Walk from the anchor; bytes before it are copied unchanged.
-    pos, ticks, samples = start, [], []
-    while pos + 5 <= len(buf):
-        if buf[pos:pos + 2] != b"FM":
-            raise ValueError(f"lost sync at {pos}")
-        length = buf[pos + 4] + 6
-        if pos + length > len(buf):
-            break
-        if buf[pos + 3] == 0x39 and buf[pos + 4] == 0x1b:
-            ticks.append(buf[pos + 5] | buf[pos + 6] << 8 | buf[pos + 7] << 16)
-            samples.append(pos)
-        pos += length
-    t = np.unwrap(np.array(ticks, float), period=1 << 24) * 1e-6
-    t -= t[0]
+    buf = bytearray(Path(a.src).read_bytes())
+    samples, t = sample_times(buf)
     if a.info:
         dt = np.diff(t)
         print(f"{len(samples)} samples, span {t[-1]:.1f} s, median dt {1e3*np.median(dt):.3f} ms")
         return
+    samples = samples.tolist()  # Native integer byte offsets for the in-place edits.
     if a.shift_samples:
         k = a.shift_samples
         words = [bytes(buf[p + 8:p + 32]) for p in samples]
@@ -76,7 +77,7 @@ def main():
             buf[p + 8:p + 32] = words[max(0, min(len(words) - 1, i - k))]
             L = buf[p + 4] + 6
             buf[p + L - 1] = sum(buf[p:p + L - 1]) & 255
-        open(a.dst, "wb").write(buf)
+        Path(a.dst).write_bytes(buf)
         print(f"shifted {len(samples)} samples by {k}")
         return
     go = np.array(a.gyro_offset) / GYRO
@@ -90,7 +91,7 @@ def main():
             for k in range(3):
                 q = p + base + 4 * k
                 word = struct.unpack_from("<i", buf, q)[0]
-                val = (word << 4) >> 4 if False else ((word & 0x0FFFFFFF) ^ 0x08000000) - 0x08000000
+                val = signed28(word)
                 new = val + off[k]
                 if scale is not None:
                     new += val * scale[k]
@@ -101,7 +102,7 @@ def main():
         L = buf[p + 4] + 6
         buf[p + L - 1] = sum(buf[p:p + L - 1]) & 255
         changed += 1
-    open(a.dst, "wb").write(buf)
+    Path(a.dst).write_bytes(buf)
     print(f"modified {changed} of {len(samples)} samples")
 
 

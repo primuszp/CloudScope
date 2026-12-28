@@ -163,36 +163,16 @@ namespace CloudScope.Library
                 }
                 yield break;
             }
-            byte formatId = _header.PointDataFormatId;
-            long offset = _header.OffsetToPointData;
             int stride = _header.PointDataRecordLength;
-            long total = PointCount;
-
-            double sx = _header.XScaleFactor, ox = _header.XOffset;
-            double sy = _header.YScaleFactor, oy = _header.YOffset;
-            double sz = _header.ZScaleFactor, oz = _header.ZOffset;
-
-            int chunkPts = (int)Math.Min(total, PreferredBatchPoints(65536));
-            byte[] buffer = new byte[chunkPts * stride];
-            long loaded = 0;
-
-            while (loaded < total)
+            int chunkPoints = (int)Math.Min(PointCount, PreferredBatchPoints(65536));
+            byte[] raw = new byte[chunkPoints * stride];
+            for (long start = 0; start < PointCount;)
             {
-                long remaining = total - loaded;
-                int wantPts = (int)Math.Min(chunkPts, remaining);
-                int wantBytes = wantPts * stride;
-
-                _accessor.ReadArray(offset, buffer, 0, wantBytes);
-                offset += wantBytes;
-
-                for (int i = 0; i < wantPts; i++)
-                {
-                    ReadOnlySpan<byte> span = buffer.AsSpan(i * stride, stride);
-                    var point = ParsePoint(span, formatId, sx, ox, sy, oy, sz, oz);
-                    yield return point;
-                }
-
-                loaded += wantPts;
+                int count = (int)Math.Min(chunkPoints, PointCount - start);
+                _accessor.ReadArray(_header.OffsetToPointData + start * stride, raw, 0, count * stride);
+                for (int i = 0; i < count; i++)
+                    yield return ParsePoint(raw.AsSpan(i * stride, stride));
+                start += count;
             }
         }
 
@@ -205,46 +185,18 @@ namespace CloudScope.Library
         /// </summary>
         public long FillBuffer(LasPoint[] buffer, long maxPoints = 0)
         {
-            long count = maxPoints > 0
-                ? Math.Min(maxPoints, Math.Min(PointCount, (long)buffer.Length))
-                : Math.Min(PointCount, (long)buffer.Length);
+            int count = (int)Math.Min(PointCount, buffer.Length);
+            if (maxPoints > 0) count = (int)Math.Min(count, maxPoints);
+            if (_laz != null) return _laz.Read(0, buffer.AsSpan(0, count));
 
-            if (_laz != null) return _laz.Read(0, buffer.AsSpan(0, checked((int)count)));
-
-            byte formatId = _header.PointDataFormatId;
-            long dataOffset = _header.OffsetToPointData;
-            int stride = _header.PointDataRecordLength;
-            double sx = _header.XScaleFactor, ox = _header.XOffset;
-            double sy = _header.YScaleFactor, oy = _header.YOffset;
-            double sz = _header.ZScaleFactor, oz = _header.ZOffset;
-
-            // 128 K points per chunk — large enough for parallel parse to amortise overhead,
-            // small enough to stay in L3 cache and keep sequential I/O read-ahead happy.
-            int ChunkPts = PreferredBatchPoints(1 << 17);
-            int rawSize = (int)Math.Min(ChunkPts, count) * stride;
-            byte[] raw = new byte[rawSize];
-            long processed = 0;
-
-            while (processed < count)
+            int chunkPoints = PreferredBatchPoints(1 << 17);
+            byte[] raw = new byte[Math.Min(chunkPoints, count) * _header.PointDataRecordLength];
+            for (int start = 0; start < count;)
             {
-                int batch = (int)Math.Min(count - processed, ChunkPts);
-                int batchBytes = batch * stride;
-
-                // Sequential read — lets the OS prefetch the next chunk while we parse this one.
-                _accessor.ReadArray(dataOffset + processed * stride, raw, 0, batchBytes);
-
-                // Parallel parse — pure CPU work, no I/O.
-                long procSnapshot = processed;
-                System.Threading.Tasks.Parallel.For(0, batch, i =>
-                {
-                    buffer[procSnapshot + i] = ParsePoint(
-                        raw.AsSpan(i * stride, stride),
-                        formatId, sx, ox, sy, oy, sz, oz);
-                });
-
-                processed += batch;
+                int batch = Math.Min(chunkPoints, count - start);
+                ReadLasBatch(start, buffer, start, batch, raw);
+                start += batch;
             }
-
             return count;
         }
 
@@ -263,42 +215,33 @@ namespace CloudScope.Library
             if (startIndex < 0 || startIndex >= PointCount || count <= 0 || buffer.Length == 0)
                 return 0;
 
-            int actual = (int)Math.Min(Math.Min((long)PreferredBatchPoints(count), (long)buffer.Length), PointCount - startIndex);
+            int actual = (int)Math.Min(Math.Min(PreferredBatchPoints(count), buffer.Length), PointCount - startIndex);
             if (_laz != null) return _laz.Read(startIndex, buffer.AsSpan(0, actual));
-            byte formatId = _header.PointDataFormatId;
-            int stride = _header.PointDataRecordLength;
-            long dataOffset = _header.OffsetToPointData + startIndex * stride;
-            double sx = _header.XScaleFactor, ox = _header.XOffset;
-            double sy = _header.YScaleFactor, oy = _header.YOffset;
-            double sz = _header.ZScaleFactor, oz = _header.ZOffset;
 
-            int byteCount = actual * stride;
-            byte[] raw = rawBuffer != null && rawBuffer.Length >= byteCount
-                ? rawBuffer
-                : new byte[byteCount];
-            _accessor.ReadArray(dataOffset, raw, 0, byteCount);
-
-            System.Threading.Tasks.Parallel.For(0, actual, i =>
-            {
-                buffer[i] = ParsePoint(
-                    raw.AsSpan(i * stride, stride),
-                    formatId, sx, ox, sy, oy, sz, oz);
-            });
-
+            int byteCount = actual * _header.PointDataRecordLength;
+            if (rawBuffer == null || rawBuffer.Length < byteCount) rawBuffer = new byte[byteCount];
+            ReadLasBatch(startIndex, buffer, 0, actual, rawBuffer);
             return actual;
         }
 
-        private LasPoint ParsePoint(
-            ReadOnlySpan<byte> data, byte formatId,
-            double sx, double ox, double sy, double oy, double sz, double oz)
+        private void ReadLasBatch(long startIndex, LasPoint[] buffer, int destinationIndex, int count, byte[] raw)
         {
-            var p = new LasPoint();
+            int stride = _header.PointDataRecordLength;
+            _accessor.ReadArray(_header.OffsetToPointData + startIndex * stride, raw, 0, count * stride);
+            Parallel.For(0, count, i =>
+                buffer[destinationIndex + i] = ParsePoint(raw.AsSpan(i * stride, stride)));
+        }
 
-            // Core XYZ + Intensity: present in all formats
-            p.X = MemoryMarshal.Read<int>(data) * sx + ox;
-            p.Y = MemoryMarshal.Read<int>(data.Slice(4)) * sy + oy;
-            p.Z = MemoryMarshal.Read<int>(data.Slice(8)) * sz + oz;
-            p.Intensity = MemoryMarshal.Read<ushort>(data.Slice(12));
+        private LasPoint ParsePoint(ReadOnlySpan<byte> data)
+        {
+            byte formatId = _header.PointDataFormatId;
+            var p = new LasPoint
+            {
+                X = MemoryMarshal.Read<int>(data) * _header.XScaleFactor + _header.XOffset,
+                Y = MemoryMarshal.Read<int>(data[4..]) * _header.YScaleFactor + _header.YOffset,
+                Z = MemoryMarshal.Read<int>(data[8..]) * _header.ZScaleFactor + _header.ZOffset,
+                Intensity = MemoryMarshal.Read<ushort>(data[12..])
+            };
 
             if (formatId <= 5)
                 ParseLegacy(data, formatId, _header.VersionMinor != 0, ref p);
@@ -329,33 +272,12 @@ namespace CloudScope.Library
             p.UserData = data[17];
             p.PointSourceId = MemoryMarshal.Read<ushort>(data.Slice(18));
 
-            // Format 1, 3, 4, 5: GPS Time at byte 20
-            if (fmt == 1 || fmt == 3 || fmt == 4 || fmt == 5)
-                p.GpsTime = MemoryMarshal.Read<double>(data.Slice(20));
-
-            // Format 2: RGB at byte 20
-            if (fmt == 2)
-            {
-                p.R = MemoryMarshal.Read<ushort>(data.Slice(20));
-                p.G = MemoryMarshal.Read<ushort>(data.Slice(22));
-                p.B = MemoryMarshal.Read<ushort>(data.Slice(24));
-            }
-
-            // Format 3, 5: RGB at byte 28 (after GPS Time)
-            if (fmt == 3 || fmt == 5)
-            {
-                p.R = MemoryMarshal.Read<ushort>(data.Slice(28));
-                p.G = MemoryMarshal.Read<ushort>(data.Slice(30));
-                p.B = MemoryMarshal.Read<ushort>(data.Slice(32));
-            }
-
-            // Format 4: Waveform at byte 28 (after GPS Time, no RGB)
-            if (fmt == 4)
-                ParseWaveform(data, 28, ref p);
-
-            // Format 5: Waveform at byte 34 (after GPS Time + RGB)
-            if (fmt == 5)
-                ParseWaveform(data, 34, ref p);
+            if (fmt is 1 or 3 or 4 or 5)
+                p.GpsTime = MemoryMarshal.Read<double>(data[20..]);
+            if (fmt is 2 or 3 or 5)
+                ParseRgb(data[(fmt == 2 ? 20 : 28)..], ref p);
+            if (fmt is 4 or 5)
+                p.ReadWaveform(data[(fmt == 4 ? 28 : 34)..]);
         }
 
         // ── Extended formats (6-10) ─────────────────────────────────────────────
@@ -387,49 +309,19 @@ namespace CloudScope.Library
             // Byte 22-29: GPS Time (mandatory for all extended formats)
             p.GpsTime = MemoryMarshal.Read<double>(data.Slice(22));
 
-            // Format 7, 8, 10: RGB at byte 30
-            if (fmt == 7 || fmt == 8 || fmt == 10)
-            {
-                p.R = MemoryMarshal.Read<ushort>(data.Slice(30));
-                p.G = MemoryMarshal.Read<ushort>(data.Slice(32));
-                p.B = MemoryMarshal.Read<ushort>(data.Slice(34));
-            }
-
-            // Format 8: NIR at byte 36  (after RGB)
-            if (fmt == 8)
-                p.NIR = MemoryMarshal.Read<ushort>(data.Slice(36));
-
-            // Format 10: NIR at byte 36  (after RGB, before Waveform)
-            if (fmt == 10)
-                p.NIR = MemoryMarshal.Read<ushort>(data.Slice(36));
-
-            // Format 9:  Waveform at byte 30 (no RGB/NIR before it)
-            if (fmt == 9)
-                ParseWaveform(data, 30, ref p);
-
-            // Format 10: Waveform at byte 38 (after RGB 6B + NIR 2B)
-            if (fmt == 10)
-                ParseWaveform(data, 38, ref p);
+            if (fmt is 7 or 8 or 10)
+                ParseRgb(data[30..], ref p);
+            if (fmt is 8 or 10)
+                p.NIR = MemoryMarshal.Read<ushort>(data[36..]);
+            if (fmt is 9 or 10)
+                p.ReadWaveform(data[(fmt == 9 ? 30 : 38)..]);
         }
 
-        // ── Waveform packet fields ──────────────────────────────────────────────
-        // Waveform Packet Descriptor (29 bytes total):
-        //   [0]    Wave Packet Descriptor Index (uint8)
-        //   [1-8]  Byte offset to waveform data (uint64)
-        //   [9-12] Waveform packet size in bytes (uint32)
-        //   [13-16] Return Point Waveform Location (float)
-        //   [17-20] X(t) (float)
-        //   [21-24] Y(t) (float)
-        //   [25-28] Z(t) (float)
-        private static void ParseWaveform(ReadOnlySpan<byte> data, int offset, ref LasPoint p)
+        private static void ParseRgb(ReadOnlySpan<byte> rgb, ref LasPoint p)
         {
-            p.WavePacketDescriptorIndex = data[offset];
-            p.ByteOffsetToWaveformData = MemoryMarshal.Read<ulong>(data.Slice(offset + 1));
-            p.WaveformPacketSize = MemoryMarshal.Read<uint>(data.Slice(offset + 9));
-            p.ReturnPointWaveformLocation = MemoryMarshal.Read<float>(data.Slice(offset + 13));
-            p.WaveformParamX = MemoryMarshal.Read<float>(data.Slice(offset + 17));
-            p.WaveformParamY = MemoryMarshal.Read<float>(data.Slice(offset + 21));
-            p.WaveformParamZ = MemoryMarshal.Read<float>(data.Slice(offset + 25));
+            p.R = MemoryMarshal.Read<ushort>(rgb);
+            p.G = MemoryMarshal.Read<ushort>(rgb[2..]);
+            p.B = MemoryMarshal.Read<ushort>(rgb[4..]);
         }
 
         public void Dispose()

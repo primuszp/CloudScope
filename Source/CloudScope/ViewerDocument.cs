@@ -35,6 +35,12 @@ internal sealed class ViewerDocument
         SourcePath = path.Length == 0 ? "" : Path.GetFullPath(path);
     }
     public void SetDisplayName(string name) => SourceName = name;
+    public void UpdateLayerName() => SourceName = Layers.Count switch
+    {
+        0 => "",
+        1 => Layers[0].Name,
+        _ => $"{Layers.Count} layers"
+    };
     public void SetSurface(SurfaceMesh? surface) => Surface = surface;
 
     public bool IsSourcePath(string path) => FilePathIdentity.SamePath(path, SourcePath)

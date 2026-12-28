@@ -1,10 +1,7 @@
 """Compare short-arc LiDAR attitude with raw gyro and gravity measured at stops."""
 
 import argparse
-from functools import reduce
-from operator import xor
 from pathlib import Path
-import re
 
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
@@ -12,6 +9,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from check_stonex_trajectory import read_estimate, read_trajectories, stationary_stops
 from compare_stonex_benchmark import interpolate, overlap
 from diagnose_stonex_motion_tilt import read_gnss
+from match_stonex_targets import gga_fields
 
 
 UP = np.array([0., 0., 1.])
@@ -145,10 +143,7 @@ def gnss_heights(path):
         raise ValueError("Ambiguous GNSS day for GGA times")
     heights = {}
     invalid = 0
-    for msg in re.finditer(rb"\$[A-Z]{2}GGA,([^*\r\n]+)\*([0-9A-F]{2})", path.read_bytes()):
-        if reduce(xor, msg[0][1:-3], 0) != int(msg[2], 16):
-            continue
-        fields = msg[1].decode("ascii", errors="replace").split(",")
+    for fields in gga_fields(path):
         if len(fields) < 12 or fields[9] != "M" or fields[11] != "M":
             continue
         try:

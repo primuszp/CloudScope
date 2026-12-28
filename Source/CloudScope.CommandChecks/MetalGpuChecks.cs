@@ -38,7 +38,10 @@ internal static class MetalGpuChecks
         {
             renderer.EnsureResources();
             context.SetViewportSize(width, height);
-            for (int pass = 0; pass < 4; pass++)
+            using var overlay = new MetalOverlayRenderer(context);
+            overlay.Initialize();
+            const int gridFrames = 4;
+            for (int pass = 0; pass <= gridFrames; pass++)
             {
                 var descriptor = new MTLRenderPassDescriptor();
                 var attachment = descriptor.ColorAttachments.Object(0);
@@ -57,7 +60,10 @@ internal static class MetalGpuChecks
                 context.SetRenderCommandEncoder(encoder);
                 renderer.SetFrame(context.CurrentFrame!);
                 encoder.SetViewport(new MTLViewport { width = width, height = height, zfar = 1 });
-                for (int i = 0; i < columns * rows; i++)
+                bool strokes = pass == gridFrames;
+                if (strokes)
+                    DrawPatterns(overlay, context.CurrentFrame!, width, height);
+                for (int i = 0; !strokes && i < columns * rows; i++)
                 {
                     float x0 = -1f + 2f * (i % columns) / columns, x1 = x0 + 2f / columns;
                     float y1 = 1f - 2f * (i / columns) / rows, y0 = y1 - 2f / rows;
@@ -73,6 +79,12 @@ internal static class MetalGpuChecks
                 var bytes = new byte[width * height * 4];
                 fixed (byte* output = bytes)
                     color.GetBytes((IntPtr)output, width * 4, new MTLRegion { size = new MTLSize { width = width, height = height, depth = 1 } }, 0);
+                MetalResources.Release(descriptor.NativePtr);
+                if (strokes)
+                {
+                    VerifyPatterns(bytes, width);
+                    continue;
+                }
                 for (int i = 0; i < columns * rows; i++)
                 {
                     int offset = (((i / columns) * size + size / 2) * width + (i % columns) * size + size / 2) * 4;
@@ -85,7 +97,6 @@ internal static class MetalGpuChecks
                 const float expectedWindowDepth = (0.5f + 1f) / 2f;
                 if (Math.Abs(picked - expectedWindowDepth) > 1e-5f) throw new InvalidOperationException($"Depth readback differs: {picked}.");
                 Console.WriteLine($"  ok  Metal frame {pass + 1}: all 600 independent draws verified by color and depth readback");
-                MetalResources.Release(descriptor.NativePtr);
             }
             VerifyLayerFrames(context, queue, color, depth, width, height);
         }
@@ -96,6 +107,44 @@ internal static class MetalGpuChecks
             MetalResources.Release(depth.NativePtr);
             MetalResources.Release(queue.NativePtr);
         }
+    }
+
+    private const int StrokeEnd = 89;
+
+    private static void DrawPatterns(IOverlayRenderer overlay, IRenderFrameData frame, int width, int height)
+    {
+        Matrix4 identity = Matrix4.Identity;
+        foreach (LinePattern pattern in Enum.GetValues<LinePattern>())
+        {
+            for (int row = 0; row < 2; row++)
+            {
+                float y = 1f - 2f * (4.5f + 16 * (int)pattern + 8 * row) / height;
+                Vector3 Vertex(int x) => new(2f * x / width - 1f, y, 0);
+                // Stop one pixel before a new 15 px dash period. Its round cap must stay outside.
+                Vector3[] path = row == 0 ? [Vertex(0), Vertex(StrokeEnd)] :
+                    Enumerable.Range(0, StrokeEnd + 1).Select(Vertex).ToArray();
+                overlay.RenderPolyline(frame, ref identity, ref identity, path, false, Vector4.One, 5,
+                    depthTest: false, pattern: pattern);
+            }
+        }
+    }
+
+    private static void VerifyPatterns(byte[] pixels, int width)
+    {
+        foreach (LinePattern pattern in Enum.GetValues<LinePattern>())
+        {
+            int lit = 0;
+            for (int x = 0; x < width; x++)
+            {
+                int offset = ((4 + 16 * (int)pattern) * width + x) * 4;
+                if (x < StrokeEnd && pixels[offset] > 127) lit++;
+                if (Math.Abs(pixels[offset] - pixels[offset + 8 * width * 4]) > 3)
+                    throw new InvalidOperationException($"{pattern} changed at pixel {x} after subdivision.");
+            }
+            if (lit == 0 || (lit == StrokeEnd) != (pattern == LinePattern.Solid))
+                throw new InvalidOperationException($"{pattern} has incorrect gaps.");
+        }
+        Console.WriteLine("  ok  Metal stroke patterns survive one-pixel subdivision");
     }
 
     private static unsafe void VerifyLayerFrames(MetalRenderContext context, MTLCommandQueue queue,

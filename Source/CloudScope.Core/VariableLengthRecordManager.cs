@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO.MemoryMappedFiles;
-using System.Runtime.InteropServices;
 using System.Text;
 using CloudScope.Library.Data;
 
@@ -65,7 +64,7 @@ namespace CloudScope.Library
                 if (dataSize > (ulong)fileSize - offset - headerSize || dataSize > int.MaxValue)
                     throw new System.IO.InvalidDataException("Invalid LAS extended variable-length record size.");
                 byte[] data = new byte[(int)dataSize];
-                if (dataSize > 0 && data.Length > 0)
+                if (data.Length > 0)
                 {
                     _accessor.ReadArray((long)(offset + headerSize), data, 0, data.Length);
                 }
@@ -76,37 +75,17 @@ namespace CloudScope.Library
             }
         }
 
-        public unsafe string GetUserIdString(VariableLengthRecordHeader header)
-        {
-            byte[] bytes = new byte[16];
-            for (int i = 0; i < 16; i++)
-                bytes[i] = header.UserId[i];
-            return Encoding.ASCII.GetString(bytes).TrimEnd('\0');
-        }
+        public unsafe string GetUserIdString(VariableLengthRecordHeader header) =>
+            Encoding.ASCII.GetString(header.UserId, 16).TrimEnd('\0');
 
-        public unsafe string GetDescriptionString(VariableLengthRecordHeader header)
-        {
-            byte[] bytes = new byte[32];
-            for (int i = 0; i < 32; i++)
-                bytes[i] = header.Description[i];
-            return Encoding.ASCII.GetString(bytes).TrimEnd('\0');
-        }
+        public unsafe string GetDescriptionString(VariableLengthRecordHeader header) =>
+            Encoding.ASCII.GetString(header.Description, 32).TrimEnd('\0');
 
-        public unsafe string GetUserIdString(ExtendedVariableLengthRecordHeader header)
-        {
-            byte[] bytes = new byte[16];
-            for (int i = 0; i < 16; i++)
-                bytes[i] = header.UserId[i];
-            return Encoding.ASCII.GetString(bytes).TrimEnd('\0');
-        }
+        public unsafe string GetUserIdString(ExtendedVariableLengthRecordHeader header) =>
+            Encoding.ASCII.GetString(header.UserId, 16).TrimEnd('\0');
 
-        public unsafe string GetDescriptionString(ExtendedVariableLengthRecordHeader header)
-        {
-            byte[] bytes = new byte[32];
-            for (int i = 0; i < 32; i++)
-                bytes[i] = header.Description[i];
-            return Encoding.ASCII.GetString(bytes).TrimEnd('\0');
-        }
+        public unsafe string GetDescriptionString(ExtendedVariableLengthRecordHeader header) =>
+            Encoding.ASCII.GetString(header.Description, 32).TrimEnd('\0');
 
         private T ReadStruct<T>(long offset) where T : struct
         {

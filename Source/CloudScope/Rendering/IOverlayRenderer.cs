@@ -18,7 +18,7 @@ namespace CloudScope.Rendering
             OrbitCamera camera, IReadOnlyList<GripDescriptor> grips, int hovered, int active);
         void RenderPolyline(IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj,
             IReadOnlyList<Vector3> points, bool closed, Vector4 color, float widthPixels, bool depthTest = true,
-            float dashPixels = 0f);
+            float dashPixels = 0f, LinePattern pattern = LinePattern.Solid);
         void RenderSnapIndicator(IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj,
             OrbitCamera camera, ObjectSnapResult snap);
     }

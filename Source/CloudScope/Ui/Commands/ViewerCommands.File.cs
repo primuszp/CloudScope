@@ -6,9 +6,34 @@ namespace CloudScope.Ui.Commands;
 
 public sealed partial class ViewerCommands
 {
-    private static PromptIntegerStep PointCountLimit(Editor editor) =>
-        editor.GetInteger("Enter maximum point count <all>:")
-            .WithRange(0, int.MaxValue).WithDefault(0);
+    private static IEnumerable<PromptStep> OpenResident(CommandContext context, string format)
+    {
+        var editor = context.Editor;
+        var path = editor.GetFileNameForOpen($"Enter {format} file path:")
+            .Filtering(format.ToLowerInvariant().Replace('/', ';')).Requiring();
+        yield return path;
+        if (!path.IsOk) yield break;
+
+        var limit = editor.GetInteger("Enter maximum point count <all>:").WithRange(0, int.MaxValue).WithDefault(0);
+        yield return limit;
+        if (!limit.IsOk) yield break;
+
+        var approval = new ProjectChangeApproval();
+        foreach (var step in ProtectProject(context, approval)) yield return step;
+        if (!approval.Approved) yield break;
+
+        var viewer = context.GetTarget<ViewerController>();
+        editor.WriteMessage(format switch
+        {
+            "LAS/LAZ" => viewer.OpenPointCloud(path.Value, limit.Value),
+            "PLY" => viewer.OpenPlyPointCloud(path.Value, limit.Value),
+            "XYZ" => viewer.OpenXyzPointCloud(path.Value, limit.Value),
+            "PTS" => viewer.OpenPtsPointCloud(path.Value, limit.Value),
+            "PTX" => viewer.OpenPtxPointCloud(path.Value, limit.Value),
+            "E57" => viewer.OpenE57PointCloud(path.Value, limit.Value),
+            _ => throw new ArgumentOutOfRangeException(nameof(format))
+        });
+    }
 
     private static readonly Keyword[] IndexOptionKeywords =
     [
@@ -25,77 +50,28 @@ public sealed partial class ViewerCommands
         Summary = "Loads a LAS or compressed LAZ point cloud into memory.",
         Syntax = "OPEN <path> [max points]")]
     public IEnumerable<PromptStep> Open(CommandContext context)
-    {
-        Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter LAS/LAZ file path:").Filtering("las;laz").Requiring();
-        yield return path;
-        if (!path.IsOk) yield break;
-
-        PromptIntegerStep limit = PointCountLimit(ed);
-        yield return limit;
-
-        var approval = new ProjectChangeApproval();
-        foreach (var step in ProtectProject(context, approval)) yield return step;
-        if (!approval.Approved) yield break;
-        long maxPoints = limit.IsOk ? limit.Value : 0;
-        ed.WriteMessage(context.GetTarget<ViewerController>().OpenPointCloud(path.Value, maxPoints));
-    }
+        => OpenResident(context, "LAS/LAZ");
 
     [CommandMethod("OPENPLY", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Viewer,
         Summary = "Loads ASCII or little-endian binary PLY vertices into memory.",
         Syntax = "OPENPLY <path> [max points]")]
     public IEnumerable<PromptStep> OpenPly(CommandContext context)
-    {
-        Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter PLY file path:").Filtering("ply").Requiring();
-        yield return path;
-        if (!path.IsOk) yield break;
-
-        PromptIntegerStep limit = PointCountLimit(ed);
-        yield return limit;
-        var approval = new ProjectChangeApproval();
-        foreach (var step in ProtectProject(context, approval)) yield return step;
-        if (!approval.Approved) yield break;
-        ed.WriteMessage(context.GetTarget<ViewerController>().OpenPlyPointCloud(path.Value, limit.IsOk ? limit.Value : 0));
-    }
+        => OpenResident(context, "PLY");
 
     [CommandMethod("OPENXYZ", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Viewer,
         Summary = "Loads an XYZ text point cloud into memory.",
         Syntax = "OPENXYZ <path> [max points]")]
     public IEnumerable<PromptStep> OpenXyz(CommandContext context)
-    {
-        Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter XYZ file path:").Filtering("xyz").Requiring();
-        yield return path;
-        if (!path.IsOk) yield break;
-
-        PromptIntegerStep limit = PointCountLimit(ed);
-        yield return limit;
-        var approval = new ProjectChangeApproval();
-        foreach (var step in ProtectProject(context, approval)) yield return step;
-        if (!approval.Approved) yield break;
-        ed.WriteMessage(context.GetTarget<ViewerController>().OpenXyzPointCloud(path.Value, limit.IsOk ? limit.Value : 0));
-    }
+        => OpenResident(context, "XYZ");
 
     [CommandMethod("OPENPTS", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Viewer,
         Summary = "Loads PTS text points with optional intensity and RGB.",
         Syntax = "OPENPTS <path> [max points]")]
     public IEnumerable<PromptStep> OpenPts(CommandContext context)
-    {
-        Editor ed = context.Editor;
-        PromptFileStep path = ed.GetFileNameForOpen("Enter PTS file path:").Filtering("pts").Requiring();
-        yield return path;
-        if (!path.IsOk) yield break;
-        PromptIntegerStep limit = PointCountLimit(ed);
-        yield return limit;
-        var approval = new ProjectChangeApproval();
-        foreach (var step in ProtectProject(context, approval)) yield return step;
-        if (!approval.Approved) yield break;
-        ed.WriteMessage(context.GetTarget<ViewerController>().OpenPtsPointCloud(path.Value, limit.IsOk ? limit.Value : 0));
-    }
+        => OpenResident(context, "PTS");
 
     [CommandMethod("OPENSTONEX", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Viewer,

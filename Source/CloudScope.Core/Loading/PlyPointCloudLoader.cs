@@ -67,8 +67,7 @@ public static class PlyPointCloudLoader
         var returns = new byte[count];
         var heights = new double[count];
         bool hasColor = Has("red") && Has("green") && Has("blue");
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        var bounds = new PointCloudBounds();
         int lastPercent = -1;
 
         for (int i = 0; i < count; i++)
@@ -115,39 +114,26 @@ public static class PlyPointCloudLoader
                 colorMax = Math.Max(colorMax, Math.Max(red, Math.Max(green, blue)));
             }
             heights[i] = z;
-            minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-            minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
-            minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
-            int percent = (int)((i + 1L) * 100 / Math.Max(count, 1));
-            if (percent / 5 != lastPercent / 5) { lastPercent = percent; progress?.Report(percent); }
+            bounds.Include(x, y, z);
+            PointCloudLoader.ReportProgress(i + 1L, count, progress, ref lastPercent);
         }
 
         cancellation.ThrowIfCancellationRequested();
         if (count == 0) throw new InvalidDataException("PLY contains no vertices.");
-        var frame = PointCloudFrame.FromBounds(minX, minY, minZ, maxX, maxY, maxZ);
-        double cx = frame.X, cy = frame.Y, cz = frame.Z;
-        float colorScale = colorMax <= 1 ? 1f : colorMax <= 255 ? 1f / 255 : 1f / 65535;
+        var frame = bounds.Frame();
+        float colorScale = PointCloudLoader.RgbScale(colorMax);
         for (int i = 0; i < count; i++)
         {
             if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
             var xy = coordinates[i];
-            points[i].X = PointCloudFrame.Local(xy.X, cx);
-            points[i].Y = PointCloudFrame.Local(xy.Y, cy);
-            points[i].Z = PointCloudFrame.Local(heights[i], cz);
+            frame.SetPosition(ref points[i], xy.X, xy.Y, heights[i]);
             if (hasColor)
-            {
-                points[i].R = Math.Clamp(points[i].R * colorScale, 0, 1);
-                points[i].G = Math.Clamp(points[i].G * colorScale, 0, 1);
-                points[i].B = Math.Clamp(points[i].B * colorScale, 0, 1);
-            }
+                points[i].ScaleRgb(colorScale);
             else
-            {
-                float t = maxZ > minZ ? (float)((heights[i] - minZ) / (maxZ - minZ)) : 0.5f;
-                points[i].SetHeightColor(t);
-            }
+                points[i].SetHeightColor(heights[i], bounds.MinZ, bounds.MaxZ - bounds.MinZ);
         }
-        return new LoadedPointCloud(points, count, frame.Radius, hasColor, colorScale, cx, cy, cz,
-            new PointCloudAttributes(classes, intensities, returns, heights, minZ, maxZ));
+        return new LoadedPointCloud(points, count, frame.Radius, hasColor, colorScale, frame.X, frame.Y, frame.Z,
+            new PointCloudAttributes(classes, intensities, returns, heights, bounds.MinZ, bounds.MaxZ));
 
         bool Has(string name) => properties.Any(p => p.Name == name);
     }

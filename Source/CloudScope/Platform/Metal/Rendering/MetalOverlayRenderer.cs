@@ -20,26 +20,18 @@ namespace CloudScope.Platform.Metal.Rendering
             _renderer = new MetalPrimitiveRenderer(context);
         }
         private readonly MetalPrimitiveRenderer _renderer;
-        private MTLBuffer _crosshairBuffer;
-        private MTLBuffer _modeBuffer;
-        private MTLBuffer _viewportBorderBuffer;
         private MTLBuffer[] _pivotBuffers = Array.Empty<MTLBuffer>();
         private PivotLineBatch[] _pivotBatches = Array.Empty<PivotLineBatch>();
         private readonly float[] _crosshairVertices = new float[12];
         private readonly float[] _modeVertices = new float[12];
         private readonly float[] _viewportBorderVertices = new float[15];
+        private readonly float[] _snapVertices = new float[GripOverlayGeometry.FloatsPerGrip];
         private float[] _gripVertices = Array.Empty<float>();
-        private MTLBuffer _gripBuffer;
-        private MTLBuffer _polylineBuffer;
-        private MTLBuffer _polylineJoinBuffer;
         private MTLBuffer[] _pivotLoopSegmentBuffers = Array.Empty<MTLBuffer>();
         private MTLBuffer[] _pivotLoopJoinBuffers = Array.Empty<MTLBuffer>();
         private MTLRenderPipelineState _pivotPointPipeline;
         private MTLDepthStencilState _pivotPointDepthState;
         private MTLBuffer _pivotPointBuffer;
-
-        /// <summary>Pixel width of the selection-mode indicator cross; matches the OpenGL overlay.</summary>
-        private const float ModeIndicatorWidth = 2.5f;
 
         public void Initialize()
         {
@@ -120,12 +112,12 @@ namespace CloudScope.Platform.Metal.Rendering
             if (frameData is not MetalFrameState frame) return;
             _renderer.SetFrame(frame);
             Vector2 extent = OverlayLayout.CrosshairExtent(width, height);
-            FillCrosshairVertices(_crosshairVertices, Vector2.Zero, extent);
-            _renderer.UpdateBuffer(ref _crosshairBuffer, _crosshairVertices);
+            OverlayLayout.FillCrosshair(_crosshairVertices, Vector2.Zero, extent);
+            MTLBuffer buffer = _renderer.CreateFrameBuffer(_crosshairVertices);
             Matrix4 shadow = Matrix4.CreateTranslation(1f / width, -1f / height, 0f);
-            _renderer.Draw(_crosshairBuffer, 4, MTLPrimitiveType.Line,
+            _renderer.Draw(buffer, 4, MTLPrimitiveType.Line,
                 shadow, new Vector4(0f, 0f, 0f, alpha * 0.55f), depthTest: false);
-            _renderer.Draw(_crosshairBuffer, 4, MTLPrimitiveType.Line,
+            _renderer.Draw(buffer, 4, MTLPrimitiveType.Line,
                 Matrix4.Identity, new Vector4(0.55f, 0.55f, 0.55f, alpha), depthTest: false);
         }
 
@@ -134,47 +126,30 @@ namespace CloudScope.Platform.Metal.Rendering
             if (frameData is not MetalFrameState frame) return;
             _renderer.SetFrame(frame);
             (Vector2 center, Vector2 extent) = OverlayLayout.ModeIndicator(width, height);
-            FillCrosshairVertices(_modeVertices, center, extent);
-            _renderer.UpdateBuffer(ref _modeBuffer, _modeVertices);
+            OverlayLayout.FillCrosshair(_modeVertices, center, extent);
+            MTLBuffer buffer = _renderer.CreateFrameBuffer(_modeVertices);
             Vector3 rgb = OverlayLayout.ModeColor(toolType);
             Vector4 color = new(rgb, 0.9f);
-            _renderer.Draw(_modeBuffer, 4, MTLPrimitiveType.Line,
-                Matrix4.Identity, color, depthTest: false, lineWidthPixels: ModeIndicatorWidth);
+            _renderer.Draw(buffer, 4, MTLPrimitiveType.Line,
+                Matrix4.Identity, color, depthTest: false, lineWidthPixels: OverlayLayout.ModeIndicatorWidth);
         }
 
         public void RenderViewportBorder(IRenderFrameData frameData, int width, int height, bool active)
         {
             if (frameData is not MetalFrameState frame) return;
             _renderer.SetFrame(frame);
-            float insetX = 1f / System.Math.Max(width, 1);
-            float insetY = 1f / System.Math.Max(height, 1);
-            float left = -1f + insetX, right = 1f - insetX;
-            float bottom = -1f + insetY, top = 1f - insetY;
-            WriteBorderVertex(_viewportBorderVertices, 0, left, top);
-            WriteBorderVertex(_viewportBorderVertices, 1, right, top);
-            WriteBorderVertex(_viewportBorderVertices, 2, right, bottom);
-            WriteBorderVertex(_viewportBorderVertices, 3, left, bottom);
-            WriteBorderVertex(_viewportBorderVertices, 4, left, top);
-            _renderer.UpdateBuffer(ref _viewportBorderBuffer, _viewportBorderVertices);
+            OverlayLayout.FillViewportBorder(_viewportBorderVertices, width, height);
+            MTLBuffer border = _renderer.CreateFrameBuffer(_viewportBorderVertices);
             (float r, float g, float b, float a) = active
                 ? RenderPalette.ViewportBorderActive
                 : RenderPalette.ViewportBorderInactive;
-            _renderer.Draw(_viewportBorderBuffer, 5, MTLPrimitiveType.LineStrip,
+            _renderer.Draw(border, 5, MTLPrimitiveType.LineStrip,
                 Matrix4.Identity, new Vector4(r, g, b, a), depthTest: false);
         }
 
         public void RenderSectionGuide(
             IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj, SectionDefinition section)
-        {
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildOutline(section),
-                closed: true, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildBaseline(section),
-                closed: false, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildArrowShaft(section),
-                closed: false, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-            RenderPolyline(frameData, ref view, ref proj, SectionGuideGeometry.BuildArrowHead(section),
-                closed: false, SectionGuideGeometry.Color, SectionGuideGeometry.WidthPixels, depthTest: false);
-        }
+            => SectionGuideGeometry.Render(this, frameData, ref view, ref proj, section);
 
         public void RenderGrips(
             IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj,
@@ -185,10 +160,10 @@ namespace CloudScope.Platform.Metal.Rendering
             int required = grips.Count * GripOverlayGeometry.FloatsPerGrip;
             if (_gripVertices.Length < required) _gripVertices = new float[required];
             int count = GripOverlayGeometry.Fill(grips, camera, _gripVertices, _context.DisplayScale);
-            _renderer.UpdateBuffer(ref _gripBuffer, _gripVertices);
+            MTLBuffer buffer = _renderer.CreateFrameBuffer(_gripVertices);
             Matrix4 mvp = view * proj;
             for (int i = 0; i < count; i++)
-                _renderer.Draw(_gripBuffer, GripOverlayGeometry.VerticesPerGrip, MTLPrimitiveType.Line,
+                _renderer.Draw(buffer, GripOverlayGeometry.VerticesPerGrip, MTLPrimitiveType.Line,
                     mvp, GripOverlayGeometry.Color(grips[i], hovered, active), depthTest: false,
                     firstVertex: i * GripOverlayGeometry.VerticesPerGrip,
                     lineWidthPixels: 2f * _context.DisplayScale);
@@ -197,21 +172,22 @@ namespace CloudScope.Platform.Metal.Rendering
         public void RenderPolyline(
             IRenderFrameData frameData, ref Matrix4 view, ref Matrix4 proj,
             IReadOnlyList<Vector3> points, bool closed, Vector4 color, float widthPixels, bool depthTest = true,
-            float dashPixels = 0f)
+            float dashPixels = 0f, LinePattern pattern = LinePattern.Solid)
         {
             if (frameData is not MetalFrameState frame) return;
             int segmentCount = PolylineRenderGeometry.SegmentCount(points.Count, closed);
             if (segmentCount == 0) return;
             int joinCount = PolylineRenderGeometry.JoinCount(points.Count, closed);
             _renderer.SetFrame(frame);
-            _renderer.UpdateBuffer(ref _polylineBuffer,
-                PolylineRenderGeometry.BuildSegmentInstances(points, closed));
-            if (joinCount > 0)
-                _renderer.UpdateBuffer(ref _polylineJoinBuffer,
-                    PolylineRenderGeometry.BuildJoinInstances(points, closed));
-            _renderer.DrawJoinedLine(_polylineBuffer, segmentCount, _polylineJoinBuffer, joinCount,
-                view * proj, color, depthTest, lineWidthPixels: widthPixels,
-                dashPixels: dashPixels, depthBias: depthTest);
+            MTLBuffer segments = _renderer.CreateFrameBuffer(PolylineRenderGeometry.BuildSegmentInstances(points, closed));
+            MTLBuffer joins = joinCount > 0
+                ? _renderer.CreateFrameBuffer(PolylineRenderGeometry.BuildJoinInstances(points, closed))
+                : default;
+            Matrix4 mvp = view * proj;
+            var (width, height) = _context.ViewportSize;
+            float[] strokes = LinePatternGeometry.Build(points, closed, mvp, width, height, pattern, widthPixels, dashPixels);
+            _renderer.DrawJoinedLine(segments, segmentCount, joins, joinCount,
+                mvp, color, depthTest, widthPixels, strokes: strokes, depthBias: depthTest);
         }
 
         public void RenderSnapIndicator(
@@ -224,40 +200,18 @@ namespace CloudScope.Platform.Metal.Rendering
                     GripOverlayGeometry.SnapColor(snap.Kind, 0.72f), 1.25f, depthTest: false);
 
             _renderer.SetFrame(frame);
-            GripKind kind = snap.Kind switch
-            {
-                ObjectSnapKind.Midpoint => GripKind.Midpoint,
-                ObjectSnapKind.Quadrant => GripKind.Quadrant,
-                ObjectSnapKind.Center => GripKind.Center,
-                _ => GripKind.Endpoint
-            };
-            GripDescriptor[] marker = [new(0, kind, snap.Position, Vector3.Zero, GripConstraint.ViewPlane)];
-            float[] vertices = new float[GripOverlayGeometry.FloatsPerGrip];
-            GripOverlayGeometry.Fill(marker, camera, vertices, _context.DisplayScale);
-            _renderer.UpdateBuffer(ref _gripBuffer, vertices);
-            _renderer.Draw(_gripBuffer, GripOverlayGeometry.VerticesPerGrip, MTLPrimitiveType.Line,
+            GripOverlayGeometry.FillSnapMarker(snap, camera, _snapVertices, _context.DisplayScale);
+            MTLBuffer buffer = _renderer.CreateFrameBuffer(_snapVertices);
+            _renderer.Draw(buffer, GripOverlayGeometry.VerticesPerGrip, MTLPrimitiveType.Line,
                 view * proj, GripOverlayGeometry.SnapColor(snap.Kind), depthTest: false,
                 lineWidthPixels: 2f * _context.DisplayScale);
         }
 
-
         public void Dispose()
         {
-            MetalResources.Release(ref _crosshairBuffer);
-            MetalResources.Release(ref _modeBuffer);
-            MetalResources.Release(ref _viewportBorderBuffer);
-            MetalResources.Release(ref _gripBuffer);
-            MetalResources.Release(ref _polylineBuffer);
-            MetalResources.Release(ref _polylineJoinBuffer);
-            for (int i = 0; i < _pivotLoopSegmentBuffers.Length; i++)
-                MetalResources.Release(ref _pivotLoopSegmentBuffers[i]);
-            for (int i = 0; i < _pivotLoopJoinBuffers.Length; i++)
-                MetalResources.Release(ref _pivotLoopJoinBuffers[i]);
-            _pivotLoopSegmentBuffers = Array.Empty<MTLBuffer>();
-            _pivotLoopJoinBuffers = Array.Empty<MTLBuffer>();
-            for (int i = 0; i < _pivotBuffers.Length; i++)
-                MetalResources.Release(ref _pivotBuffers[i]);
-            _pivotBuffers = Array.Empty<MTLBuffer>();
+            MetalResources.Release(ref _pivotLoopSegmentBuffers);
+            MetalResources.Release(ref _pivotLoopJoinBuffers);
+            MetalResources.Release(ref _pivotBuffers);
             _pivotBatches = Array.Empty<PivotLineBatch>();
             MetalResources.Release(ref _pivotPointBuffer);
             MetalResources.Release(_pivotPointPipeline.NativePtr);
@@ -265,22 +219,6 @@ namespace CloudScope.Platform.Metal.Rendering
             _pivotPointPipeline = default;
             _pivotPointDepthState = default;
             _renderer.Dispose();
-        }
-
-        private static void FillCrosshairVertices(float[] vertices, Vector2 center, Vector2 extent)
-        {
-            vertices[0] = center.X - extent.X; vertices[1] = center.Y; vertices[2] = 0f;
-            vertices[3] = center.X + extent.X; vertices[4] = center.Y; vertices[5] = 0f;
-            vertices[6] = center.X; vertices[7] = center.Y - extent.Y; vertices[8] = 0f;
-            vertices[9] = center.X; vertices[10] = center.Y + extent.Y; vertices[11] = 0f;
-        }
-
-        private static void WriteBorderVertex(float[] vertices, int vertex, float x, float y)
-        {
-            int i = vertex * 3;
-            vertices[i] = x;
-            vertices[i + 1] = y;
-            vertices[i + 2] = 0f;
         }
 
         private unsafe MTLBuffer CreatePivotPointBuffer()

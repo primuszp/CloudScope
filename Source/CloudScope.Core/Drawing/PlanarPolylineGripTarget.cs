@@ -37,36 +37,20 @@ public sealed class PlanarPolylineGripTarget : ITransactionalGripTarget
         Vector3[] points = PlanarPolylineGeometry.Tessellate(Polyline);
         for (int i = 0; i + 1 < points.Length; i++)
         {
-            var (ax, ay, ab) = camera.WorldToScreen(points[i]);
-            var (bx, by, bb) = camera.WorldToScreen(points[i + 1]);
-            if (!ab && !bb && GripInteractionMath.SegmentDistance(mouseX, mouseY, ax, ay, bx, by) <= 8f)
+            if (GripHitTestSupport.SegmentDistance(camera, points[i], points[i + 1], mouseX, mouseY) <= 8f)
                 return true;
         }
         return false;
     }
 
     public int HitTestHandles(int mouseX, int mouseY, OrbitCamera camera, float threshold = 12f)
-    {
-        int best = -1;
-        float bestDistance = threshold;
-        foreach (GripDescriptor grip in _grips)
-        {
-            float distance = GripManipulator3D.PointHitDistance(grip, camera, mouseX, mouseY);
-            if (distance >= bestDistance) continue;
-            bestDistance = distance;
-            best = grip.Index;
-        }
-        return best;
-    }
+        => GripHitTestSupport.Nearest(_grips, camera, mouseX, mouseY, threshold);
 
-    public GripDescriptor GetGrip(int handle) => TryGetGrip(handle, out GripDescriptor grip)
+    public GripDescriptor GetGrip(int handle) => TryGetGrip(handle, out var grip)
         ? grip : throw new ArgumentOutOfRangeException(nameof(handle));
 
     public bool TryGetGrip(int handle, out GripDescriptor grip)
-    {
-        grip = _grips.FirstOrDefault(item => item.Index == handle);
-        return _grips.Any(item => item.Index == handle);
-    }
+        => GripHitTestSupport.TryGet(_grips, handle, out grip);
 
     public void BeginHandleDrag(int handle, int mouseX, int mouseY, OrbitCamera camera)
     {
@@ -142,27 +126,7 @@ public sealed class PlanarPolylineGripTarget : ITransactionalGripTarget
         SetPolyline(Polyline with { Vertices = vertices });
     }
 
-    public void Reverse()
-    {
-        PlanarPolylineVertex[] old = Polyline.Vertices;
-        var reversed = new PlanarPolylineVertex[old.Length];
-        for (int i = 0; i < old.Length; i++)
-        {
-            int sourceVertex = old.Length - 1 - i;
-            int incoming = (sourceVertex - 1 + old.Length) % old.Length;
-            PlanarPolylineVertex source = old[sourceVertex];
-            PlanarPolylineVertex sourceSegment = old[incoming];
-            reversed[i] = source with
-            {
-                Bulge = -sourceSegment.Bulge,
-                StartWidth = sourceSegment.EndWidth,
-                EndWidth = sourceSegment.StartWidth
-            };
-        }
-        if (!Polyline.Closed && reversed.Length > 0)
-            reversed[^1] = reversed[^1] with { Bulge = 0f, StartWidth = 0f, EndWidth = 0f };
-        SetPolyline(Polyline with { Vertices = reversed });
-    }
+    public void Reverse() => SetPolyline(PlanarPolylineOperations.ReversedCopy(Polyline));
 
     private void SetPolyline(PlanarPolyline polyline)
     {

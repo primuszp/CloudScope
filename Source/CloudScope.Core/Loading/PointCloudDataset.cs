@@ -7,14 +7,11 @@ namespace CloudScope.Loading
 {
     public sealed class PointCloudDataset
     {
-        private readonly PointData[] _sourcePoints;
         private CloudScope.Labeling.LabelSourceIdentity? _sourceIdentity;
         public CloudScope.Labeling.LabelSourceIdentity SourceIdentity => _sourceIdentity ??=
-            CloudScope.Labeling.LabelSourceIdentity.Create(_sourcePoints, LoadedCount, OriginX, OriginY, OriginZ);
+            CloudScope.Labeling.LabelSourceIdentity.Create(SourcePoints, LoadedCount, OriginX, OriginY, OriginZ);
         private string? _sourcePayloadSha256;
         public string SourcePayloadSha256 => _sourcePayloadSha256 ??= CloudScope.Projects.ProjectSourceFingerprint.Create(this);
-        private readonly bool _hasColor;
-        private readonly float _colorScale;
         private PointFilter? _filter;
         private double _keepPercentage = 100;
         private ColorSource _colorSource;
@@ -38,17 +35,17 @@ namespace CloudScope.Loading
             if (!float.IsFinite(radius) || radius < 0) throw new ArgumentOutOfRangeException(nameof(radius));
             if (!double.IsFinite(originX) || !double.IsFinite(originY) || !double.IsFinite(originZ))
                 throw new ArgumentException("The world origin must be finite.");
-            _sourcePoints = sourcePoints.Length == loadedCount ? sourcePoints : sourcePoints.AsSpan(0, loadedCount).ToArray();
+            SourcePoints = sourcePoints.Length == loadedCount ? sourcePoints : sourcePoints.AsSpan(0, loadedCount).ToArray();
             _sourceIdentity = sourceIdentity;
             _sourcePayloadSha256 = sourcePayloadSha256;
             LoadedCount = loadedCount;
             Radius = radius;
-            _hasColor = hasColor;
-            _colorScale = colorScale;
+            HasColor = hasColor;
+            ColorScale = colorScale;
             Attributes = attributes;
             OriginX = originX; OriginY = originY; OriginZ = originZ;
-            _colorSource = hasColor ? ColorSource.Rgb : ColorSource.Height;
-            ViewPoints = _sourcePoints;
+            _colorSource = DefaultColorSource;
+            ViewPoints = SourcePoints;
             VisibleCount = loadedCount;
             ViewToSource = null;
             RenderOrder = BuildProgressiveRenderOrder(loadedCount, RenderOrderSeed);
@@ -58,8 +55,8 @@ namespace CloudScope.Loading
         public double OriginX { get; }
         public double OriginY { get; }
         public double OriginZ { get; }
-        public bool HasColor => _hasColor;
-        public float ColorScale => _colorScale;
+        public bool HasColor { get; }
+        public float ColorScale { get; }
         public PointFilter? Filter => _filter;
         public int VisibleCount { get; private set; }
         public float Radius { get; }
@@ -68,7 +65,7 @@ namespace CloudScope.Loading
 
         /// <summary>The full point array in source (LAS record) order. Highlights and label
         /// storage are keyed by source index so they stay valid across filter/color changes.</summary>
-        public PointData[] SourcePoints => _sourcePoints;
+        public PointData[] SourcePoints { get; }
 
         /// <summary>Maps a visible (ViewPoints) index to its source index. Null means identity.</summary>
         public int[]? ViewToSource { get; private set; }
@@ -78,7 +75,7 @@ namespace CloudScope.Loading
             (_keepPercentage < 100 ? string.Create(CultureInfo.InvariantCulture, $"; keep {_keepPercentage:0.###}%") : "");
         public double KeepPercentage => _keepPercentage;
         public ColorSource CurrentColorSource => _colorSource;
-        public ColorSource DefaultColorSource => _hasColor ? ColorSource.Rgb : ColorSource.Height;
+        public ColorSource DefaultColorSource => HasColor ? ColorSource.Rgb : ColorSource.Height;
         public string ColorDescription => _colorSource.ToDisplayName();
 
         public string ApplyFilter(PointFilter? filter, bool recolor = true)
@@ -110,7 +107,7 @@ namespace CloudScope.Loading
         public string ClearColorSource(bool recolor = true) => SetColorSource(DefaultColorSource, recolor);
 
         public ColorSource NormalizeColorSource(ColorSource source) =>
-            source == ColorSource.Rgb && !_hasColor ? ColorSource.Height : source;
+            source == ColorSource.Rgb && !HasColor ? ColorSource.Height : source;
 
         public void SetView(PointFilter? filter, double keepPercentage, bool recolor)
         {
@@ -119,7 +116,7 @@ namespace CloudScope.Loading
 
             if (filter == null && keepPercentage == 100)
             {
-                ViewPoints = _sourcePoints;
+                ViewPoints = SourcePoints;
                 ViewToSource = null;
                 if (recolor) RecolorView();
             }
@@ -149,7 +146,7 @@ namespace CloudScope.Loading
                         remaining--;
                         if (!selected) continue;
                     }
-                    points[target] = _sourcePoints[i];
+                    points[target] = SourcePoints[i];
                     if (recolor) ApplyColor(ref points[target], i);
                     map[target++] = i;
                 }
@@ -203,10 +200,10 @@ namespace CloudScope.Loading
             switch (_colorSource)
             {
                 case ColorSource.Rgb:
-                    CopyRgb(ref point, _sourcePoints[index]);
+                    CopyRgb(ref point, SourcePoints[index]);
                     return;
                 case ColorSource.Height:
-                    SetHeightColor(ref point, Attributes.Z[index]);
+                    point.SetHeightColor(Attributes.Z[index], Attributes.MinZ, Attributes.MaxZ - Attributes.MinZ);
                     return;
                 case ColorSource.Class:
                     SetClassColor(ref point, Attributes.Class[index]);
@@ -222,13 +219,13 @@ namespace CloudScope.Loading
 
         private void RecolorView()
         {
-            if (ReferenceEquals(ViewPoints, _sourcePoints))
+            if (ReferenceEquals(ViewPoints, SourcePoints))
             {
                 if (_colorSource == ColorSource.Rgb)
                     return;
 
                 ViewPoints = new PointData[LoadedCount];
-                Array.Copy(_sourcePoints, ViewPoints, LoadedCount);
+                Array.Copy(SourcePoints, ViewPoints, LoadedCount);
             }
 
             for (int i = 0; i < ViewPoints.Length; i++)
@@ -240,14 +237,6 @@ namespace CloudScope.Loading
             point.R = source.R;
             point.G = source.G;
             point.B = source.B;
-        }
-
-        private void SetHeightColor(ref PointData point, double z)
-        {
-            double span = Attributes.MaxZ - Attributes.MinZ;
-            float t = span > 0 ? (float)((z - Attributes.MinZ) / span) : 0.5f;
-            t = Math.Clamp(t, 0f, 1f);
-            point.SetHeightColor(t);
         }
 
         private static void SetGradientColor(ref PointData point, float t)
@@ -278,15 +267,7 @@ namespace CloudScope.Loading
 
     public static class ColorSourceExtensions
     {
-        public static string ToDisplayName(this ColorSource source) => source switch
-        {
-            ColorSource.Rgb => "Rgb",
-            ColorSource.Height => "Height",
-            ColorSource.Class => "Class",
-            ColorSource.Intensity => "Intensity",
-            ColorSource.Return => "Return",
-            _ => source.ToString()
-        };
+        public static string ToDisplayName(this ColorSource source) => Enum.GetName(source) ?? source.ToString();
     }
 
     public abstract record PointFilter(string Description)

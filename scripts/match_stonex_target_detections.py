@@ -16,16 +16,16 @@ from crop_stonex_targets import rigid2d
 
 
 def main(args):
-    cand = np.array([[float(r[k]) for k in ("x", "y", "z", "score", "black")]
-                     for r in csv.DictReader(args.candidates.open())])
+    with args.candidates.open() as f:
+        cand = np.array([[float(r[k]) for k in ("x", "y", "z", "score", "black")] for r in csv.DictReader(f)])
     cand = cand[(cand[:, 3] >= args.min_score) & (cand[:, 4] >= args.min_black)]
     pairs = []
     for path in sorted(args.crops.glob("target_*.npz")):
-        d = np.load(path)
-        dist = np.hypot(*(cand[:, :2]-d["predicted"]).T)
-        k = int(dist.argmin())
-        if dist[k] <= args.radius:
-            pairs.append((path.stem[7:], d["eov"], cand[k], float(dist[k])))
+        with np.load(path) as d:
+            dist = np.hypot(*(cand[:, :2]-d["predicted"]).T)
+            k = int(dist.argmin())
+            if dist[k] <= args.radius:
+                pairs.append((path.stem[7:], d["eov"], cand[k], float(dist[k])))
     print(f"{len(pairs)} targets paired with detections")
     local = np.array([p[2][:3] for p in pairs])
     eov = np.array([p[1] for p in pairs])

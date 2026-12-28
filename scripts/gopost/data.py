@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from match_stonex_targets import gga  # noqa: F401  (re-exported: NMEA GGA from *_Rtk.dfnav)
-from perturb_stonex_imu import ACC, GYRO, first_anchor
+from perturb_stonex_imu import ACC, GYRO, sample_times, signed28
 from score_stonex_engine_runs import POSE, Poses, similarity  # noqa: F401
 
 # IMUPOS.bin: 22 little-endian doubles per HF sample. Known columns: 0 time, 1-3 attitude
@@ -55,24 +55,13 @@ def read_camera_poses(path):
 def read_imu(path):
     """*_Hp_Imu.fmimr 1 kHz samples: relative time (s), accel (m/s^2), gyro (rad/s)."""
     buf = Path(path).read_bytes()
-    pos, at = first_anchor(buf), []
-    while pos + 5 <= len(buf):
-        if buf[pos:pos+2] != b"FM":
-            raise ValueError(f"lost sync at {pos}")
-        length = buf[pos+4] + 6
-        if pos + length > len(buf):
-            break
-        if buf[pos+3] == 0x39 and buf[pos+4] == 0x1b:
-            at.append(pos)
-        pos += length
+    at, t = sample_times(buf)
     raw = np.frombuffer(buf, np.uint8)
-    at = np.array(at)
-    ticks = raw[at+5].astype(np.int64) | raw[at+6].astype(np.int64) << 8 | raw[at+7].astype(np.int64) << 16
     # Six 32-bit words after the tick: accel xyz, gyro xyz, each a 28-bit signed value.
-    words = raw[(at+8)[:, None] + np.arange(24)].copy().view("<u4").astype(np.int64)
-    values = ((words & 0x0FFFFFFF) ^ 0x08000000).astype(np.int64) - 0x08000000
-    t = np.unwrap(ticks.astype(float), period=1 << 24) * 1e-6
-    return t - t[0], values[:, :3] * ACC, values[:, 3:] * GYRO
+    # Gather one byte window per frame instead of building 24 indices per sample.
+    words = np.lib.stride_tricks.sliding_window_view(raw, 24)[at + 8].view("<i4")
+    values = signed28(words)
+    return t, values[:, :3] * ACC, values[:, 3:] * GYRO
 
 
 def read_project(path):

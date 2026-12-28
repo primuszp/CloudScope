@@ -77,15 +77,13 @@ internal readonly record struct CloudBounds(
 /// </summary>
 internal sealed class LasPointStream
 {
-    private const int SurveyResolution = 128;
-
     private readonly LasReader _reader;
     private readonly CloudBounds _bounds;
     private readonly LasPoint[] _batch;
     private readonly byte[] _raw;
     private float _colorScale;
     private readonly double _zSpan;
-    private readonly float _cubeMin;
+    private readonly float _cubeMinX, _cubeMinY, _cubeMinZ;
     private readonly float _cubeSize;
 
     public LasPointStream(LasReader reader, CloudBounds bounds)
@@ -93,24 +91,37 @@ internal sealed class LasPointStream
         _reader = reader;
         _bounds = bounds;
         LasHeader header = reader.Header;
-        HasAttributes = true;
-        HasColor = PointCloudLoader.HasRgb(header);
+        HasColor = header.HasRgb;
         _batch = new LasPoint[(int)Math.Min(reader.PreferredBatchPoints(1 << 18), Math.Max(1, reader.PointCount))];
         _raw = reader.IsCompressed ? Array.Empty<byte>() : new byte[checked(_batch.Length * header.PointDataRecordLength)];
         _colorScale = 1f / 65535f;
         _zSpan = bounds.MaxZ - bounds.MinZ;
 
         (float Min, float Max)[] cube = bounds.RootCube();
-        _cubeMin = cube[0].Min;
+        _cubeMinX = cube[0].Min;
         _cubeSize = MathF.Max(cube[0].Max - cube[0].Min, 1e-6f);
-        CubeMinY = cube[1].Min;
-        CubeMinZ = cube[2].Min;
+        _cubeMinY = cube[1].Min;
+        _cubeMinZ = cube[2].Min;
     }
 
-    public bool HasAttributes { get; }
-    public bool HasColor { get; }
-    private float CubeMinY { get; }
-    private float CubeMinZ { get; }
+    private bool HasColor { get; }
+
+    public void ForEachBatch(PointTileBuildStage stage, IProgress<PointTileBuildProgress>? progress,
+        CancellationToken cancellation, Action<ReadOnlySpan<StorePoint>> process)
+    {
+        var batch = new StorePoint[_batch.Length];
+        long done = 0;
+        while (done < _reader.PointCount)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            int read = Read(done, batch);
+            if (read == 0) break;
+
+            process(batch.AsSpan(0, read));
+            done += read;
+            progress?.Report(new PointTileBuildProgress(stage, done, _reader.PointCount));
+        }
+    }
 
     /// <summary>Reads a run of points starting at <paramref name="startIndex"/>.</summary>
     public int Read(long startIndex, StorePoint[] destination)
@@ -135,11 +146,11 @@ internal sealed class LasPointStream
         PointData point = default;
         PointCloudLoader.WritePoint(ref point, source, _bounds.OriginX, _bounds.OriginY, _bounds.OriginZ,
             _zSpan, HasColor, _colorScale, _bounds.MinZ);
-        float height = _zSpan > 0 ? (float)((source.Z - _bounds.MinZ) / _zSpan) : 0.5f;
+        float height = PointData.NormalizedHeight(source.Z, _bounds.MinZ, _zSpan);
         return new StorePoint
         {
             Vertex = new GpuPointVertex(point.X, point.Y, point.Z, point.R, point.G, point.B),
-            Attribute = new GpuPointAttribute(Math.Clamp(height, 0f, 1f), source.Intensity / 65535f,
+            Attribute = new GpuPointAttribute(height, source.Intensity / 65535f,
                 (byte)source.Classification, source.ReturnNumber, point.R, point.G, point.B)
         };
     }
@@ -147,16 +158,16 @@ internal sealed class LasPointStream
     /// <summary>Index of the survey cell a point falls in.</summary>
     public int SurveyCell(in StorePoint point)
     {
-        int x = Axis(point.Vertex.X, _cubeMin);
-        int y = Axis(point.Vertex.Y, CubeMinY);
-        int z = Axis(point.Vertex.Z, CubeMinZ);
-        return x + SurveyResolution * (y + SurveyResolution * z);
+        int x = Axis(point.Vertex.X, _cubeMinX);
+        int y = Axis(point.Vertex.Y, _cubeMinY);
+        int z = Axis(point.Vertex.Z, _cubeMinZ);
+        return ChunkPlan.CellIndex(x, y, z);
     }
 
     private int Axis(float value, float min)
     {
-        int index = (int)((value - min) / _cubeSize * SurveyResolution);
-        return Math.Clamp(index, 0, SurveyResolution - 1);
+        int index = (int)((value - min) / _cubeSize * ChunkPlan.SurveyResolution);
+        return Math.Clamp(index, 0, ChunkPlan.SurveyResolution - 1);
     }
 }
 
@@ -170,8 +181,9 @@ internal sealed class LasPointStream
 /// </remarks>
 internal sealed class ChunkPlan
 {
-    private const int SurveyResolution = 128;
-    private const int SurveyLevels = 7; // 2^7 == 128
+    private const int SurveyLevels = 7;
+    internal const int SurveyResolution = 1 << SurveyLevels;
+    internal const int SurveyCellCount = SurveyResolution * SurveyResolution * SurveyResolution;
 
     private readonly int[] _chunkOfCell;
     private readonly List<ChunkRegion> _regions;
@@ -226,7 +238,7 @@ internal sealed class ChunkPlan
         }
     }
 
-    private static long Subdivide(
+    private static void Subdivide(
         long[] counts,
         int[] chunkOfCell,
         List<ChunkRegion> regions,
@@ -243,7 +255,7 @@ internal sealed class ChunkPlan
                     total += counts[CellIndex(originX + cx, originY + cy, originZ + cz)];
 
         if (total == 0)
-            return 0;
+            return;
 
         // A region that fits in memory, or a single survey cell that does not fit but cannot
         // be split any further, becomes a chunk.
@@ -255,7 +267,7 @@ internal sealed class ChunkPlan
                 for (int cy = 0; cy < span; cy++)
                     for (int cx = 0; cx < span; cx++)
                         chunkOfCell[CellIndex(originX + cx, originY + cy, originZ + cz)] = chunkIndex;
-            return total;
+            return;
         }
 
         for (int octant = 0; octant < 8; octant++)
@@ -266,11 +278,9 @@ internal sealed class ChunkPlan
                 z * 2 + ((octant >> 2) & 1),
                 chunkTargetPoints);
         }
-
-        return total;
     }
 
-    private static int CellIndex(int x, int y, int z) =>
+    internal static int CellIndex(int x, int y, int z) =>
         x + SurveyResolution * (y + SurveyResolution * z);
 
     private readonly record struct ChunkRegion(int Level, int X, int Y, int Z);
@@ -283,7 +293,6 @@ internal sealed class ChunkWriter : IDisposable
 
     private readonly FileStream _stream;
     private readonly StorePoint[] _buffer = new StorePoint[BufferPoints];
-    private readonly bool _withSourceIndices;
     private readonly byte[]? _record;
     private int _pending;
 
@@ -295,7 +304,6 @@ internal sealed class ChunkWriter : IDisposable
     public ChunkWriter(string path, bool withSourceIndices)
     {
         _stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
-        _withSourceIndices = withSourceIndices;
         _record = withSourceIndices ? null : new byte[BufferPoints * StorePoint.CompactStride];
     }
 
@@ -315,7 +323,7 @@ internal sealed class ChunkWriter : IDisposable
             return;
 
         ReadOnlySpan<byte> source = MemoryMarshal.AsBytes(_buffer.AsSpan(0, _pending));
-        if (_withSourceIndices)
+        if (_record == null)
         {
             _stream.Write(source);
         }

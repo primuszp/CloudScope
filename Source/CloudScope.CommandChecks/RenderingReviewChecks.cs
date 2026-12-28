@@ -8,6 +8,7 @@ internal static class RenderingReviewChecks
 {
     public static void Run(Action<string, bool, string> check)
     {
+        VerifyPatterns(check);
         using (var viewer = new ViewerController(200, 200, HeadlessRenderBackend.Create()))
         {
             viewer.SetView("FRONT");
@@ -112,5 +113,30 @@ internal static class RenderingReviewChecks
     private sealed class TestPageBuffer : IPointTilePageBuffer
     {
         public void WritePage(int firstPoint, ReadOnlySpan<GpuPointVertex> points, ReadOnlySpan<GpuPointAttribute> attributes) { }
+    }
+
+    private static void VerifyPatterns(Action<string, bool, string> report)
+    {
+        void Check(string name, bool pass) => report(name, pass, "");
+        Vector3[] screenPath = [new(-1, 0, 0), new(-0.75f, 0, 0), new(-0.75f, 0.5f, 0), new(1, 0.5f, 0)];
+        float[] Pattern(LinePattern style, bool closed = false, float dashPixels = 0) =>
+            LinePatternGeometry.Build(screenPath, closed, Matrix4.Identity, 200, 80, style, 2, dashPixels);
+        Check("Solid polylines need no pattern buffer", Pattern(LinePattern.Solid).Length == 0);
+        Check("Rubber band keeps its projected phase through a bend in a non-square viewport",
+            Pattern(LinePattern.Solid, dashPixels: 12).AsSpan().SequenceEqual([0f, 12, 0, 220, 1, 12, 0, 195, 9, 12, 0, 175]));
+        Check("Rougier dash and dot periods scale with stroke width",
+            Pattern(LinePattern.Dashed).AsSpan(0, 4).SequenceEqual([0f, 6, 3, 220])
+            && Pattern(LinePattern.Dotted).AsSpan(0, 4).SequenceEqual([-1f, 4, 2, 220])
+            && Pattern(LinePattern.DashDot).AsSpan(0, 4).SequenceEqual([0f, 10, 5, 220])
+            && Pattern(LinePattern.DashDotDot).AsSpan(0, 4).SequenceEqual([0f, 14, 7, 220]));
+        float cycles = (220f + MathF.Sqrt(40400f)) / Pattern(LinePattern.DashDotDot, closed: true)[1];
+        Check("Closed polylines meet at a whole pattern period", MathF.Abs(cycles - MathF.Round(cycles)) < 1e-4);
+        Matrix4 perspectiveLine = Matrix4.Identity;
+        perspectiveLine.M34 = 1;
+        float[] perspectivePattern = LinePatternGeometry.Build(
+            [new(0, 0, 0), new(1, 0, 1), new(1, 1, -1), new(0, 1, 0)], false,
+            perspectiveLine, 200, 80, LinePattern.Dashed, 2);
+        Check("Pattern uses perspective division and skips the eye plane",
+            perspectivePattern[4] == 2 && perspectivePattern.All(float.IsFinite));
     }
 }

@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.Versioning;
-using CloudScope.Platform.Metal.ObjC;
 using CloudScope.Rendering;
 using OpenTK.Mathematics;
 using SharpMetal.Foundation;
@@ -64,16 +63,8 @@ namespace CloudScope.Platform.Metal.Rendering
             return buf;
         }
 
+        /// <summary>The frame pool owns this buffer until the GPU finishes the submitted commands.</summary>
         public MTLBuffer CreateFrameBuffer(float[] vertices) => _context.UploadFrameBuffer(vertices);
-
-        public void UpdateBuffer(ref MTLBuffer buffer, float[] vertices)
-        {
-            if (vertices.Length == 0) return;
-            MTLBuffer next = CreateFrameBuffer(vertices);
-            CloudScope.Platform.MacOS.ObjC.ObjectiveCRuntime.Retain(next.NativePtr);
-            MetalResources.Release(ref buffer);
-            buffer = next;
-        }
 
         /// <param name="lineWidthPixels">
         /// Width for <see cref="MTLPrimitiveType.Line"/> draws. Metal has no line width, so
@@ -124,7 +115,7 @@ namespace CloudScope.Platform.Metal.Rendering
             MTLBuffer segments, int segmentCount,
             MTLBuffer joins, int joinCount,
             Matrix4 mvp, Vector4 color, bool depthTest, float lineWidthPixels,
-            bool occludedOnly = false, float dashPixels = 0f, bool depthBias = false)
+            bool occludedOnly = false, float[]? strokes = null, bool depthBias = false)
         {
             if (segments.NativePtr == IntPtr.Zero || segmentCount <= 0 || !_initialized)
                 return;
@@ -133,7 +124,11 @@ namespace CloudScope.Platform.Metal.Rendering
             if (encoder.NativePtr == IntPtr.Zero)
                 return;
 
-            BindUniforms(encoder, mvp, color, lineWidthPixels, dashPixels);
+            bool patterned = strokes is { Length: > 0 };
+            // Metal requires a bound buffer even on the solid branch, which never reads it.
+            var patterns = patterned ? CreateFrameBuffer(strokes!) : segments;
+            encoder.SetVertexBuffer(patterns, 0, 2);
+            BindUniforms(encoder, mvp, color, lineWidthPixels, patterned);
             encoder.SetDepthStencilState(occludedOnly ? _depthBehind : depthTest ? _depthOn : _depthOff);
             // A line drawn on the surface of a point cloud wins or loses the depth test per
             // frame as streaming swaps the level of detail underneath it, which reads as the
@@ -151,6 +146,8 @@ namespace CloudScope.Platform.Metal.Rendering
             {
                 encoder.SetRenderPipelineState(_joinedJoinPipeline);
                 encoder.SetVertexBuffer(joins, 0, 0);
+                if (patterned && joinCount < segmentCount)
+                    encoder.SetVertexBuffer(patterns, LinePatternGeometry.Stride * sizeof(float), 2);
                 encoder.DrawPrimitives(MTLPrimitiveType.Triangle,
                     0, (ulong)PolylineRenderGeometry.VerticesPerJoin, (ulong)joinCount);
             }
@@ -160,11 +157,11 @@ namespace CloudScope.Platform.Metal.Rendering
         }
 
         private void BindUniforms(MTLRenderCommandEncoder encoder, Matrix4 mvp, Vector4 color,
-            float lineWidthPixels, float dashPixels = 0f)
+            float lineWidthPixels, bool patterned = false)
         {
             (int width, int height) = _context.ViewportSize;
             MetalDrawUniforms.Color(encoder, new MetalColorUniforms(mvp, color,
-                new Vector4(width, height, lineWidthPixels, dashPixels)));
+                new Vector4(width, height, lineWidthPixels, patterned ? 1f : 0f)));
         }
 
         public void Dispose()

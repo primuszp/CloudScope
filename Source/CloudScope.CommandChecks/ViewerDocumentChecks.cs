@@ -52,6 +52,15 @@ internal static class ViewerDocumentChecks
             float previousSize = viewer.PointSize;
             commands.Execute("SETVAR PDSIZE NaN");
             check("SETVAR preserves the last finite point size", viewer.PointSize == previousSize, "");
+            check("Drawing defaults preserve solid two-pixel polylines",
+                viewer.Variables.Read("LINEWIDTH") == "LINEWIDTH = 2" && viewer.Variables.Read("LINETYPE") == "LINETYPE = Solid", "");
+            commands.Execute("SETVAR LINEWIDTH 0.75");
+            commands.Execute("SETVAR LINETYPE dashdot");
+            commands.Execute("SETVAR LINEWIDTH NaN");
+            commands.Execute("SETVAR LINEWIDTH 0");
+            commands.Execute("SETVAR LINETYPE unknown");
+            check("Invalid line styles leave the chosen subpixel width and pattern intact",
+                viewer.Variables.Read("LINEWIDTH") == "LINEWIDTH = 0.75" && viewer.Variables.Read("LINETYPE") == "LINETYPE = DashDot", "");
 
             string inner = Path.Combine(directory, "child.scr");
             string outer = Path.Combine(directory, "parent.scr");

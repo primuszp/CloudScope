@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include "laszip_api.h"
 
 #if defined(_WIN32)
@@ -27,34 +28,35 @@ extern "C" CLOUDSCOPE_EXPORT int cloudscope_laz_abi(int field)
 // Use the standard wide-path stream constructor on Windows. Keep the stream alive
 // until LASzip closes its borrowed stream; neither a temporary file nor locale
 // changes are needed for UTF-8 paths from .NET.
+template<class Stream, class Open>
+static int open_stream(const char* path, void** owner, Open open)
+{
+    if (!owner) return 1;
+    *owner = nullptr;
+    if (!path) return 1;
+    try
+    {
+        auto stream = std::make_unique<Stream>(std::filesystem::u8path(path), std::ios::binary);
+        if (!stream->is_open()) return 1;
+        int result = open(*stream);
+        if (result == 0) *owner = stream.release();
+        return result;
+    }
+    catch (...) { return 1; }
+}
+
 extern "C" CLOUDSCOPE_EXPORT int cloudscope_laz_open_reader(laszip_POINTER handle, const char* path,
     laszip_BOOL* compressed, void** owner)
 {
-    *owner = nullptr;
-    try
-    {
-        auto stream = new std::ifstream(std::filesystem::u8path(path), std::ios::binary);
-        if (!stream->is_open()) { delete stream; return 1; }
-        int result = laszip_open_reader_stream(handle, *stream, compressed);
-        if (result != 0) { delete stream; return result; }
-        *owner = stream; return 0;
-    }
-    catch (...) { return 1; }
+    return open_stream<std::ifstream>(path, owner,
+        [&](auto& stream) { return laszip_open_reader_stream(handle, stream, compressed); });
 }
 
 extern "C" CLOUDSCOPE_EXPORT int cloudscope_laz_open_writer(laszip_POINTER handle, const char* path,
     laszip_BOOL compressed, void** owner)
 {
-    *owner = nullptr;
-    try
-    {
-        auto stream = new std::ofstream(std::filesystem::u8path(path), std::ios::binary);
-        if (!stream->is_open()) { delete stream; return 1; }
-        int result = laszip_open_writer_stream(handle, *stream, compressed, false);
-        if (result != 0) { delete stream; return result; }
-        *owner = stream; return 0;
-    }
-    catch (...) { return 1; }
+    return open_stream<std::ofstream>(path, owner,
+        [&](auto& stream) { return laszip_open_writer_stream(handle, stream, compressed, false); });
 }
 
 extern "C" CLOUDSCOPE_EXPORT void cloudscope_laz_release_stream(void* owner, int writer)

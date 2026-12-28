@@ -65,9 +65,7 @@ public sealed class UndoManager(long memoryBudgetBytes = 128L * 1024 * 1024, int
             // same history, rather than a second label-only undo path.
             var standalone = new Group(action.Description);
             standalone.Actions.Add(action);
-            _undo.Add(standalone);
-            _redo.Clear();
-            TrimToBudget();
+            Append(standalone);
         }
     }
 
@@ -77,11 +75,7 @@ public sealed class UndoManager(long memoryBudgetBytes = 128L * 1024 * 1024, int
 
         Group group = _open;
         _open = null;
-        if (group.Actions.Count == 0) return;
-
-        _undo.Add(group);
-        _redo.Clear();
-        TrimToBudget();
+        if (group.Actions.Count != 0) Append(group);
     }
 
     /// <summary>Reverses everything the open command did, for a cancelled or failed command.</summary>
@@ -91,8 +85,7 @@ public sealed class UndoManager(long memoryBudgetBytes = 128L * 1024 * 1024, int
 
         Group group = _open;
         _open = null;
-        for (int i = group.Actions.Count - 1; i >= 0; i--)
-            group.Actions[i].Undo();
+        group.Undo();
     }
 
     /// <summary>Undoes <paramref name="count"/> commands; returns how many were undone.</summary>
@@ -103,8 +96,7 @@ public sealed class UndoManager(long memoryBudgetBytes = 128L * 1024 * 1024, int
         {
             Group group = _undo[^1];
             _undo.RemoveAt(_undo.Count - 1);
-            for (int i = group.Actions.Count - 1; i >= 0; i--)
-                group.Actions[i].Undo();
+            group.Undo();
 
             _redo.Add(group);
             done++;
@@ -153,21 +145,28 @@ public sealed class UndoManager(long memoryBudgetBytes = 128L * 1024 * 1024, int
         _open = null;
     }
 
-    private void TrimToBudget()
+    private void Append(Group group)
     {
-        bool trimmed = false;
-        while (_undo.Count + _redo.Count > _maximumCommands || EstimatedRetainedBytes > MemoryBudgetBytes)
+        _redo.Clear();
+        _undo.Add(group);
+
+        // Keep the newest complete groups. Subtracting costs avoids overflowing a total.
+        long remaining = MemoryBudgetBytes;
+        int first = _undo.Count;
+        while (first > 0 && _undo.Count - first < _maximumCommands)
         {
-            if (_undo.Count > 0)
+            foreach (var action in _undo[first - 1].Actions)
             {
-                _undo.RemoveAt(0);
-                for (int i = 0; i < _marks.Count; i++) _marks[i] = Math.Max(0, _marks[i] - 1);
+                remaining -= Math.Max(0, action.EstimatedBytes);
+                if (remaining < 0) break;
             }
-            else if (_redo.Count > 0) _redo.RemoveAt(0);
-            else break;
-            trimmed = true;
+            if (remaining < 0) break;
+            first--;
         }
-        if (trimmed) HistoryTrimmed?.Invoke();
+        if (first == 0) return;
+        _undo.RemoveRange(0, first);
+        for (int i = 0; i < _marks.Count; i++) _marks[i] = Math.Max(0, _marks[i] - first);
+        HistoryTrimmed?.Invoke();
     }
 
     private void TrimMarks() => _marks.RemoveAll(mark => mark > _undo.Count);
@@ -177,6 +176,10 @@ public sealed class UndoManager(long memoryBudgetBytes = 128L * 1024 * 1024, int
         public long EstimatedBytes => Actions.Sum(action => Math.Max(0, action.EstimatedBytes));
         public string Name { get; } = name;
         public List<IUndoableAction> Actions { get; } = [];
+        public void Undo()
+        {
+            for (int i = Actions.Count - 1; i >= 0; i--) Actions[i].Undo();
+        }
     }
 }
 

@@ -47,17 +47,13 @@ public sealed class ViewerCommandDispatcher : ICommandExecutor, ICommandOutputSo
             history.Commit();
         };
 
-        _runtime.CommandCancelled += (_, e) =>
-        {
-            if (!MarksUndo(e.GlobalCommandName)) return;
-            history.Rollback();
-        };
+        _runtime.CommandCancelled += Rollback;
+        _runtime.CommandFailed += Rollback;
 
-        _runtime.CommandFailed += (_, e) =>
+        void Rollback(object? sender, CommandEventArgs e)
         {
-            if (!MarksUndo(e.GlobalCommandName)) return;
-            history.Rollback();
-        };
+            if (MarksUndo(e.GlobalCommandName)) history.Rollback();
+        }
     }
 
     private bool MarksUndo(string commandName) =>
@@ -65,7 +61,7 @@ public sealed class ViewerCommandDispatcher : ICommandExecutor, ICommandOutputSo
         !command.Flags.HasFlag(CommandFlags.NoUndoMarker);
 
     private string? CheckAvailability(CommandDescriptor command) =>
-        CommandScopePolicy.ExplainUnavailable(command, viewerAvailable: !_viewer.IsDisposed, _viewer.Status.HasCloud);
+        CommandScopePolicy.ExplainUnavailable(command, viewerAvailable: !_viewer.IsDisposed, _viewer.HasCloud);
 
     public event EventHandler<CommandEventArgs>
         CommandStarted { add => _runtime.CommandStarted += value; remove => _runtime.CommandStarted -= value; }

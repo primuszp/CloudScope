@@ -12,12 +12,16 @@ import numpy as np
 from stonex_eov import wgs84_to_eov
 
 
-def gga(path):
-    rows = []
+def gga_fields(path):
     for msg in re.finditer(rb"\$[A-Z]{2}GGA,([^*\r\n]+)\*([0-9A-F]{2})", path.read_bytes()):
         if reduce(xor, msg[0][1:-3], 0) != int(msg[2], 16):
             continue
-        f = msg[1].decode("ascii", "replace").split(",")
+        yield msg[1].decode("ascii", "replace").split(",")
+
+
+def gga(path):
+    rows = []
+    for f in gga_fields(path):
         try:
             t = int(f[0][:2])*3600+int(f[0][2:4])*60+float(f[0][4:])
             lat = (int(f[1][:2])+float(f[1][2:])/60)*(1 if f[2] == "N" else -1)
@@ -29,6 +33,15 @@ def gga(path):
     if not len(a):
         raise ValueError(f"No GGA fixes in {path}")
     return a[a[:, 5] > 0]
+
+
+def dated_gga(rmc, fixes):
+    """Match undated GGA fixes to valid RMC epochs, including surveys crossing midnight."""
+    if rmc[-1] - rmc[0] >= 86400:
+        raise ValueError("Expected a survey shorter than a day")
+    _, i, j = np.intersect1d(np.round(rmc % 86400, 3), np.round(fixes[:, 0], 3), return_indices=True)
+    order = np.argsort(rmc[i])
+    return rmc[i[order]], fixes[j[order]]
 
 
 def main(args):

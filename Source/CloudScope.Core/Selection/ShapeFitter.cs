@@ -6,8 +6,8 @@ namespace CloudScope.Selection
 {
     /// <summary>
     /// Fits a tight primitive (OBB box, bounding sphere, upright cylinder) to a set of
-    /// world-space points. The box uses a 2-D PCA in XY for the yaw, giving a minimum-area
-    /// footprint; sphere/cylinder are upright (axis = world Z) to match the tools.
+    /// world-space points. The box follows the principal direction in XY.
+    /// The cylinder stays upright along world Z to match the selection tool.
     /// </summary>
     public static class ShapeFitter
     {

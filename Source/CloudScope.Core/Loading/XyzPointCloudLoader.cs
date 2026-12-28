@@ -19,8 +19,7 @@ public static class XyzPointCloudLoader
         double minIntensity = 0;
         var rows = new List<Row>();
         int columns = 0;
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        var bounds = new PointCloudBounds();
         double maxColor = 0, maxIntensity = 0;
         long limit = maxPoints > 0 ? Math.Min(maxPoints, int.MaxValue) : int.MaxValue;
         long fileLength = new FileInfo(path).Length;
@@ -79,14 +78,11 @@ public static class XyzPointCloudLoader
                 if ((!pts && intensity < 0) || intensity < -2048 || r < 0 || g < 0 || b < 0)
                     throw new InvalidDataException($"{format} line {lineNumber} has a negative intensity or color.");
                 rows.Add(new Row(values[0], values[1], values[2], intensity, r, g, b));
-                minX = Math.Min(minX, values[0]); maxX = Math.Max(maxX, values[0]);
-                minY = Math.Min(minY, values[1]); maxY = Math.Max(maxY, values[1]);
-                minZ = Math.Min(minZ, values[2]); maxZ = Math.Max(maxZ, values[2]);
+                bounds.Include(values[0], values[1], values[2]);
                 maxColor = Math.Max(maxColor, Math.Max(r, Math.Max(g, b)));
                 maxIntensity = Math.Max(maxIntensity, intensity);
                 minIntensity = Math.Min(minIntensity, intensity);
-                int percent = (int)(stream.Position * 100 / Math.Max(fileLength, 1));
-                if (percent / 5 != lastPercent / 5) { lastPercent = percent; progress?.Report(percent); }
+                PointCloudLoader.ReportProgress(stream.Position, Math.Max(fileLength, 1), progress, ref lastPercent);
             }
         }
 
@@ -98,10 +94,9 @@ public static class XyzPointCloudLoader
         if (signedIntensity && maxIntensity > 2047)
             throw new InvalidDataException("Signed PTS intensity must be in -2048..2047.");
         bool hasColor = columns >= 6;
-        float colorScale = maxColor <= 1 ? 1f : maxColor <= 255 ? 1f / 255 : 1f / 65535;
+        float colorScale = PointCloudLoader.RgbScale(maxColor);
         double intensityScale = maxIntensity <= 1 ? 65535 : maxIntensity <= 255 ? 257 : 1;
-        var frame = PointCloudFrame.FromBounds(minX, minY, minZ, maxX, maxY, maxZ);
-        double cx = frame.X, cy = frame.Y, cz = frame.Z;
+        var frame = bounds.Frame();
         var points = new PointData[rows.Count];
         var classes = new byte[rows.Count];
         var intensities = new ushort[rows.Count];
@@ -111,24 +106,18 @@ public static class XyzPointCloudLoader
         {
             if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
             Row row = rows[i];
-            points[i].X = PointCloudFrame.Local(row.X, cx);
-            points[i].Y = PointCloudFrame.Local(row.Y, cy);
-            points[i].Z = PointCloudFrame.Local(row.Z, cz);
+            frame.SetPosition(ref points[i], row.X, row.Y, row.Z);
             heights[i] = row.Z;
             intensities[i] = (ushort)Math.Clamp(Math.Round(signedIntensity ? (row.Intensity + 2048) * 65535 / 4095 : row.Intensity * intensityScale), 0, ushort.MaxValue);
             if (hasColor)
             {
-                points[i].R = Math.Clamp((float)row.R * colorScale, 0, 1);
-                points[i].G = Math.Clamp((float)row.G * colorScale, 0, 1);
-                points[i].B = Math.Clamp((float)row.B * colorScale, 0, 1);
+                (points[i].R, points[i].G, points[i].B) = ((float)row.R, (float)row.G, (float)row.B);
+                points[i].ScaleRgb(colorScale);
             }
             else
-            {
-                float t = maxZ > minZ ? (float)((row.Z - minZ) / (maxZ - minZ)) : 0.5f;
-                points[i].SetHeightColor(t);
-            }
+                points[i].SetHeightColor(heights[i], bounds.MinZ, bounds.MaxZ - bounds.MinZ);
         }
-        return new LoadedPointCloud(points, rows.Count, frame.Radius, hasColor, colorScale, cx, cy, cz,
-            new PointCloudAttributes(classes, intensities, returns, heights, minZ, maxZ));
+        return new LoadedPointCloud(points, rows.Count, frame.Radius, hasColor, colorScale, frame.X, frame.Y, frame.Z,
+            new PointCloudAttributes(classes, intensities, returns, heights, bounds.MinZ, bounds.MaxZ));
     }
 }

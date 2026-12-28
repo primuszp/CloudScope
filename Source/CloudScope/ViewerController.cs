@@ -42,7 +42,6 @@ namespace CloudScope
         private ViewportLayoutKind _viewportLayout = ViewportLayoutKind.SinglePerspective;
         private ViewportLayoutKind _previousViewportLayout = ViewportLayoutKind.SinglePerspective;
         private ViewportViewKind _auxiliaryViewportView = ViewportViewKind.Top;
-        private bool _forceAuxiliaryViewRefresh;
         private float _cloudRadius = 50f;
         private SectionDefinition? _crossSection => _document.Sections.Active;
         private SectionDefinition? _crossSectionDraft;
@@ -68,7 +67,9 @@ namespace CloudScope
         private static readonly Vector4 RubberBandColor = new(1f, 0.84f, 0.16f, 0.98f);
 
         /// <summary>One dash plus one gap of the rubber band, in pixels.</summary>
-        private const float RubberBandDashPixels = 12f;
+        private float _lineWidth = 2f;
+        private LinePattern _linePattern;
+        private float RubberBandDashPixels => MathF.Max(12f, _lineWidth * 6f);
 
         /// <summary>The pick box of the 3D cursor; the arms carry the axis colours instead.</summary>
         private static readonly Vector4 CursorCrosshairColor = new(0.94f, 0.94f, 0.98f, 0.92f);
@@ -81,16 +82,6 @@ namespace CloudScope
         private int _crossSectionDraftViewport = -1;
         private bool _crossSectionDraftChoosingWidth;
 
-        /// <summary>
-        /// The on-disk clouds being streamed, empty when the resident path is drawing.
-        /// </summary>
-        /// <remarks>
-        /// Streaming and the resident path are exclusive rather than layered: a store has no
-        /// <c>PointData[]</c> behind it, so selection and labelling are unavailable while one
-        /// is open, and opening a LAS the ordinary way closes them all. Several stores may be
-        /// open at once, though — they share one page budget, so a second cloud does not halve
-        /// the first one's detail, it competes for the same pages by how close it is.
-        /// </remarks>
         private float _smoothedFps;
 
         private bool _suppressEscapeClose;
@@ -207,6 +198,12 @@ namespace CloudScope
             Variables.RegisterReal("PDSIZE", "On-screen size of a point, in pixels.",
                 () => ActiveViewport.Input.PointSize, value => SetPointSize((float)value), 0.5, 20);
 
+            Variables.RegisterReal("LINEWIDTH", "Display width of drawing polylines, in pixels.",
+                () => _lineWidth, value => _lineWidth = (float)value, 0.1, 32);
+            Variables.RegisterEnum("LINETYPE", "Display pattern for drawing polylines.",
+                Enum.GetNames<LinePattern>(), () => _linePattern.ToString(),
+                value => _linePattern = Enum.Parse<LinePattern>(value));
+
             Variables.RegisterBool("PERSPECTIVE", "Perspective projection (1) or parallel (0).",
                 () => ActiveViewport.Camera.IsPerspective, value => SetProjection(value));
 
@@ -254,9 +251,9 @@ namespace CloudScope
                 () => _backendName);
 
             Variables.RegisterString("SOURCENAME", "Name of the open cloud.", () => _document.SourceName);
-            Variables.RegisterInt("LOADEDPOINTS", "Points in the open cloud.", () => Status.LoadedCount);
-            Variables.RegisterInt("VISIBLEPOINTS", "Points passing the current filter.", () => Status.VisibleCount);
-            Variables.RegisterReal("FPS", "Smoothed frame rate.", () => Status.Fps);
+            Variables.RegisterInt("LOADEDPOINTS", "Points in the open cloud.", () => PointCounts.Loaded);
+            Variables.RegisterInt("VISIBLEPOINTS", "Points passing the current filter.", () => PointCounts.Visible);
+            Variables.RegisterReal("FPS", "Smoothed frame rate.", () => _smoothedFps);
             Variables.RegisterInt("LABELCOUNT", "Number of labelled points.", () => _selection.Labels.Count);
         }
 
@@ -374,7 +371,7 @@ namespace CloudScope
             }
             catch { store.Dispose(); throw; }
 
-            _document.SetDisplayName(_document.Layers.Count == 1 ? name : $"{_document.Layers.Count} layers");
+            _document.UpdateLayerName();
             _cloudRadius = LayerRadius();
             // Selection resolves against the cell trees now, so labelling keeps working on a
             // cloud that never fits in memory.
@@ -480,12 +477,7 @@ namespace CloudScope
             if (remaining.Length > 0) _cloudRadius = LayerRadius();
             UndoHistory.Clear(); // removed-layer point references cannot participate in future undo
 
-            _document.SetDisplayName(_document.Layers.Count switch
-            {
-                0 => "",
-                1 => _document.Layers[0].Name,
-                _ => $"{_document.Layers.Count} layers"
-            });
+            _document.UpdateLayerName();
             return $"Closed layer {layer.Name}.";
         }
 
@@ -552,7 +544,9 @@ namespace CloudScope
         /// Current viewer state for status bars and properties panels. Cheap to build; the
         /// shells read it after each command and (for the panel-rendered UI) per frame.
         /// </summary>
-        public ViewerStatusSnapshot Status => new()
+        public ViewerStatusSnapshot Status => CaptureStatus(PointCounts);
+
+        private ViewerStatusSnapshot CaptureStatus((int Loaded, int Visible, int Rendered) counts) => new()
         {
             SourceName = _document.SourceName,
             Layers = _document.Layers.Select(layer => new CloudLayerSnapshot(layer.Name, layer.PointCount, layer.Visible)).ToArray(),
@@ -563,9 +557,9 @@ namespace CloudScope
             ProcessingProgress = _processing.Progress,
             ProcessingName = _processing.Name,
             SurfaceTriangles = _document.Surface?.Indices.Length / 3 ?? 0,
-            LoadedCount = StoredPointCount ?? _document.Dataset?.LoadedCount ?? _pointRenderer.PointCount,
-            VisibleCount = StoredPointCount ?? _document.Dataset?.VisibleCount ?? _pointRenderer.PointCount,
-            Filter = _document.Dataset is { FilterDescription: not "None" } filtered ? filtered.FilterDescription : "",
+            LoadedCount = counts.Loaded,
+            VisibleCount = counts.Visible,
+            Filter = _document.Dataset?.FilterDescription is { } description and not "None" ? description : "",
             CrossSection = _crossSection is { } section
                 ? $"{section.Name}, width {section.Width:0.###}"
                 : "",
@@ -609,18 +603,22 @@ namespace CloudScope
             LoadProgress = LoadProgress
         };
 
-        /// <summary>
-        /// Points in the open store, clamped to what a count field can hold.
-        /// </summary>
-        /// <remarks>
-        /// The counts the shells display are <see cref="int"/>, which a two-billion-point
-        /// cloud overflows. Widening them is part of the same change that gives selection
-        /// 64-bit point indices; until then the status bar saturates rather than wrapping to a
-        /// negative number.
-        /// </remarks>
-        private int? StoredPointCount => _document.Layers.Count == 0
-            ? null
-            : (int)Math.Min(_document.Layers.Sum(layer => layer.Store.Header.PointCount), int.MaxValue);
+        internal bool HasCloud => PointCounts.Loaded > 0;
+
+        private (int Loaded, int Visible, int Rendered) PointCounts
+        {
+            get
+            {
+                if (_document.Layers.Count > 0)
+                {
+                    // The status bar uses 32-bit counts even for larger surveys.
+                    int total = (int)Math.Min(_document.Layers.Sum(layer => layer.PointCount), int.MaxValue);
+                    return (total, total, total);
+                }
+                int rendered = _pointRenderer.PointCount;
+                return (_document.Dataset?.LoadedCount ?? rendered, _document.Dataset?.VisibleCount ?? rendered, rendered);
+            }
+        }
 
         public void Reset()
         {
@@ -990,14 +988,13 @@ namespace CloudScope
                 return RestorePreviousViewportLayout();
 
             _auxiliaryViewportView = view;
-            _forceAuxiliaryViewRefresh = true;
             if (layout != _viewportLayout)
             {
                 _previousViewportLayout = _viewportLayout;
                 _viewportLayout = layout;
             }
 
-            UpdateViewportLayout();
+            UpdateViewportLayout(refreshAuxiliary: true);
             ApplySectionCameras();
             return $"Viewport layout: {DescribeViewportLayout(_viewportLayout)}. View: {DescribeViewportView(_auxiliaryViewportView)}.";
         }
@@ -1015,7 +1012,6 @@ namespace CloudScope
 
             _previousViewportLayout = _viewportLayout;
             _viewportLayout = layout;
-            _forceAuxiliaryViewRefresh = false;
             UpdateViewportLayout();
             ApplySectionCameras();
             return $"Viewport layout restored: {DescribeViewportLayout(_viewportLayout)}.";
@@ -1073,7 +1069,7 @@ namespace CloudScope
 
             int id = _document.Editor.AllocatePolylineId();
             var polyline = new Polyline3D(id, $"PL{id}", _polylineDraft.ToArray(), closed);
-            AddPolyline(polyline, select: true);
+            SelectGripTarget(_document.Editor.Add(polyline));
             _document.Editor.RecordCreation(polyline);
             ClearPolylineDraft();
             return $"3D polyline {polyline.Name} created with {polyline.Vertices.Length} vertices"
@@ -1127,6 +1123,19 @@ namespace CloudScope
             _planarDraftEndWidth = MathF.Max(0f, endWidth);
         }
 
+        // Preview, placement and closure must use the same tangent and taper.
+        private PlanarPolylineVertex DraftSegmentStart(Vector2 end, float? bulge = null)
+        {
+            var start = _planarPolylineDraft[^1];
+            return start with
+            {
+                Bulge = bulge ?? (_planarDraftArcMode
+                    ? PlanarPolylineGeometry.TangentArcBulge(start.Position, end, PlanarDraftTangent2D()) : 0f),
+                StartWidth = _planarDraftStartWidth,
+                EndWidth = _planarDraftEndWidth
+            };
+        }
+
         public void AddPlanarPolylineDraftVertex(Vector3 worldPoint, float? bulgeOverride = null)
         {
             if (_planarPolylineDraft.Count == 0) return;
@@ -1134,16 +1143,7 @@ namespace CloudScope
             PlanarPolylineVertex previous = _planarPolylineDraft[^1];
             if (Vector2.DistanceSquared(previous.Position, point) <= 1e-10f) return;
 
-            float bulge = bulgeOverride ?? (_planarDraftArcMode
-                ? PlanarPolylineGeometry.TangentArcBulge(
-                    previous.Position, point, PlanarDraftTangent2D())
-                : 0f);
-            _planarPolylineDraft[^1] = previous with
-            {
-                Bulge = bulge,
-                StartWidth = _planarDraftStartWidth,
-                EndWidth = _planarDraftEndWidth
-            };
+            _planarPolylineDraft[^1] = DraftSegmentStart(point, bulgeOverride);
             _planarPolylineDraft.Add(new PlanarPolylineVertex(point));
             _planarDraftCursor = PlanarDraftToWorld(point);
             _planarDraftStartWidth = _planarDraftEndWidth;
@@ -1167,25 +1167,13 @@ namespace CloudScope
                 return "A closed polyline needs at least three points.";
 
             if (closed)
-            {
-                PlanarPolylineVertex last = _planarPolylineDraft[^1];
-                float bulge = _planarDraftArcMode
-                    ? PlanarPolylineGeometry.TangentArcBulge(
-                        last.Position, _planarPolylineDraft[0].Position, PlanarDraftTangent2D())
-                    : 0f;
-                _planarPolylineDraft[^1] = last with
-                {
-                    Bulge = bulge,
-                    StartWidth = _planarDraftStartWidth,
-                    EndWidth = _planarDraftEndWidth
-                };
-            }
+                _planarPolylineDraft[^1] = DraftSegmentStart(_planarPolylineDraft[0].Position);
 
             int id = _document.Editor.AllocatePolylineId();
             var polyline = new PlanarPolyline(id, $"PL{id}",
                 _planarDraftOrigin, Vector3.UnitX, Vector3.UnitY,
                 _planarPolylineDraft.ToArray(), closed);
-            AddPlanarPolyline(polyline, select: true);
+            SelectGripTarget(_document.Editor.Add(polyline));
             _document.Editor.RecordCreation(polyline);
             ClearPlanarPolylineDraft();
             return $"Polyline {polyline.Name} created with {polyline.Vertices.Length} vertices"
@@ -1309,12 +1297,11 @@ namespace CloudScope
             foreach (ViewportState viewport in _viewports)
                 viewport.SectionMode = SectionDisplayMode.None;
 
-            int activeCount = LayoutViewportCount(_viewportLayout);
-            if (_viewportLayout == ViewportLayoutKind.SingleTop || activeCount == 1)
+            int activeCount = ViewportLayout.Count(_viewportLayout);
+            if (activeCount == 1)
             {
                 _previousViewportLayout = _viewportLayout;
                 _viewportLayout = ViewportLayoutKind.TwoVertical;
-                _forceAuxiliaryViewRefresh = false;
                 UpdateViewportLayout();
                 _viewports[0].SectionMode = SectionDisplayMode.PlanGuide;
                 _viewports[1].SectionMode = SectionDisplayMode.Profile;
@@ -1535,18 +1522,7 @@ namespace CloudScope
         public void MouseMove(int mx, int my)
         {
             RememberMousePosition(mx, my);
-            ViewportState viewport;
-            int localX, localY;
-            if (_pointerCaptureViewport != null)
-            {
-                viewport = _pointerCaptureViewport;
-                GetViewportLocal(viewport, mx, my, out localX, out localY);
-            }
-            else if (!TryGetViewportLocal(mx, my, out viewport, out localX, out localY))
-            {
-                viewport = ActiveViewport;
-                GetViewportLocal(viewport, mx, my, out localX, out localY);
-            }
+            var viewport = PointerViewport(mx, my, out int localX, out int localY);
 
             _selection.SetViewConstraint(ConstraintFor(viewport));
             _selection.SetSectionClip(SectionClipFor(viewport));
@@ -1581,18 +1557,7 @@ namespace CloudScope
             if (!_hasMousePosition)
                 return;
 
-            ViewportState viewport;
-            int localX, localY;
-            if (_pointerCaptureViewport != null)
-            {
-                viewport = _pointerCaptureViewport;
-                GetViewportLocal(viewport, _lastMouseX, _lastMouseY, out localX, out localY);
-            }
-            else if (!TryGetViewportLocal(_lastMouseX, _lastMouseY, out viewport, out localX, out localY))
-            {
-                viewport = ActiveViewport;
-                GetViewportLocal(viewport, _lastMouseX, _lastMouseY, out localX, out localY);
-            }
+            var viewport = PointerViewport(_lastMouseX, _lastMouseY, out int localX, out int localY);
 
             UpdatePointInputPreview(viewport, localX, localY);
             UpdateCrossSectionDraft(viewport, localX, localY);
@@ -1636,6 +1601,59 @@ namespace CloudScope
             }
             if (_selection.KeyDown(key, ctrl) && key == ViewerKey.Escape)
                 _suppressEscapeClose = true;
+        }
+
+        private void RenderDrawing(IRenderFrameData frame, OrbitCamera camera, Matrix4 view, Matrix4 proj)
+        {
+            void Stroke(IReadOnlyList<Vector3> points, bool closed, Vector4 color, bool selected) =>
+                _overlayRenderer.RenderPolyline(frame, ref view, ref proj, points, closed,
+                    selected ? new Vector4(0.18f, 0.78f, 1f, 1f) : color,
+                    _lineWidth + (selected ? 0.5f : 0f), pattern: _linePattern);
+
+            void Grips(IGripTarget target) => _overlayRenderer.RenderGrips(frame, ref view, ref proj,
+                camera, target.Grips, target.HoveredHandle, target.ActiveHandle);
+
+            foreach (var target in _polylines)
+            {
+                bool selected = ReferenceEquals(_selectedGripTarget, target);
+                Stroke(target.Polyline.Vertices, target.Polyline.Closed, new(0.92f, 0.92f, 0.96f, 1f), selected);
+                if (selected) Grips(target);
+            }
+            foreach (var target in _planarPolylines)
+            {
+                bool selected = ReferenceEquals(_selectedGripTarget, target);
+                var geometry = _polylineGeometry.Get(target.Polyline);
+                Vector4 color = new(0.98f, 0.86f, 0.22f, 1f);
+                if (geometry.HasWidth)
+                {
+                    Stroke(geometry.Left, false, color, selected);
+                    Stroke(geometry.Right, false, color, selected);
+                }
+                else Stroke(geometry.Center, false, color, selected);
+                if (selected) Grips(target);
+            }
+
+            // Only the segment following the cursor uses the rubber-band pattern.
+            void Draft(IReadOnlyList<Vector3> points, bool preview) =>
+                _overlayRenderer.RenderPolyline(frame, ref view, ref proj, points, false,
+                    preview ? RubberBandColor : DraftPolylineColor, _lineWidth, depthTest: false,
+                    dashPixels: preview ? RubberBandDashPixels : 0f,
+                    pattern: preview ? LinePattern.Solid : _linePattern);
+
+            if (_polylineDraft.Count > 1) Draft(_polylineDraft, false);
+            if (_polylineDraft.Count > 0 && _polylineDraftCursor is { } cursor
+                && Vector3.DistanceSquared(_polylineDraft[^1], cursor) > 1e-10f)
+                Draft([_polylineDraft[^1], cursor], true);
+
+            if (_planarPolylineDraft.Count == 0) return;
+            Vector3[] Path(PlanarPolylineVertex[] vertices) => PlanarPolylineGeometry.Tessellate(
+                new(0, "Draft", _planarDraftOrigin, Vector3.UnitX, Vector3.UnitY, vertices));
+
+            if (_planarPolylineDraft.Count > 1) Draft(Path([.. _planarPolylineDraft]), false);
+            if (_planarDraftCursor is not { } planarCursor) return;
+            Vector2 end = PlanarDraftToPlane(planarCursor);
+            if (Vector2.DistanceSquared(_planarPolylineDraft[^1].Position, end) > 1e-10f)
+                Draft(Path([DraftSegmentStart(end), new(end)]), true);
         }
 
         public void RenderFrame(double frameTime)
@@ -1705,102 +1723,7 @@ namespace CloudScope
                         measurement.Kind == CloudScope.Measurements.MeasurementKind.Area,
                         new Vector4(.24f, .88f, .72f, 1), 2f);
 
-                foreach (PolylineGripTarget polylineTarget in _polylines)
-                {
-                    bool selected = ReferenceEquals(_selectedGripTarget, polylineTarget);
-                    _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                        polylineTarget.Polyline.Vertices, polylineTarget.Polyline.Closed,
-                        selected
-                            ? new Vector4(0.18f, 0.78f, 1f, 1f)
-                            : new Vector4(0.92f, 0.92f, 0.96f, 1f),
-                        selected ? 2.5f : 2f);
-                    if (selected)
-                        _overlayRenderer.RenderGrips(frameData, ref view, ref proj, viewport.Camera,
-                            polylineTarget.Grips, polylineTarget.HoveredHandle, polylineTarget.ActiveHandle);
-                }
-
-                foreach (PlanarPolylineGripTarget polylineTarget in _planarPolylines)
-                {
-                    bool selected = ReferenceEquals(_selectedGripTarget, polylineTarget);
-                    var geometry = _polylineGeometry.Get(polylineTarget.Polyline);
-                    Vector4 polylineColor = selected
-                        ? new Vector4(0.18f, 0.78f, 1f, 1f)
-                        : new Vector4(0.98f, 0.86f, 0.22f, 1f);
-                    if (geometry.HasWidth)
-                    {
-                        Vector3[] left = geometry.Left, right = geometry.Right;
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            left, false, polylineColor, selected ? 2.5f : 2f);
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            right, false, polylineColor, selected ? 2.5f : 2f);
-                    }
-                    else
-                    {
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            geometry.Center, false, polylineColor, selected ? 2.5f : 2f);
-                    }
-                    if (selected)
-                        _overlayRenderer.RenderGrips(frameData, ref view, ref proj, viewport.Camera,
-                            polylineTarget.Grips, polylineTarget.HoveredHandle, polylineTarget.ActiveHandle);
-                }
-
-                if (_polylineDraft.Count > 0)
-                {
-                    // AutoCAD draws the committed part of a 3D polyline solid and only the
-                    // segment that follows the cursor as a dashed rubber band, so the two are
-                    // separate strokes here as well.
-                    if (_polylineDraft.Count > 1)
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            _polylineDraft, false, DraftPolylineColor, 2f, depthTest: false);
-                    if (_polylineDraftCursor is { } cursor
-                        && Vector3.DistanceSquared(_polylineDraft[^1], cursor) > 1e-10f)
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            [_polylineDraft[^1], cursor], false, RubberBandColor, 2f,
-                            depthTest: false, dashPixels: RubberBandDashPixels);
-                }
-
-                if (_planarPolylineDraft.Count > 0)
-                {
-                    var vertices = new List<PlanarPolylineVertex>(_planarPolylineDraft);
-                    if (_planarDraftCursor is { } cursor)
-                    {
-                        Vector2 cursor2 = PlanarDraftToPlane(cursor);
-                        PlanarPolylineVertex last = vertices[^1];
-                        if (Vector2.DistanceSquared(last.Position, cursor2) > 1e-10f)
-                        {
-                            vertices[^1] = last with
-                            {
-                                Bulge = _planarDraftArcMode
-                                    ? PlanarPolylineGeometry.TangentArcBulge(
-                                        last.Position, cursor2, PlanarDraftTangent2D())
-                                    : 0f,
-                                StartWidth = _planarDraftStartWidth,
-                                EndWidth = _planarDraftEndWidth
-                            };
-                            vertices.Add(new PlanarPolylineVertex(cursor2));
-                        }
-                    }
-                    // Same split as the 3D draft: what is already placed reads as drawing,
-                    // only the segment chasing the cursor is a dashed rubber band.
-                    if (_planarPolylineDraft.Count > 1)
-                    {
-                        var placed = new PlanarPolyline(0, "Placed", _planarDraftOrigin,
-                            Vector3.UnitX, Vector3.UnitY, [.. _planarPolylineDraft]);
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            PlanarPolylineGeometry.Tessellate(placed), false,
-                            DraftPolylineColor, 2f, depthTest: false);
-                    }
-                    if (vertices.Count > _planarPolylineDraft.Count)
-                    {
-                        var rubberBand = new PlanarPolyline(0, "Rubber band", _planarDraftOrigin,
-                            Vector3.UnitX, Vector3.UnitY,
-                            [vertices[^2], vertices[^1]]);
-                        _overlayRenderer.RenderPolyline(frameData, ref view, ref proj,
-                            PlanarPolylineGeometry.Tessellate(rubberBand), false,
-                            RubberBandColor, 2f, depthTest: false,
-                            dashPixels: RubberBandDashPixels);
-                    }
-                }
+                RenderDrawing(frameData, viewport.Camera, view, proj);
 
                 if (_crossSection is { } section && viewport.SectionMode == SectionDisplayMode.PlanGuide)
                 {
@@ -1827,15 +1750,13 @@ namespace CloudScope
                 // The tile border exists to say which viewport is active, so it is only drawn
                 // when the drawing area is actually split. With a single viewport the shell's
                 // own frame is the edge, and a second line inside it just doubles the rule.
-                if (LayoutViewportCount(_viewportLayout) > 1)
+                if (ViewportLayout.Count(_viewportLayout) > 1)
                     _overlayRenderer.RenderViewportBorder(frameData, viewport.Bounds.Width, viewport.Bounds.Height,
                         ReferenceEquals(viewport, ActiveViewport));
             }
 
-            int loadedCount = StoredPointCount ?? _document.Dataset?.LoadedCount ?? _pointRenderer.PointCount;
-            int visibleCount = StoredPointCount ?? _document.Dataset?.VisibleCount ?? _pointRenderer.PointCount;
-            _frameTiming.MarkMainDraw(
-                totalDrawCount, loadedCount, visibleCount, StoredPointCount ?? _pointRenderer.PointCount);
+            var counts = PointCounts;
+            _frameTiming.MarkMainDraw(totalDrawCount, counts.Loaded, counts.Visible, counts.Rendered);
             _frameTiming.MarkHighlight();
             _frameTiming.MarkPreview();
             _frameTiming.MarkGizmo();
@@ -1920,116 +1841,32 @@ namespace CloudScope
         private ReadOnlySpan<ViewportState> ActiveViewports() =>
             _viewportLayout == ViewportLayoutKind.SingleTop
                 ? _viewports.AsSpan(1, 1)
-                : _viewports.AsSpan(0, LayoutViewportCount(_viewportLayout));
+                : _viewports.AsSpan(0, ViewportLayout.Count(_viewportLayout));
 
-        private void UpdateViewportLayout()
+        private void UpdateViewportLayout(bool refreshAuxiliary = false)
         {
-            int left = _inset.Left;
-            int top = _inset.Top;
-            int safeWidth = Math.Max(1, _width - _inset.Left - _inset.Right);
-            int safeHeight = Math.Max(1, _height - _inset.Top - _inset.Bottom);
+            var active = ActiveViewports();
+            var area = new ViewportBounds(_inset.Left, _inset.Top,
+                Math.Max(1, _width - _inset.Left - _inset.Right),
+                Math.Max(1, _height - _inset.Top - _inset.Bottom));
+            Span<ViewportBounds> cells = stackalloc ViewportBounds[active.Length];
+            ViewportLayout.Arrange(_viewportLayout, area, cells);
+            _activeViewportIndex = _viewportLayout == ViewportLayoutKind.SingleTop
+                ? 1 : Math.Clamp(_activeViewportIndex, 0, active.Length - 1);
 
-            switch (_viewportLayout)
+            for (int i = 0; i < active.Length; i++)
             {
-                case ViewportLayoutKind.SingleTop:
-                    SetViewportBounds(_viewports[1], new ViewportBounds(left, top, safeWidth, safeHeight));
-                    _activeViewportIndex = 1;
-                    break;
-                case ViewportLayoutKind.TwoVertical:
-                    int halfWidth = Math.Max(1, safeWidth / 2);
-                    SetViewportBounds(_viewports[0], new ViewportBounds(left, top, halfWidth, safeHeight));
-                    SetViewportBounds(_viewports[1], new ViewportBounds(left + halfWidth, top, safeWidth - halfWidth, safeHeight));
-                    _activeViewportIndex = Math.Clamp(_activeViewportIndex, 0, 1);
-                    break;
-                case ViewportLayoutKind.TwoHorizontal:
-                    int halfHeight = Math.Max(1, safeHeight / 2);
-                    SetViewportBounds(_viewports[0], new ViewportBounds(left, top, safeWidth, halfHeight));
-                    SetViewportBounds(_viewports[1], new ViewportBounds(left, top + halfHeight, safeWidth, safeHeight - halfHeight));
-                    _activeViewportIndex = Math.Clamp(_activeViewportIndex, 0, 1);
-                    break;
-                case ViewportLayoutKind.Three:
-                case ViewportLayoutKind.Four:
-                case ViewportLayoutKind.Five:
-                case ViewportLayoutKind.Six:
-                case ViewportLayoutKind.Seven:
-                case ViewportLayoutKind.Eight:
-                case ViewportLayoutKind.Nine:
-                    int count = LayoutViewportCount(_viewportLayout);
-                    SetGridViewportBounds(count, left, top, safeWidth, safeHeight);
-                    _activeViewportIndex = Math.Clamp(_activeViewportIndex, 0, count - 1);
-                    break;
-                default:
-                    SetViewportBounds(_viewports[0], new ViewportBounds(left, top, safeWidth, safeHeight));
-                    _activeViewportIndex = 0;
-                    break;
-            }
-
-            foreach (ViewportState viewport in ActiveViewports())
-            {
-                if (viewport.Kind == ViewportKind.Top2D && (!viewport.IsInitialized || _forceAuxiliaryViewRefresh))
+                var viewport = active[i];
+                viewport.Bounds = cells[i];
+                viewport.Camera.SetViewportSize(cells[i].Width, cells[i].Height);
+                if (viewport.Kind == ViewportKind.Top2D && (!viewport.IsInitialized || refreshAuxiliary))
                     FitViewport(viewport);
-                else
-                    FitViewport(viewport, preserveZoom: true);
-
                 viewport.IsInitialized = true;
             }
-
-            _forceAuxiliaryViewRefresh = false;
         }
 
-        /// <summary>
-        /// Covers the complete drawing area with a balanced row-major grid. The final row
-        /// expands its cells instead of leaving an unused black rectangle.
-        /// </summary>
-        private void SetGridViewportBounds(int count, int left, int top, int width, int height)
+        private void FitViewport(ViewportState viewport)
         {
-            int columns = (int)Math.Ceiling(Math.Sqrt(count));
-            int rows = (int)Math.Ceiling(count / (double)columns);
-            int baseCellsPerRow = count / rows;
-            int rowsWithExtraCell = count % rows;
-            int viewportIndex = 0;
-            int y = top;
-
-            for (int row = 0; row < rows; row++)
-            {
-                int rowHeight = height / rows + (row < height % rows ? 1 : 0);
-                int cells = baseCellsPerRow + (row < rowsWithExtraCell ? 1 : 0);
-                int x = left;
-                for (int column = 0; column < cells; column++)
-                {
-                    int cellWidth = width / cells + (column < width % cells ? 1 : 0);
-                    SetViewportBounds(_viewports[viewportIndex++],
-                        new ViewportBounds(x, y, cellWidth, rowHeight));
-                    x += cellWidth;
-                }
-                y += rowHeight;
-            }
-        }
-
-        private static int LayoutViewportCount(ViewportLayoutKind layout) => layout switch
-        {
-            ViewportLayoutKind.TwoVertical or ViewportLayoutKind.TwoHorizontal => 2,
-            ViewportLayoutKind.Three => 3,
-            ViewportLayoutKind.Four => 4,
-            ViewportLayoutKind.Five => 5,
-            ViewportLayoutKind.Six => 6,
-            ViewportLayoutKind.Seven => 7,
-            ViewportLayoutKind.Eight => 8,
-            ViewportLayoutKind.Nine => 9,
-            _ => 1
-        };
-
-        private static void SetViewportBounds(ViewportState viewport, ViewportBounds bounds)
-        {
-            viewport.Bounds = bounds;
-            viewport.Camera.SetViewportSize(bounds.Width, bounds.Height);
-        }
-
-        private void FitViewport(ViewportState viewport, bool preserveZoom = false)
-        {
-            if (preserveZoom)
-                return;
-
             if (viewport.Kind == ViewportKind.Top2D)
             {
                 viewport.Camera.SetOrthographicStandardView(DescribeViewportView(_auxiliaryViewportView), _cloudRadius);
@@ -2236,7 +2073,6 @@ namespace CloudScope
                 _viewports[i].SectionMode = i < snapshot.Modes.Length
                     ? snapshot.Modes[i]
                     : SectionDisplayMode.None;
-            _forceAuxiliaryViewRefresh = false;
             UpdateViewportLayout();
             ApplySectionCameras();
         }
@@ -2252,7 +2088,7 @@ namespace CloudScope
             _document.Sections.SetActive(section);
             if (section is not { } value)
             {
-                UnregisterGripTarget(_crossSectionGripTarget);
+                _document.Editor.Unregister(_crossSectionGripTarget);
                 _crossSectionGripTarget = null;
                 return;
             }
@@ -2261,7 +2097,7 @@ namespace CloudScope
             {
                 _crossSectionGripTarget = new CrossSectionGripTarget(value);
                 _crossSectionGripTarget.Changed += OnCrossSectionGripChanged;
-                RegisterGripTarget(_crossSectionGripTarget);
+                _document.Editor.Register(_crossSectionGripTarget);
             }
             else if (!_crossSectionGripTarget.IsHandleDragging)
             {
@@ -2274,15 +2110,6 @@ namespace CloudScope
             _document.Sections.SetActive(section);
             ApplySectionCameras();
         }
-
-        private void AddPolyline(Polyline3D polyline, bool select)
-        { var target = _document.Editor.Add(polyline); if (select) SelectGripTarget(target); }
-        private void AddPlanarPolyline(PlanarPolyline polyline, bool select)
-        { var target = _document.Editor.Add(polyline); if (select) SelectGripTarget(target); }
-        private void RemovePolyline(int id) => _document.Editor.RemovePolyline(id);
-        private void RemovePlanarPolyline(int id) => _document.Editor.RemovePlanar(id);
-        private void RegisterGripTarget(ITransactionalGripTarget target) => _document.Editor.Register(target);
-        private void UnregisterGripTarget(ITransactionalGripTarget? target) => _document.Editor.Unregister(target);
 
         private void SelectGripTarget(ITransactionalGripTarget? target)
         {
@@ -2336,6 +2163,17 @@ namespace CloudScope
             return true;
         }
 
+        private ViewportState PointerViewport(int x, int y, out int localX, out int localY)
+        {
+            if (_pointerCaptureViewport is { } captured)
+            {
+                GetViewportLocal(captured, x, y, out localX, out localY);
+                return captured;
+            }
+            TryGetViewportLocal(x, y, out var viewport, out localX, out localY);
+            return viewport;
+        }
+
         private bool TryGetViewportLocal(int x, int y, out ViewportState viewport, out int localX, out int localY)
         {
             foreach (ViewportState candidate in ActiveViewports())
@@ -2350,8 +2188,7 @@ namespace CloudScope
             }
 
             viewport = ActiveViewport;
-            localX = Math.Clamp(x - viewport.Bounds.X, 0, Math.Max(0, viewport.Bounds.Width - 1));
-            localY = Math.Clamp(y - viewport.Bounds.Y, 0, Math.Max(0, viewport.Bounds.Height - 1));
+            GetViewportLocal(viewport, x, y, out localX, out localY);
             return false;
         }
 
@@ -2376,16 +2213,8 @@ namespace CloudScope
             _ => "Single perspective"
         };
 
-        public static string DescribeViewportView(ViewportViewKind view) => view switch
-        {
-            ViewportViewKind.Front => "Front",
-            ViewportViewKind.Back => "Back",
-            ViewportViewKind.Left => "Left",
-            ViewportViewKind.Right => "Right",
-            ViewportViewKind.Bottom => "Bottom",
-            ViewportViewKind.Isometric => "Isometric",
-            _ => "Top"
-        };
+        public static string DescribeViewportView(ViewportViewKind view) =>
+            Enum.GetName(view) ?? nameof(ViewportViewKind.Top);
 
         private sealed class ViewportState(ViewportKind kind, OrbitCamera camera, CameraInputController input)
         {
@@ -2420,12 +2249,6 @@ namespace CloudScope
 
         /// <summary>Framebuffer edges reserved for shell panels, in physical pixels.</summary>
         private readonly record struct ViewportInset(int Left, int Top, int Right, int Bottom);
-
-        private readonly record struct ViewportBounds(int X, int Y, int Width, int Height)
-        {
-            public bool Contains(int x, int y) =>
-                x >= X && y >= Y && x < X + Width && y < Y + Height;
-        }
 
         private sealed class ViewportDepthPicker(
             IDepthPicker inner,

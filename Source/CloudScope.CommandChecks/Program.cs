@@ -483,8 +483,20 @@ await ExchangeChecks.Run(Check);
 StonexChecks.Run(Check);
 StonexDeviceChecks.Run(Check);
 StonexSlamChecks.Run(Check);
-try { PerformanceChecks.Run(Check); SurveyChecks.Run(Check); OwnershipChecks.Run(Check); ConsolidationChecks.Run(Check); ProjectChecks.Run(Check); EngineeringChecks.Run(Check); AlgorithmQualityChecks.Run(Check); ProcessingChecks.Run(Check); FrameResourceChecks.Run(Check); StreamingChecks.Run(Check); PersistenceChecks.Run(Check); LasChecks.Run(Check); LazChecks.Run(Check); ImportCancellationChecks.Run(Check); ReviewChecks.Run(Check); NativeInteractionChecks.Run(Check); ViewerWorkflowChecks.Run(Check); await BackgroundOperationChecks.Run(Check); }
-catch (Exception ex) { Check("Review regression checks", false, ex.ToString()); }
+Action<Action<string, bool, string>>[] suites =
+[
+    PerformanceChecks.Run, SurveyChecks.Run, OwnershipChecks.Run, ConsolidationChecks.Run,
+    ProjectChecks.Run, EngineeringChecks.Run, AlgorithmQualityChecks.Run, ProcessingChecks.Run,
+    FrameResourceChecks.Run, StreamingChecks.Run, PersistenceChecks.Run, LasChecks.Run, LazChecks.Run,
+    ImportCancellationChecks.Run, ReviewChecks.Run, NativeInteractionChecks.Run, ViewerWorkflowChecks.Run
+];
+foreach (var run in suites)
+{
+    try { run(Check); }
+    catch (Exception ex) { Check(run.Method.DeclaringType!.Name, false, ex.ToString()); }
+}
+try { await BackgroundOperationChecks.Run(Check); }
+catch (Exception ex) { Check(nameof(BackgroundOperationChecks), false, ex.ToString()); }
 try
 {
     var runtime = new CommandRuntime(new object(), new ViewerCommands());

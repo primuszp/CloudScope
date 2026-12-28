@@ -40,7 +40,7 @@ public static class SurfaceReconstruction
             var p = new Vector3(source.X, source.Y, source.Z);
             vertices[i] = p;
             if (hasColor) colors[i] = new Vector3(source.R, source.G, source.B);
-            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z))
+            if (!source.HasFinitePosition)
                 throw new InvalidDataException("Reconstruction requires finite point coordinates.");
             min = Vector3.ComponentMin(min, p); max = Vector3.ComponentMax(max, p);
         }

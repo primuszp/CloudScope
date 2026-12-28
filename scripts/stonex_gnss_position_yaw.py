@@ -11,21 +11,14 @@ from crop_stonex_targets import rigid2d
 from diagnose_stonex_motion_tilt import read_gnss
 from diagnose_stonex_overlap_pair import stop_centres
 from diagnose_stonex_rotation_stages import midpoint
-from match_stonex_targets import gga
+from match_stonex_targets import dated_gga, gga
 from stonex_eov import wgs84_to_eov
 from stonex_stationary_update import unit, verified_blocks
 
 
 def dated_fixes(path):
-    # GGA carries no date. Join the fixes to valid RMC epochs on the same UTC clock.
-    rmc = read_gnss(path)[:, 0]
-    fixes = gga(path)
-    if rmc[-1]-rmc[0] >= 86400:
-        raise ValueError("Expected a survey shorter than a day")
-    _, i, j = np.intersect1d(np.round(rmc % 86400, 3), np.round(fixes[:, 0], 3), return_indices=True)
-    xy = np.column_stack(wgs84_to_eov(fixes[j, 1], fixes[j, 2])[:2])
-    order = np.argsort(rmc[i])
-    return rmc[i][order], xy[order]
+    times, fixes = dated_gga(read_gnss(path)[:, 0], gga(path))
+    return times, np.column_stack(wgs84_to_eov(fixes[:, 1], fixes[:, 2])[:2])
 
 
 def solve(design, observed, prior, train):
