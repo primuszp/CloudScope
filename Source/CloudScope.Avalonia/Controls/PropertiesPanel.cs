@@ -284,7 +284,7 @@ public sealed class PropertiesPanel : UserControl
     [
         ("Single", "VPORTS Single Top"), ("Two vertical", "VPORTS Two Vertical Top"),
         ("Two horizontal", "VPORTS Two Horizontal Top"), ("Four", "VPORTS 4 Top"),
-        ("Nine", "VPORTS 9 Top"), ("Previous", "VPORTS PRevious Top")
+        ("Nine", "VPORTS 9 Top"), ("Previous", "VPORTS PRevious")
     ];
 
     private Control ColorChoice(ViewerStatusSnapshot status)

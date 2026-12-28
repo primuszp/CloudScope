@@ -25,8 +25,8 @@ public sealed partial class ViewerCommands
     private static readonly Keyword[] PlineArcKeywords =
     [
         new("ANGLE", "Angle", "A"),
-        new("CENTER", "Center", "CE"),
-        new("CLOSE", "Close", "CL"),
+        new("CENTER", "CEnter", "C"),
+        new("CLOSE", "CLose"),
         new("DIRECTION", "Direction", "D"),
         new("HALFWIDTH", "Halfwidth", "H"),
         new("LINE", "Line", "L"),
@@ -39,7 +39,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("PLINE", "PL",
         Group = CommandGroup.Edit, Scope = CommandScope.Viewer,
         Summary = "Draws a planar polyline made of connected line and tangent arc segments.",
-        Syntax = "PLINE <start point> <next point>... [Arc/Close/Halfwidth/Length/Undo/Width]")]
+        Syntax = "PLINE <start point> <next point>... [Arc/Close/Halfwidth/Length/Undo/Width] | Arc [Angle/CEnter/CLose/Direction/Halfwidth/Line/Radius/Second pt/Undo/Width]")]
     public IEnumerable<PromptStep> PlanarPolyline(CommandContext context)
     {
         ViewerController viewer = context.GetTarget<ViewerController>();
@@ -61,7 +61,7 @@ public sealed partial class ViewerCommands
             while (true)
             {
                 string prompt = arcMode
-                    ? "Specify endpoint of arc or [Angle/Center/Close/Direction/Halfwidth/Line/Radius/Second pt/Undo/Width]:"
+                    ? "Specify endpoint of arc or [Angle/CEnter/CLose/Direction/Halfwidth/Line/Radius/Second pt/Undo/Width]:"
                     : "Specify next point or [Arc/Close/Halfwidth/Length/Undo/Width] <finish>:";
                 PromptPointStep next = editor.GetCorner(prompt, viewer.PlanarPolylineDraftLastPoint)
                     .WithDirectionalDistance(distance => viewer.PlanarPolylineDraftLastPoint
@@ -316,22 +316,22 @@ public sealed partial class ViewerCommands
     [CommandMethod("ORTHO",
         Group = CommandGroup.Edit, Scope = CommandScope.Viewer,
         Summary = "Turns axis locking for point input on or off.",
-        Syntax = "ORTHO [ON/OFF/Toggle] <toggle>")]
+        Syntax = "ORTHO [ON/OFf/Toggle] <Toggle>")]
     public IEnumerable<PromptStep> Ortho(CommandContext context)
     {
         ViewerController viewer = context.GetTarget<ViewerController>();
         Editor editor = context.Editor;
 
         PromptKeywordStep option = editor.GetKeywords(
-            $"Enter mode [ON/OFF/Toggle] <{(viewer.OrthoMode ? "ON" : "OFF")}>:",
+            $"Ortho is {(viewer.OrthoMode ? "ON" : "OFF")}. Enter mode [ON/OFf/Toggle] <Toggle>:",
             new Keyword("ON", "ON"),
-            new Keyword("OFF", "OFF"),
-            new Keyword("TOGGLE", "Toggle"));
+            new Keyword("OFF", "OFf"),
+            new Keyword("TOGGLE", "Toggle")).WithDefaultKeyword("TOGGLE");
         yield return option;
 
         // A bare Enter toggles, which is how the status bar button and F8 behave; Toggle
         // spells the same thing out so a menu or script can ask for it in one line.
-        editor.WriteMessage(option.Status == PromptStatus.None || option.Is("TOGGLE")
+        editor.WriteMessage(option.Is("TOGGLE")
             ? viewer.ToggleOrthoMode()
             : viewer.SetOrthoMode(option.Is("ON")));
     }

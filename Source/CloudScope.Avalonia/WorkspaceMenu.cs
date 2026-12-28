@@ -1,30 +1,37 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using CloudScope.Commands;
-using CloudScope.Ui;
 
 namespace CloudScope.Avalonia;
 
 /// <summary>Adapts the shared command model to native or Avalonia menus and accelerators.</summary>
 internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native, Action<string> activate)
 {
+    private readonly List<Action<bool>> _cloudActions = [];
+    private readonly List<(string State, Action<bool> SetChecked)> _checkMarks = [];
+
     public void Build()
     {
         IReadOnlyList<CommandMenuEntry> model = CommandMenu.Build();
 
         if (native)
-        {
             NativeMenu.SetMenu(owner, BuildNativeMenu(model));
-            return;
+        else
+        {
+            foreach (CommandMenuEntry group in model)
+                menuControl.Items.Add(BuildMenuItem(group));
         }
 
-        foreach (CommandMenuEntry group in model)
-            menuControl.Items.Add(BuildMenuItem(group));
+        UpdateState(ViewerStatusSnapshot.Empty);
+    }
 
-        // Off macOS the drawn accelerator is all a MenuItem gives us, so the same model is
-        // registered as key bindings — otherwise the menu would advertise shortcuts that do
-        // nothing whenever the menu itself is closed.
-        MenuGestures.Register(owner, model, ParseGesture, activate);
+    public void UpdateState(ViewerStatusSnapshot status)
+    {
+        foreach (var setEnabled in _cloudActions)
+            setEnabled(status.HasCloud);
+
+        foreach (var (state, setChecked) in _checkMarks)
+            setChecked(CommandMenu.IsChecked(state, status));
     }
 
     private MenuItem BuildMenuItem(CommandMenuEntry entry)
@@ -45,7 +52,15 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
         }
 
         if (ParseGesture(entry.Shortcut) is { } gesture)
-            item.InputGesture = gesture;
+            MenuGestures.Register(owner, item, gesture, () => activate(entry.Command));
+
+        if (entry.RequiresCloud)
+            _cloudActions.Add(enabled => item.IsEnabled = enabled);
+        if (entry.CheckState.Length > 0)
+        {
+            item.ToggleType = MenuItemToggleType.CheckBox;
+            _checkMarks.Add((entry.CheckState, value => item.IsChecked = value));
+        }
 
         item.Click += (_, _) => activate(entry.Command);
         return item;
@@ -74,6 +89,14 @@ internal sealed class WorkspaceMenu(Window owner, Menu menuControl, bool native,
 
         if (ParseGesture(entry.Shortcut) is { } gesture)
             item.Gesture = gesture;
+
+        if (entry.RequiresCloud)
+            _cloudActions.Add(enabled => item.IsEnabled = enabled);
+        if (entry.CheckState.Length > 0)
+        {
+            item.ToggleType = MenuItemToggleType.CheckBox;
+            _checkMarks.Add((entry.CheckState, value => item.IsChecked = value));
+        }
 
         item.Click += (_, _) => activate(entry.Command);
         return item;

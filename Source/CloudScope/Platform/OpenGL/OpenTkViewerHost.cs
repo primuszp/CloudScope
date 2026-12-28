@@ -192,16 +192,18 @@ namespace CloudScope.Platform.OpenGL
             }
             if (_commandLine != null && e.Key == Keys.F1)
             {
-                _commandLine.FocusCommandLine();
-                _commandDispatcher.Session.Stage("HELP");
+                _commandLine.ShowHelp();
                 return;
             }
-            if (_commandLine != null && e.Key is Keys.Enter or Keys.Space)
+            if (_commandLine?.AcceptsCommandKeys == true && e.Key is Keys.Enter or Keys.Space)
             {
-                _commandLine.Submit();
+                if (e.Key == Keys.Space && e.Control)
+                    _commandLine.BrowseCompletions();
+                else
+                    _commandLine.Submit(space: e.Key == Keys.Space);
                 return;
             }
-            if (_commandLine != null && e.Key == Keys.Escape && _imgui?.WantsKeyboard == true)
+            if (_commandLine?.AcceptsCommandKeys == true && e.Key == Keys.Escape && _imgui?.WantsKeyboard == true)
             {
                 _commandLine.Cancel();
                 return;

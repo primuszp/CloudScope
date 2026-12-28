@@ -1,7 +1,5 @@
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Media;
-using CloudScope.Avalonia.Hosting.Input;
 using CloudScope.Avalonia.Hosting.Platform;
 
 namespace CloudScope.Avalonia.Hosting;
@@ -10,16 +8,15 @@ public sealed class ViewportInputHost : Border
 {
     private readonly HostController _hostController;
 
-    public ViewportInputHost(HostController hostController)
+    public ViewportInputHost(HostController hostController, Control? viewportOverride = null)
     {
         _hostController = hostController;
         Background = Brushes.Transparent;
         Focusable = true;
-        Child = EmbeddedViewerHostFactory.Create(hostController);
+        Child = viewportOverride ?? EmbeddedViewerHostFactory.Create(hostController);
 
+        // MainWindow routes keys once, including text intended for an active prompt.
         PointerPressed += (_, _) => Focus();
-        KeyDown += OnKeyDown;
-        KeyUp += OnKeyUp;
     }
 
     public void FocusViewer()
@@ -27,25 +24,4 @@ public sealed class ViewportInputHost : Border
         Focus();
         _hostController.FocusViewer();
     }
-
-    private void OnKeyDown(object? sender, KeyEventArgs e)
-    {
-        ViewerKey key = AvaloniaViewerKeyMapper.ToViewerKey(e.Key);
-        if (key == ViewerKey.Unknown)
-            return;
-
-        _hostController.ForwardKeyDown(key);
-        e.Handled = true;
-    }
-
-    private void OnKeyUp(object? sender, KeyEventArgs e)
-    {
-        ViewerKey key = AvaloniaViewerKeyMapper.ToViewerKey(e.Key);
-        if (key == ViewerKey.Unknown)
-            return;
-
-        _hostController.ForwardKeyUp(key);
-        e.Handled = true;
-    }
-
 }

@@ -172,6 +172,7 @@ void main()
             io.AddMousePosEvent(mouse.Position.X * pixelScale.X, mouse.Position.Y * pixelScale.Y);
             io.AddMouseWheelEvent(mouse.ScrollDelta.X, mouse.ScrollDelta.Y);
 
+            AddKey(io, ImGuiKey._9, keyboard, Keys.D9);
             AddKey(io, ImGuiKey.Tab, keyboard, Keys.Tab);
             AddKey(io, ImGuiKey.LeftArrow, keyboard, Keys.Left);
             AddKey(io, ImGuiKey.RightArrow, keyboard, Keys.Right);

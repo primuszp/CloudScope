@@ -18,7 +18,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("SELECT",
         Group = CommandGroup.Edit, Scope = CommandScope.Document,
         Summary = "Draws a selection volume and applies it to the current label.",
-        Syntax = "SELECT [Box/Sphere/Cylinder/Undo/CONFirm/CANcel/Fit/Ground]")]
+        Syntax = "SELECT [Box/Sphere/Cylinder/Undo] [CONFirm/Undo/CANcel/Fit/Ground/Box/Sphere/Cylinder]")]
     public IEnumerable<PromptStep> Select(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
@@ -34,7 +34,7 @@ public sealed partial class ViewerCommands
         }
 
         PromptStep shape = ed
-            .GetKeywords("Specify selection shape [Box/Sphere/Cylinder/Undo] <Box>:", SelectKeywords)
+            .GetKeywords("Specify selection shape [Box/Sphere/Cylinder/Undo] <Box>:", SelectionShapeKeywords)
             .WithDefaultKeyword("BOX");
         yield return shape;
 
@@ -168,7 +168,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("FIT", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.Edit, Scope = CommandScope.Document,
         Summary = "Shrinks the selection volume onto the points inside it.",
-        Syntax = "FIT [Ground]")]
+        Syntax = "FIT [Points/Ground]")]
     public IEnumerable<PromptStep> Fit(CommandContext context)
     {
         PromptStep option = context.Editor

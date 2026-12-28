@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../CloudScope.CommandChecks/HeadlessRenderBackend.cs" Link="HeadlessRenderBackend.cs" />
     <ProjectReference Include="../CloudScope.Avalonia/CloudScope.Avalonia.csproj" />
     <PackageReference Include="Avalonia.Headless" />
   </ItemGroup>

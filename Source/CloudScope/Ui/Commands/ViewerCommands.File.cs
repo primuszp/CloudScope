@@ -181,7 +181,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("STONEXSLAM", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Estimates an experimental local LiDAR map and trajectory from raw X200GO files.",
-        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [mode]")]
+        Syntax = "STONEXSLAM <raw project directory> <output directory> [start seconds] [duration seconds] [mode/?]")]
     public IEnumerable<PromptStep> StonexSlam(CommandContext context)
     {
         Editor editor = context.Editor;
@@ -210,10 +210,20 @@ public sealed partial class ViewerCommands
         }
         if (editor.HasPendingArguments)
         {
-            var sensors = editor.GetKeywords("Local modes [Lidar/Gyro/Auto/FactoryYaml/FactoryGnss], research presets in STONEXMODES <Lidar>:",
-                StonexSlamMode.All.Select(m => new Keyword(m.Name.ToUpperInvariant(), m.Name)).ToArray())
+            var modes = StonexSlamMode.All.Select(m => new Keyword(m.Name, m.Name switch
+            {
+                "FusionGnss" => "FUsionGnss",
+                "StrainGnss" => "STrainGnss",
+                _ => m.Name
+            })).ToArray();
+            var sensors = editor.GetKeywords(
+                $"Experimental mode [{string.Join('/', modes.Select(m => m.Display))}/?] <Lidar>:", [.. modes, new("?")])
                 .WithDefaultKeyword("LIDAR");
-            yield return sensors;
+            do
+            {
+                yield return sensors;
+                if (sensors.Is("?")) editor.WriteMessage(StonexSlamMode.Describe());
+            } while (sensors.Is("?"));
             if (sensors.Status != PromptStatus.Keyword) yield break;
             mode = StonexSlamMode.Find(sensors.Keyword);
             options = mode.Options with { StartSeconds = options.StartSeconds, DurationSeconds = options.DurationSeconds };
@@ -314,7 +324,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("INDEX", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Application,
         Summary = "Indexes a LAS or LAZ file into a point tile store.",
-        Syntax = "INDEX <las> [directory] [Source] [CHunk n] [Grid n] [MinPoints n] [SCratch dir]")]
+        Syntax = "INDEX <las> [Default/directory] [Source] [CHunk n] [Grid n] [MinPoints n] [SCratch dir] [Build]")]
     public IEnumerable<PromptStep> Index(CommandContext context)
     {
         Editor ed = context.Editor;
@@ -327,7 +337,7 @@ public sealed partial class ViewerCommands
         // one-argument command in practice.
         string defaultDirectory = Path.ChangeExtension(source.Value, null) + ".cctiles";
         PromptFileStep target = ed
-            .GetDirectory($"Enter store directory <{Path.GetFileName(defaultDirectory)}>:")
+            .GetDirectory($"Enter store directory or [Default] <{Path.GetFileName(defaultDirectory)}>:")
             .WithKeywords(new Keyword("DEFAULT", "Default"))
             .WithDefaultKeyword("DEFAULT");
         yield return target;

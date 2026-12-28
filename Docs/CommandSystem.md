@@ -135,6 +135,31 @@ cannot start another while it is itself active, so `SCRIPT` queues its lines wit
 `Editor.RunAfter` and the runtime runs them once the command returns. A line that fails or
 cancels stops the rest.
 
+## Using the command line
+
+The dock and the floating window share one input and transcript. In Avalonia, use
+Ctrl+9 on Windows or ⌘9 on macOS to show or hide the command line. The Window menu
+also offers Float and Dock. F1 runs `HELP`. F2 opens the full history.
+
+| Action | Result |
+| --- | --- |
+| Type a name or alias | Exact matches come first, followed by prefixes and matches inside names. A faint suffix previews the completion. |
+| Ctrl+Space or the dock's command icon | Browse commands and variables, or the options of the active prompt. |
+| Tab / Shift+Tab | Insert the first or last match, then cycle through the list. |
+| Up / Down | Highlight a suggestion without changing the query. With the list closed, recall input history. |
+| Click an option or suggestion | Submit it once and continue at the next question. |
+| Enter | Accept a highlighted choice or the typed answer. At an empty prompt, use its default. |
+| Esc | Dismiss the list first, then cancel the command or clear the idle input. |
+
+Uppercase letters in an option form its shortcut. For example, `VIEW R` selects Right,
+`VIEW RE` restores a named view, and `PLINE` in Arc mode accepts `CE` for center and
+`CL` for close. Lowercase input works too. Space can submit a complete point-prompt
+keyword and remains available inside coordinates, paths and free text.
+
+Use Tab, an arrow key or a click to choose a match from inside a name. Typing
+`SETVAR` or `GETVAR` brings up variable names at the next prompt. While entering
+an answer, use an apostrophe to search for transparent commands, such as `'STATUS`.
+
 ## Menus and shells
 
 There is one interpreter. A shell adds no commands, implements none of its own, and
@@ -146,9 +171,9 @@ menu; the full-screen ImGui shell renders it as a menu bar.
 
 What a shell does contribute:
 
-- **A file dialog** when a command asks for a path. The Avalonia shell sees a pending
-  `PromptFileStep` and offers the platform picker; typing the path does the same thing, so
-  nothing a dialog can reach is closed to a script.
+- **A file dialog** when a command asks for a path. Avalonia opens the platform picker
+  for a path-only prompt. When the prompt also offers options such as Default or
+  Transfer, the Browse button opens the picker. Typed paths work in both cases.
 - **Windows for viewer state that asks to be shown.** `LABELS` and `HISTORY` set a flag on the
   viewer; the shell opens and closes its own windows to match, and closing one by hand issues
   the command that turns the flag off. The viewer stays the only writer.
@@ -168,10 +193,13 @@ carries the progress for the status bar.
 dotnet run --project Source/CloudScope.CommandChecks
 ```
 
-It checks that every command declares a summary and syntax, that every menu entry resolves in
-the table, and that the runtime's conversation rules hold — prompts, inline arguments,
+It checks that every command declares a summary and syntax, that all commands are reachable
+from the menu and that menu and ribbon presets supply valid arguments. It also checks prompts, inline arguments,
 keyword abbreviations and defaults, invalid keywords re-asking, cancellation unwinding the
 command body, transparency, repeat, deferred lines, system variables and undo.
+
+`dotnet run --project Source/CloudScope.UiChecks` drives the Avalonia shell with headless
+keyboard and mouse input, including popup selections, viewport picks and window changes.
 
 It also prints the coverage report (`COVERAGE` in the viewer): it reads the IL of every
 command — following the compiler's iterator state machine and the command classes' own

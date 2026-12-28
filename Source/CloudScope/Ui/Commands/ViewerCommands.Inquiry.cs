@@ -37,7 +37,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("ATTRIBUTES", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory,
         Group = CommandGroup.Inquiry, Scope = CommandScope.Document,
         Summary = "Reports the distribution of an attribute across the cloud.",
-        Syntax = "ATTRIBUTES [All/Class/Intensity/Return/Z]")]
+        Syntax = "ATTRIBUTES [All/Class/Intensity/Return/Z/?]")]
     public IEnumerable<PromptStep> Attributes(CommandContext context)
     {
         // Plain ATTRIBUTES reports everything, as it always has.
@@ -49,10 +49,11 @@ public sealed partial class ViewerCommands
 
         PromptStringStep attribute = context.Editor
             .GetString("Enter attribute [All/Class/Intensity/Return/Z] <All>:")
-            .WithDefault("ALL");
-        yield return attribute;
+            .WithKeywords([new("ALL"), .. FilterKeywords[..^1]])
+            .WithDefaultKeyword("ALL");
+        do { yield return attribute; } while (attribute.IsOk && attribute.Value == "?");
 
-        string name = attribute.IsOk && attribute.Value.Length > 0 ? attribute.Value : "ALL";
+        string name = attribute.IsOk ? attribute.Value : attribute.Keyword;
         context.Editor.WriteMessage(context.GetTarget<ViewerController>().DescribeAttributes(name));
     }
 
@@ -81,14 +82,13 @@ public sealed partial class ViewerCommands
     [CommandMethod("COMMANDLINE", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory | CommandFlags.Transparent,
         Group = CommandGroup.Inquiry, Scope = CommandScope.Viewer,
         Summary = "Shows, hides, floats or docks the command window.",
-        Syntax = "COMMANDLINE [On/Off/Toggle/Float/Dock]")]
+        Syntax = "COMMANDLINE [ON/OFf/Toggle/Float/Dock]")]
     public IEnumerable<PromptStep> CommandLine(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
         PromptStep state = context.Editor
-            .GetKeywords("Command window [On/Off/Toggle/Float/Dock] <On>:",
-                new Keyword("ON", "On"), new Keyword("OFF", "Off"), new Keyword("TOGGLE", "Toggle"),
-                new Keyword("FLOAT", "Float"), new Keyword("DOCK", "Dock"))
+            .GetKeywords("Command window [ON/OFf/Toggle/Float/Dock] <ON>:",
+                [.. PaletteKeywords[..3], new("FLOAT", "Float"), new("DOCK", "Dock")])
             .WithDefaultKeyword("ON");
         yield return state;
 
@@ -109,24 +109,24 @@ public sealed partial class ViewerCommands
         viewer.CommandLineVisible = state.Is("TOGGLE") ? !viewer.CommandLineVisible : state.Is("ON");
         context.Editor.WriteMessage(viewer.CommandLineVisible
             ? "Command line shown."
-            : "Command line hidden. Press Ctrl+9 to show it.");
+            : $"Command line hidden. Press {CommandMenu.DisplayShortcut("Mod+9", OperatingSystem.IsMacOS())} to show it.");
     }
 
     private static readonly Keyword[] PaletteKeywords =
     [
-        new("ON", "On"), new("OFF", "Off"), new("TOGGLE", "Toggle"),
+        new("ON", "ON", "O"), new("OFF", "OFf"), new("TOGGLE", "Toggle"),
         new("LEFT", "Left"), new("RIGHT", "Right")
     ];
 
     [CommandMethod("EXPLORER", "EX", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory | CommandFlags.Transparent,
         Group = CommandGroup.Inquiry, Scope = CommandScope.Viewer,
         Summary = "Shows, hides or docks the explorer of open point clouds and scene objects.",
-        Syntax = "EXPLORER [On/Off/Toggle/Left/Right]")]
+        Syntax = "EXPLORER [ON/OFf/Toggle/Left/Right]")]
     public IEnumerable<PromptStep> Explorer(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
         PromptStep state = context.Editor
-            .GetKeywords("Explorer [On/Off/Toggle/Left/Right] <Toggle>:", PaletteKeywords)
+            .GetKeywords("Explorer [ON/OFf/Toggle/Left/Right] <Toggle>:", PaletteKeywords)
             .WithDefaultKeyword("TOGGLE");
         yield return state;
         if (state.Status != PromptStatus.Keyword) yield break;
@@ -147,12 +147,12 @@ public sealed partial class ViewerCommands
     [CommandMethod("PROPERTIES", "PR", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory | CommandFlags.Transparent,
         Group = CommandGroup.Inquiry, Scope = CommandScope.Viewer,
         Summary = "Shows or hides the properties palette of the explorer selection.",
-        Syntax = "PROPERTIES [On/Off/Toggle]")]
+        Syntax = "PROPERTIES [ON/OFf/Toggle]")]
     public IEnumerable<PromptStep> Properties(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
         PromptStep state = context.Editor
-            .GetKeywords("Properties [On/Off/Toggle] <Toggle>:", PaletteKeywords[..3])
+            .GetKeywords("Properties [ON/OFf/Toggle] <Toggle>:", PaletteKeywords[..3])
             .WithDefaultKeyword("TOGGLE");
         yield return state;
         if (state.Status != PromptStatus.Keyword) yield break;
@@ -164,12 +164,12 @@ public sealed partial class ViewerCommands
     [CommandMethod("RIBBON", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory | CommandFlags.Transparent,
         Group = CommandGroup.Inquiry, Scope = CommandScope.Viewer,
         Summary = "Shows the ribbon's tool panels, or minimises it to its tabs.",
-        Syntax = "RIBBON [On/Off/Toggle]")]
+        Syntax = "RIBBON [ON/OFf/Toggle]")]
     public IEnumerable<PromptStep> Ribbon(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
         PromptStep state = context.Editor
-            .GetKeywords("Ribbon [On/Off/Toggle] <Toggle>:", PaletteKeywords[..3])
+            .GetKeywords("Ribbon [ON/OFf/Toggle] <Toggle>:", PaletteKeywords[..3])
             .WithDefaultKeyword("TOGGLE");
         yield return state;
         if (state.Status != PromptStatus.Keyword) yield break;
@@ -255,11 +255,12 @@ public sealed partial class ViewerCommands
         var viewer = context.GetTarget<ViewerController>();
         Editor ed = context.Editor;
 
-        PromptStringStep name = ed.GetString("Enter variable name or [?] to list:");
+        PromptStringStep name = ed.GetString("Enter variable name or [?] to list:")
+            .WithCompletion(PromptCompletion.Variable)
+            .WithKeywords(new Keyword("?"));
         yield return name;
-        if (!name.IsOk) yield break;
 
-        if (name.Value == "?")
+        if (name.Is("?") || name.Value == "?")
         {
             PromptStringStep pattern = ed.GetString("Enter variable(s) to list <*>:").WithDefault("*");
             yield return pattern;
@@ -270,6 +271,7 @@ public sealed partial class ViewerCommands
             yield break;
         }
 
+        if (!name.IsOk) yield break;
         if (!viewer.Variables.TryGet(name.Value, out SystemVariable variable))
         {
             ed.WriteMessage($"Unknown system variable: {name.Value}");
@@ -282,14 +284,21 @@ public sealed partial class ViewerCommands
             yield break;
         }
 
-        string allowed = variable.AllowedValues.Count > 0
-            ? $" [{string.Join('/', variable.AllowedValues)}]"
-            : "";
-        PromptStringStep value = ed.GetLine($"Enter new value for {variable.Name}{allowed} <{variable.Value}>:");
+        Keyword[] choices = variable.Name == "CINSTANCE" ? [ClearKeyword] :
+            variable.AllowedValues.Select(v => new Keyword(v, v switch
+            {
+                "Dotted" => "DOtted",
+                "Return" => "ReTurn",
+                _ => v
+            })).ToArray();
+        string allowed = choices.Length == 0 ? "" : $" [{string.Join('/', choices.Select(k => k.Display))}]";
+        PromptStringStep value = ed.GetLine($"Enter new value for {variable.Name}{allowed} <{variable.Value}>:")
+            .WithCompletion(choices.Length > 0 ? PromptCompletion.Keyword : PromptCompletion.None)
+            .WithKeywords(choices);
         yield return value;
-        if (!value.IsOk) yield break;
+        if (value.IsEmpty) yield break;
 
-        ed.WriteMessage(viewer.Variables.Write(variable.Name, value.Value));
+        ed.WriteMessage(viewer.Variables.Write(variable.Name, value.IsOk ? value.Value : value.Keyword));
     }
 
     [CommandMethod("GETVAR", Flags = CommandFlags.NoUndoMarker | CommandFlags.NoHistory | CommandFlags.Transparent,
@@ -298,7 +307,7 @@ public sealed partial class ViewerCommands
         Syntax = "GETVAR <name>")]
     public IEnumerable<PromptStep> GetVar(CommandContext context)
     {
-        PromptStringStep name = context.Editor.GetString("Enter variable name:");
+        PromptStringStep name = context.Editor.GetString("Enter variable name:").WithCompletion(PromptCompletion.Variable);
         yield return name;
         if (!name.IsOk) yield break;
 
@@ -459,7 +468,9 @@ public sealed partial class ViewerCommands
             yield break;
         }
 
-        PromptStringStep topic = ed.GetString("Enter command name for help <list all>:").WithDefault("");
+        PromptStringStep topic = ed.GetString("Enter command name for help <list all>:")
+            .WithCompletion(PromptCompletion.Command)
+            .WithDefault("");
         yield return topic;
 
         string name = topic.IsOk ? topic.Value.Trim() : "";

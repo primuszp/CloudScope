@@ -32,6 +32,7 @@ public enum PromptStatus
 public abstract class PromptStep
 {
     private PromptOptions? _options;
+    private PromptCompletion _completion;
     private readonly List<Keyword> _keywords = [];
 
     protected PromptStep(string message, bool allowArbitraryInput)
@@ -73,6 +74,7 @@ public abstract class PromptStep
 
     public PromptOptions Options => _options ??= new PromptOptions(Message, _keywords.ToArray())
     {
+        Completion = _completion,
         DefaultKeyword = DefaultKeyword,
         AllowArbitraryInput = AllowArbitraryInput
     };
@@ -86,6 +88,12 @@ public abstract class PromptStep
     internal void AddKeywords(IEnumerable<Keyword> keywords)
     {
         _keywords.AddRange(keywords);
+        _options = null;
+    }
+
+    protected void SetCompletion(PromptCompletion completion)
+    {
+        _completion = completion;
         _options = null;
     }
 

@@ -53,12 +53,31 @@ public sealed class CommandLineSession
 
     /// <summary>Keyword/input policy of the prompt currently awaiting a response, if any.</summary>
     public PromptOptions? ActiveOptions => _executor?.ActiveOptions;
+    public bool AwaitsFile => _executor?.ActiveStep is PromptFileStep;
 
     /// <summary>
     /// True when Space submits like Enter. AutoCAD suppresses this while a prompt accepts
     /// arbitrary text, so paths and multi-word values stay typeable.
     /// </summary>
     public bool SpaceSubmits => ActiveOptions?.AllowArbitraryInput != true;
+
+    /// <summary>Keep paths and free text literal unless the prompt explicitly opts in.</summary>
+    private bool AutoAcceptCompletion => SpaceSubmits || ActiveOptions is { Completion: not PromptCompletion.None }
+        || _executor?.ActiveStep is PromptIntegerStep or PromptDoubleStep or PromptPointStep
+            or PromptScreenPointStep or PromptDistanceOrPointStep;
+
+    /// <summary>A substring is useful for search, but only a deliberate choice can execute it.</summary>
+    public string? SuggestedAnswer(IReadOnlyList<CommandCompletion> choices, int index, bool selected)
+    {
+        if (index < 0 || index >= choices.Count) return null;
+        var choice = choices[index];
+        return selected || (AutoAcceptCompletion && !choice.RequiresSelection) ? choice.Insert : null;
+    }
+
+    /// <summary>A point or number prompt can also take a complete keyword followed by Space.</summary>
+    public bool CanSubmitWithSpace(string text) => SpaceSubmits ||
+        ActiveOptions?.Completion is PromptCompletion.Variable or PromptCompletion.Command ||
+        (AutoAcceptCompletion && !string.IsNullOrWhiteSpace(text) && ActiveOptions?.Resolve(text) != null);
 
     /// <summary>Most recent inputs, newest first — for the command line's right-click menu.</summary>
     public IEnumerable<string> RecentInput => Enumerable.Reverse(_inputHistory);
@@ -74,7 +93,7 @@ public sealed class CommandLineSession
     private string[] RecentCommandNames => _recentCommands ??=
         Enumerable.Reverse(_inputHistory)
             .Select(CommandText.FirstWord)
-            .Where(name => name.Length > 0)
+            .Where(name => name.Length > 0 && (_executor == null || _executor.IsKnownCommand(name)))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -107,12 +126,53 @@ public sealed class CommandLineSession
 
     public void Stage(string command) => StagedText = command;
 
-    /// <summary>Ranked completions for the text typed so far. Empty when nothing is typed.</summary>
-    public IReadOnlyList<CommandCompletion> Complete(string prefix) =>
+    /// <summary>Ranked matches, or the full context list when browsing an empty input.</summary>
+    public IReadOnlyList<CommandCompletion> Complete(string prefix, bool browse = false) =>
         CommandCompletionSource.Complete(prefix, ActiveOptions, _executor?.KnownCommandNames,
             _executor != null ? _executor.ResolveGlobalName : null,
             variables: _executor?.Variables,
-            recentCommands: RecentCommandNames);
+            recentCommands: RecentCommandNames, executor: _executor,
+            browse: browse, limit: browse ? int.MaxValue : 12);
+
+    /// <summary>
+    /// Route a menu or toolbar action while a prompt owns the input. When handled,
+    /// keep the editor's draft intact. Typed answers always go straight to Submit.
+    /// </summary>
+    public bool HandleDuringPrompt(string action)
+    {
+        if (ActiveOptions is not { } options || action == "CANCEL") return false;
+        if (action == "UNDO 1" && options.Resolve("UNDO") == "UNDO")
+        {
+            Submit("UNDO");
+            return true;
+        }
+        if (_executor!.IsTransparentCommand(CommandText.FirstWord(action)))
+        {
+            Submit("'" + action);
+            return true;
+        }
+
+        // A selection already being adjusted owns its grips and undo mark.
+        if (options.Resolve("FIT") == "FIT" && options.Resolve("GROUND") == "GROUND")
+        {
+            string answer = action switch
+            {
+                "FIT Points" => "FIT",
+                "FIT Ground" => "GROUND",
+                _ when CommandText.TryMatch(action, "SELECT", out var tool) => tool,
+                _ => ""
+            };
+            if (answer.Length > 0 && options.Resolve(answer) != null)
+            {
+                Submit(answer);
+                return true;
+            }
+        }
+
+        if (!options.AllowArbitraryInput) return false;
+        AddHistory($"Finish the current command or press Esc before starting {action}.");
+        return true;
+    }
 
     public CommandResult Submit(string? text = null) => Submit(text, _execute);
 

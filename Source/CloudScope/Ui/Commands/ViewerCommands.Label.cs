@@ -10,8 +10,7 @@ public sealed partial class ViewerCommands
     private static readonly Keyword[] LabelDefKeywords =
     [
         new("LIST", "List"),
-        new("DELETE", "DElete"),
-        new("COLOR", "Color", "COLOUR")
+        new("DELETE", "DElete")
     ];
 
     private static readonly Keyword LasKeyword = new("LAS", "Las");
@@ -113,7 +112,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("GROUNDSEG", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.Label, Scope = CommandScope.Document,
         Summary = "Separates terrain points with the CSF cloth-simulation ground filter.",
-        Syntax = "GROUNDSEG [resolution] [rigidness] [timeStep] [threshold] [iterations] [ON/OFF]")]
+        Syntax = "GROUNDSEG [resolution] [rigidness] [timeStep] [threshold] [iterations] [ON/OFf]")]
     public IEnumerable<PromptStep> SegmentGround(CommandContext context)
     {
         Editor ed = context.Editor;
@@ -148,8 +147,8 @@ public sealed partial class ViewerCommands
         if (iterations.IsCancelled) yield break;
 
         PromptKeywordStep slopeSmooth = ed
-            .GetKeywords($"Smooth slopes [ON/OFF] <{(d.SlopeSmoothing ? "ON" : "OFF")}>:",
-                new Keyword("ON", "ON"), new Keyword("OFF", "OFF"))
+            .GetKeywords($"Smooth slopes [ON/OFf] <{(d.SlopeSmoothing ? "ON" : "OFF")}>:",
+                new Keyword("ON", "ON"), new Keyword("OFF", "OFf"))
             .WithDefaultKeyword(d.SlopeSmoothing ? "ON" : "OFF");
         yield return slopeSmooth;
         if (slopeSmooth.IsCancelled) yield break;
@@ -168,7 +167,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("LABELDEF", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.Label, Scope = CommandScope.Viewer,
         Summary = "Defines, colours, lists or deletes a label and its LAS class code.",
-        Syntax = "LABELDEF <name> <class 0-255> [Color r,g,b] | List | DElete <name>")]
+        Syntax = "LABELDEF <name> <class 0-255> [Palette/Color r,g,b/r,g,b] | List | DElete <name>")]
     public IEnumerable<PromptStep> LabelDef(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
@@ -205,10 +204,16 @@ public sealed partial class ViewerCommands
 
         // Colour is optional: Enter takes the palette colour the label would get anyway.
         PromptStringStep colour = ed
-            .GetString("Enter colour r,g,b (0-1) or [Palette] <Palette>:")
-            .WithKeywords(new Keyword("PALETTE", "Palette"))
+            .GetString("Enter colour r,g,b (0-1) or [Palette/Color] <Palette>:")
+            .WithKeywords(new Keyword("PALETTE", "Palette"), new Keyword("COLOR", "Color", "COLOUR"))
             .WithDefaultKeyword("PALETTE");
         yield return colour;
+        if (colour.Is("COLOR"))
+        {
+            colour = ed.GetString("Enter colour r,g,b (0-1):");
+            yield return colour;
+            if (!colour.IsOk) yield break;
+        }
 
         Vector3? colorValue = null;
         if (colour.IsOk)
@@ -259,7 +264,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("SAVELABELS", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.File, Scope = CommandScope.Document,
         Summary = "Writes labels to JSON, or class codes into a copy of the LAS.",
-        Syntax = "SAVELABELS [Las] [path]")]
+        Syntax = "SAVELABELS [Json] [Default/path] | Las")]
     public IEnumerable<PromptStep> SaveLabels(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
@@ -286,7 +291,7 @@ public sealed partial class ViewerCommands
 
         PromptFileStep path = ed.GetFileNameForSave("Enter label file path or [Default] <Default>:")
             .Filtering("json")
-            .WithKeywords(new Keyword("DEFAULT", "Default"), new Keyword("TRANSFER", "Transfer"))
+            .WithKeywords(new Keyword("DEFAULT", "Default"))
             .WithDefaultKeyword("DEFAULT");
         yield return path;
 
@@ -299,11 +304,11 @@ public sealed partial class ViewerCommands
     [CommandMethod("LOADLABELS",
         Group = CommandGroup.File, Scope = CommandScope.Document,
         Summary = "Loads labels from a JSON file.",
-        Syntax = "LOADLABELS [Transfer] [path]")]
+        Syntax = "LOADLABELS [Default/path] | Transfer <path>")]
     public IEnumerable<PromptStep> LoadLabels(CommandContext context)
     {
         PromptFileStep path = context.Editor
-            .GetFileNameForOpen("Enter label file path or [Default] <Default>:")
+            .GetFileNameForOpen("Enter label file path or [Default/Transfer] <Default>:")
             .Filtering("json")
             .WithKeywords(new Keyword("DEFAULT", "Default"), new Keyword("TRANSFER", "Transfer"))
             .WithDefaultKeyword("DEFAULT");

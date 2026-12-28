@@ -27,7 +27,8 @@ void Check(string name, bool ok)
 // Real shell, theme, ribbon, palettes and console. Replace only the native GPU viewport
 // before attaching it; this deliberately checks UI layout without claiming GPU coverage.
 var host = new HostController();
-var fake = new KeyboardHost();
+using var viewer = new ViewerController(1040, 680, HeadlessRenderBackend.Create());
+var fake = new KeyboardHost(viewer);
 host.SetEmbeddedHost(fake);
 var viewport = new Border { Focusable = true, Background = App.Brush("CsViewportBackdrop") };
 var window = new MainWindow(host, viewport);
@@ -75,6 +76,208 @@ var commandInput = window.FindControl<ContentControl>("CommandLineHost")!.GetVis
 commandInput.Focus();
 window.KeyRelease(Key.W, RawInputModifiers.None, PhysicalKey.W, "w");
 Check("Releasing a key after focusing command input clears native key state", !fake.Keyboard.IsKeyDown(ViewerKey.W));
+
+// Exercise the actual dock and dispatcher. Only the GPU surface is replaced.
+var dock = (CommandLineControl)window.FindControl<ContentControl>("CommandLineHost")!.Content!;
+Button? Option(string name) => dock.GetVisualDescendants().OfType<Button>()
+    .FirstOrDefault(b => b.Tag is Keyword keyword && keyword.GlobalName == name);
+void Flush()
+{
+    Dispatcher.UIThread.RunJobs();
+    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+}
+void Type(string text)
+{
+    commandInput.Focus();
+    window.KeyTextInput(text);
+    Flush();
+}
+void Press(Key key, PhysicalKey physical, RawInputModifiers modifiers = RawInputModifiers.None)
+{
+    window.KeyPress(key, modifiers, physical, "");
+    window.KeyRelease(key, modifiers, physical, "");
+    Flush();
+}
+void Enter() => Press(Key.Enter, PhysicalKey.Enter);
+void Click(Button button)
+{
+    var point = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+    window.MouseMove(point);
+    window.MouseDown(point, MouseButton.Left);
+    window.MouseUp(point, MouseButton.Left);
+    Flush();
+}
+void Capture(string file)
+{
+    Flush();
+    using var frame = window.CaptureRenderedFrame();
+    frame?.Save(Path.Combine(output, file + ".png"));
+}
+
+ribbon!.SelectTab("Home");
+var suggestions = dock.GetVisualDescendants().OfType<global::Avalonia.Controls.Primitives.Popup>().Single();
+// Keep the real popup in the headless window so it is included in captures and hit tests.
+suggestions.ShouldUseOverlayLayer = true;
+IEnumerable<Button> Choices() => suggestions.Child!.GetVisualDescendants().OfType<Button>()
+    .Where(button => button.Tag is CommandCompletion);
+viewport.Focus();
+Press(Key.Space, PhysicalKey.Space, RawInputModifiers.Control);
+Check("Ctrl+Space from the viewport lists every command once", suggestions.IsOpen && commandInput.IsFocused &&
+    Choices().Count(b => b.Tag is CommandCompletion { Kind: CompletionKind.Command }) == fake.Commands.Commands.Count);
+Enter();
+Check("Enter without choosing a browser row dismisses the list", !suggestions.IsOpen && string.IsNullOrEmpty(commandInput.Text));
+Type("vie");
+Press(Key.Tab, PhysicalKey.Tab, RawInputModifiers.Shift);
+Check("Shift+Tab selects the last result", commandInput.Text == "SETVAR VIEWNAME");
+Press(Key.Tab, PhysicalKey.Tab);
+Check("Tab cycles back to the first result", commandInput.Text == "VIEW");
+dock.Clear();
+Type("lab");
+Capture("command-completion");
+Check("Mid-word search finds a matching label command", Choices().Any(b => b.Tag is CommandCompletion { Insert: "UNLABEL" }));
+dock.Clear();
+Type("vie");
+Press(Key.Down, PhysicalKey.ArrowDown);
+Check("Arrows move the selection without changing the query", commandInput.Text == "vie");
+Press(Key.Escape, PhysicalKey.Escape);
+Check("Escape dismisses suggestions before clearing text", !suggestions.IsOpen && commandInput.Text == "vie");
+Press(Key.Back, PhysicalKey.Backspace);
+Check("Editing after dismissal brings suggestions back", suggestions.IsOpen && commandInput.Text == "vi");
+if (Choices().FirstOrDefault(b => b.Tag is CommandCompletion { Insert: "VIEW" }) is { } view)
+    Click(view);
+Check("Clicking a suggestion runs VIEW", Option("RESTORE") != null && !suggestions.IsOpen);
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
+Type("INE");
+Enter();
+Check("An interior match needs an explicit choice", !fake.Commands.HasActiveCommand);
+if (fake.Commands.HasActiveCommand)
+{
+    fake.Commands.CancelActive();
+    dock.Refresh();
+}
+Type("ZOOM");
+Enter();
+Type("wi");
+Enter();
+Check("A mixed point and option prompt completes Window on Enter", fake.Commands.ActiveStep is PromptScreenPointStep);
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
+Type("pl");
+Enter();
+Check("An exact command alias starts PLINE instead of a longer prefix",
+    fake.Commands.AwaitsPoint && fake.Commands.CurrentPrompt.Contains("start point"));
+if (fake.Commands.AwaitsPoint)
+{
+    Type("0,0");
+    Enter();
+    Check("PLINE exposes clickable Arc and Width answers", Option("ARC") != null && Option("WIDTH") != null);
+    if (Option("ARC") is { } arc)
+    {
+        Click(arc);
+        Check("A keyword click advances once and restores input focus",
+            Option("CENTER") != null && commandInput.IsFocused && commandInput.Text == "");
+        Capture("command-options");
+        viewport.Focus();
+        window.KeyPress(Key.W, RawInputModifiers.Shift, PhysicalKey.W, "W");
+        window.KeyTextInput("W");
+        Check("Width takes priority over viewport navigation at a point prompt",
+            commandInput.Text == "W" && !fake.Keyboard.IsKeyDown(ViewerKey.W));
+        window.KeyRelease(Key.W, RawInputModifiers.Shift, PhysicalKey.W, "W");
+        dock.Clear();
+        Type("CE");
+        Press(Key.Space, PhysicalKey.Space);
+        Check("Uppercase CE chooses the same Center option as a click", fake.Commands.CurrentPrompt.Contains("center point"));
+    }
+}
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
+Type("PLINE");
+Enter();
+Type("1,2");
+fake.Commands.SupplyPoint(default, 0, 0);
+Flush();
+Check("A viewport pick drops the stale coordinate draft", commandInput.Text == "" && Option("ARC") != null);
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
+Type("setvar linet");
+Press(Key.Tab, PhysicalKey.Tab);
+Check("First Tab accepts the first matching variable", commandInput.Text == "SETVAR LINETYPE");
+Enter();
+Check("Enum choices are clickable in the active input row", Option("DASHDOT") != null);
+if (Option("DASHDOT") is { } dashDot) Click(dashDot);
+Check("Clicking an enum option executes it", viewer.Variables.Read("LINETYPE") == "LINETYPE = DashDot");
+fake.Commands.CancelActive();
+dock.Clear();
+dock.Refresh();
+Type("vi");
+Press(Key.Tab, PhysicalKey.Tab);
+Check("First Tab accepts the best command", commandInput.Text == "VIEW");
+Enter();
+Check("The VIEW options fit beside an editable answer", Option("RESTORE") != null && commandInput.Bounds.Width >= 100);
+Press(Key.Space, PhysicalKey.Space, RawInputModifiers.Control);
+Check("The prompt browser only lists active options", suggestions.IsOpen &&
+    Choices().Count() == fake.Commands.ActiveOptions?.Keywords.Count &&
+    Choices().All(b => b.Tag is CommandCompletion { Kind: CompletionKind.Keyword }));
+Enter();
+Check("An unselected browser never supplies a default answer", Option("RESTORE") != null);
+Type("RE");
+Enter();
+Check("VIEW RE requests a saved view name", fake.Commands.ActiveStep is PromptStringStep);
+Type("Open Space");
+Check("An arbitrary name keeps spaces and is not replaced by a command", commandInput.Text == "Open Space");
+Press(Key.F2, PhysicalKey.F2);
+Check("History preserves the pending name and command", viewer.CommandHistoryVisible &&
+    commandInput.Text == "Open Space" && fake.Commands.ActiveStep is PromptStringStep);
+if (viewer.CommandHistoryVisible)
+{
+    window.OwnedWindows.OfType<CommandHistoryWindow>().Single().KeyPress(Key.F2, RawInputModifiers.None, PhysicalKey.F2, "");
+    Flush();
+}
+Check("F2 in the history window returns to the pending answer",
+    !viewer.CommandHistoryVisible && commandInput.IsFocused && commandInput.Text == "Open Space");
+commandInput.Focus();
+Press(Key.Escape, PhysicalKey.Escape);
+Check("Escape cancels the command and clears its option buttons", !fake.Commands.HasActiveCommand && Option("RESTORE") == null);
+
+void Panel(string option)
+{
+    fake.Commands.Execute("COMMANDLINE " + option);
+    host.PublishViewerState();
+    Flush();
+}
+Panel("Float");
+Check("Floating reuses the same command input", TopLevel.GetTopLevel(dock) is CommandLineWindow);
+if (TopLevel.GetTopLevel(dock) is CommandLineWindow floating)
+{
+    floating.Width = 420;
+    floating.Height = 90;
+    fake.Commands.Execute("PLINE 0,0 A");
+    dock.Refresh();
+    Flush();
+    Check("A narrow floating arc prompt reserves room for typing", commandInput.Bounds.Width >= 100 &&
+        commandInput.Bounds.Height > 0 && Option("CENTER") != null);
+    fake.Commands.CancelActive();
+    dock.Refresh();
+}
+Panel("Off");
+Check("Hiding a floating command line preserves its placement", viewer.CommandLineFloating &&
+    !viewer.CommandLineVisible && !dock.IsEffectivelyVisible);
+Panel("On");
+Check("Showing a floating command line restores its window", TopLevel.GetTopLevel(dock) is CommandLineWindow);
+Panel("Dock");
+Check("Docking restores the command line to the workspace", TopLevel.GetTopLevel(dock) == window && dock.IsEffectivelyVisible);
+
+Type($"INDEX \"{typeof(KeyboardHost).Assembly.Location}\"");
+Enter();
+Check("An optional file prompt offers a picker alongside the default keyword",
+    Option("DEFAULT") != null && dock.GetVisualDescendants().OfType<Button>().Any(b => b.Content as string == "Browse…"));
+Press(Key.Escape, PhysicalKey.Escape);
+
 Check("Native application has its own name", Application.Current?.Name == "CloudScope");
 Check("Known native timer failure is classified without hiding other startup failures",
     NativeStartupDiagnostics.IsRenderTimerFailure(new InvalidOperationException("Avalonia.Native was not able to start the RenderTimer. Native error code is: -6661")) &&
@@ -97,12 +300,12 @@ static double Contrast(uint a, uint b)
     return (Math.Max(x, y) + .05) / (Math.Min(x, y) + .05);
 }
 
-internal sealed class KeyboardHost : IEmbeddedViewerHost
+internal sealed class KeyboardHost(ViewerController viewer) : IEmbeddedViewerHost
 {
     public ViewerKeyboardState Keyboard { get; } = new();
     public string RendererName => "Test";
-    public ViewerStatusSnapshot Status => ViewerStatusSnapshot.Empty;
-    public ICommandExecutor Commands { get; } = new CommandRuntime(new object());
+    public ViewerStatusSnapshot Status => viewer.Status;
+    public ICommandExecutor Commands { get; } = new ViewerCommandDispatcher(viewer);
     public IReadOnlyCollection<LabelDefinition> LabelDefinitions => [];
     public string ActiveLabel => "Ground";
     public int? ActiveInstanceId => null;

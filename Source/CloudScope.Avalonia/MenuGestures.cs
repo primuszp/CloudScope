@@ -1,7 +1,6 @@
 using System.Windows.Input;
 using Avalonia.Controls;
 using Avalonia.Input;
-using CloudScope.Commands;
 
 namespace CloudScope.Avalonia;
 
@@ -13,39 +12,22 @@ namespace CloudScope.Avalonia;
 /// </summary>
 internal static class MenuGestures
 {
-    public static void Register(Window window, IReadOnlyList<CommandMenuEntry> model,
-        Func<string, KeyGesture?> parse, Action<string> activate)
+    public static void Register(Window window, MenuItem item, KeyGesture gesture, Action activate)
     {
-        foreach (CommandMenuEntry entry in model)
-            RegisterEntry(window, entry, parse, activate);
-    }
-
-    private static void RegisterEntry(Window window, CommandMenuEntry entry,
-        Func<string, KeyGesture?> parse, Action<string> activate)
-    {
-        if (entry.IsSubmenu)
-        {
-            foreach (CommandMenuEntry child in entry.Items)
-                RegisterEntry(window, child, parse, activate);
-            return;
-        }
-
-        if (entry.IsSeparator || entry.Shortcut.Length == 0 || parse(entry.Shortcut) is not { } gesture)
-            return;
-
+        item.InputGesture = gesture;
         window.KeyBindings.Add(new KeyBinding
         {
             Gesture = gesture,
-            Command = new ActivateCommand(activate, entry.Command)
+            Command = new ActivateCommand(item, activate)
         });
     }
 
-    private sealed class ActivateCommand(Action<string> activate, string command) : ICommand
+    private sealed class ActivateCommand(MenuItem item, Action activate) : ICommand
     {
         public event EventHandler? CanExecuteChanged { add { } remove { } }
 
-        public bool CanExecute(object? parameter) => true;
+        public bool CanExecute(object? parameter) => item.IsEnabled;
 
-        public void Execute(object? parameter) => activate(command);
+        public void Execute(object? parameter) => activate();
     }
 }

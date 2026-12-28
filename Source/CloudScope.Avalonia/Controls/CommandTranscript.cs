@@ -25,12 +25,14 @@ public sealed class CommandTranscript : UserControl
 
     private readonly ScrollViewer _scroll;
     private readonly CommandLineSession _session;
+    private readonly bool _hideLivePrompt;
     private readonly List<CommandLineEntry> _shown = [];
     private long _syncedTotal;
 
-    public CommandTranscript(CommandLineSession session)
+    public CommandTranscript(CommandLineSession session, bool hideLivePrompt = false)
     {
         _session = session;
+        _hideLivePrompt = hideLivePrompt;
 
         _scroll = new ScrollViewer
         {
@@ -127,7 +129,16 @@ public sealed class CommandTranscript : UserControl
     public void Sync()
     {
         long total = _session.TotalEntries;
-        if (total == _syncedTotal)
+        var history = _session.History;
+        int count = history.Count;
+        // The dock renders the last question as controls. F2 keeps the full transcript.
+        if (_hideLivePrompt && count > 0 && history[^1].Kind == CommandEntryKind.Prompt &&
+            history[^1].Text == _session.Prompt)
+        {
+            count--;
+            total--;
+        }
+        if (total == _syncedTotal && count == _shown.Count)
             return;
 
         // Capture this before appending. Checking after a new prompt increased Extent.Height
@@ -135,33 +146,25 @@ public sealed class CommandTranscript : UserControl
         // the next step of a multi-step command remains out of view.
         bool followTail = IsAtBottom();
         InlineCollection inlines = _text.Inlines ??= [];
-        IReadOnlyList<CommandLineEntry> history = _session.History;
         long added = total - _syncedTotal;
 
         // More lines arrived than the session keeps (or it was cleared): start again.
-        if (added >= history.Count || _syncedTotal > total)
+        if (added >= count || added < 0)
         {
             inlines.Clear();
             _shown.Clear();
-            foreach (CommandLineEntry entry in history)
-            {
-                inlines.Add(RunFor(entry));
-                _shown.Add(entry);
-            }
+            added = count;
         }
-        else
+        for (int i = count - (int)added; i < count; i++)
         {
-            for (int i = history.Count - (int)added; i < history.Count; i++)
-            {
-                inlines.Add(RunFor(history[i]));
-                _shown.Add(history[i]);
-            }
+            inlines.Add(RunFor(history[i]));
+            _shown.Add(history[i]);
+        }
 
-            while (inlines.Count > _session.HistoryLimit)
-            {
-                inlines.RemoveAt(0);
-                _shown.RemoveAt(0);
-            }
+        while (inlines.Count > count)
+        {
+            inlines.RemoveAt(0);
+            _shown.RemoveAt(0);
         }
 
         _syncedTotal = total;

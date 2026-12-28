@@ -23,12 +23,17 @@ public sealed partial class ViewerCommands
 
     // ----- Keyword sets (AutoCAD-style: capitalised letters define the abbreviation) -----
 
-    private static readonly Keyword[] SelectKeywords =
+    private static readonly Keyword[] SelectionShapeKeywords =
     [
         new("BOX", "Box"),
         new("SPHERE", "Sphere", "SPH"),
         new("CYLINDER", "Cylinder", "CYL"),
-        new("UNDO", "Undo"),
+        new("UNDO", "Undo")
+    ];
+
+    private static readonly Keyword[] SelectKeywords =
+    [
+        .. SelectionShapeKeywords,
         new("CONFIRM", "CONFirm"),
         new("CANCEL", "CANcel"),
         new("FIT", "Fit"),
@@ -45,7 +50,7 @@ public sealed partial class ViewerCommands
         new("BOTTOM", "Bottom", "BO", "BOT"),
         new("ISOMETRIC", "Isometric", "ISO"),
         new("SAVE", "Save"),
-        new("RESTORE", "Restore"),
+        new("RESTORE", "REstore"),
         new("LIST", "LIst"),
         new("DELETE", "DElete")
     ];
@@ -53,7 +58,8 @@ public sealed partial class ViewerCommands
     private static readonly Keyword[] ProjectionKeywords =
     [
         new("PERSPECTIVE", "Perspective"),
-        new("PARALLEL", "PArallel", "ORTHO", "ORTHOGRAPHIC")
+        new("PARALLEL", "PArallel", "ORTHO", "ORTHOGRAPHIC"),
+        new("TOGGLE", "Toggle")
     ];
 
     private static readonly Keyword[] LayerKeywords =
@@ -106,11 +112,11 @@ public sealed partial class ViewerCommands
     [
         new("SINGLE", "Single"),
         new("TWO", "Two", "2"),
-        new("THREE", "Three", "3"),
+        new("THREE", "THree", "3"),
         new("FOUR", "Four", "4"),
-        new("FIVE", "Five", "5"),
-        new("SIX", "Six", "6"),
-        new("SEVEN", "Seven", "7"),
+        new("FIVE", "FIve", "5"),
+        new("SIX", "SIx", "6"),
+        new("SEVEN", "SEven", "7"),
         new("EIGHT", "Eight", "8"),
         new("NINE", "Nine", "9"),
         new("PLAN", "Plan", "TOP"),

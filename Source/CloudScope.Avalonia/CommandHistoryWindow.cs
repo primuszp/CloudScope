@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using CloudScope.Avalonia.Controls;
@@ -29,6 +30,12 @@ public sealed class CommandHistoryWindow : Window
         _transcript.CommandRecalled += command => CommandRecalled?.Invoke(command);
 
         Title = "Command history";
+        KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.F2 or Key.Escape)) return;
+            e.Handled = true;
+            Close();
+        };
         Width = 760;
         Height = 460;
         MinWidth = 420;

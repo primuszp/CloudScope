@@ -17,7 +17,9 @@ public sealed partial class ViewerCommands
 
         PromptStringStep option = ed
             .GetString("Specify corner of window or [All/Center/Dynamic/Extents/Object/PRevious/RealTime/Scale/Window] <RealTime>:")
-            .WithKeywords(ZoomKeywords);
+            .WithCompletion(PromptCompletion.Keyword)
+            .WithKeywords(ZoomKeywords)
+            .WithDefaultKeyword("REALTIME");
         yield return option;
 
         switch (option.Keyword)
@@ -227,14 +229,14 @@ public sealed partial class ViewerCommands
     [CommandMethod("VIEW", "V", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.View, Scope = CommandScope.Viewer,
         Summary = "Sets a standard view, or saves and restores a named one.",
-        Syntax = "VIEW [Front/BAck/Left/Right/Top/Bottom/Isometric/Save/Restore/LIst/DElete]")]
+        Syntax = "VIEW [Front/BAck/Left/Right/Top/Bottom/Isometric/Save/REstore/LIst/DElete]")]
     public IEnumerable<PromptStep> View(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
         Editor ed = context.Editor;
 
         PromptStep option = ed.GetKeywords(
-            "Enter view [Front/BAck/Left/Right/Top/Bottom/Isometric/Save/Restore/LIst/DElete]:",
+            "Enter view [Front/BAck/Left/Right/Top/Bottom/Isometric/Save/REstore/LIst/DElete]:",
             ViewKeywords);
         yield return option;
 
@@ -272,12 +274,13 @@ public sealed partial class ViewerCommands
     [CommandMethod("PROJECTION", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.View, Scope = CommandScope.Viewer,
         Summary = "Switches between perspective and parallel projection.",
-        Syntax = "PROJECTION [Perspective/PArallel]")]
+        Syntax = "PROJECTION [Perspective/PArallel/Toggle]")]
     public IEnumerable<PromptStep> Projection(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
         PromptStep option = context.Editor
-            .GetKeywords("Enter projection [Perspective/PArallel] <toggle>:", ProjectionKeywords);
+            .GetKeywords("Enter projection [Perspective/PArallel/Toggle] <Toggle>:", ProjectionKeywords)
+            .WithDefaultKeyword("TOGGLE");
         yield return option;
 
         context.Editor.WriteMessage(option.Keyword switch
@@ -354,7 +357,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("FILTER", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.View, Scope = CommandScope.Document,
         Summary = "Shows only the points matching an attribute filter.",
-        Syntax = "FILTER [Class/Intensity/Return/Z/CLear] <values>")]
+        Syntax = "FILTER [Class/Intensity/Return/Z] <values or List/Back> | CLear")]
     public IEnumerable<PromptStep> Filter(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
@@ -380,8 +383,8 @@ public sealed partial class ViewerCommands
             {
                 PromptStringStep values = ed
                     .GetLine(FilterValuePrompt(attribute.Keyword))
-                    .WithKeywords(FilterValueKeywords)
-                    .WithDefaultKeyword(attribute.Is("CLASS") ? "LIST" : "");
+                    .WithKeywords(FilterValueKeywords);
+                if (attribute.Is("CLASS")) values.WithDefaultKeyword("LIST");
                 yield return values;
 
                 if (values.Is("BACK"))
@@ -485,7 +488,7 @@ public sealed partial class ViewerCommands
     [CommandMethod("VPORTS", "VP", Flags = CommandFlags.NoUndoMarker,
         Group = CommandGroup.View, Scope = CommandScope.Viewer,
         Summary = "Splits the drawing area into viewports.",
-        Syntax = "VPORTS [Single/2/3/4/5/6/7/8/9/Plan/PRevious] [Vertical/Horizontal] [view]")]
+        Syntax = "VPORTS [Single/Two/THree/Four/FIve/SIx/SEven/Eight/Nine/Plan/PRevious] or 2-9 [Vertical/Horizontal] [view]")]
     public IEnumerable<PromptStep> Viewports(CommandContext context)
     {
         var viewer = context.GetTarget<ViewerController>();
@@ -494,7 +497,7 @@ public sealed partial class ViewerCommands
         string defaultLayout = DescribeLayout(_lastViewportLayout);
         PromptStep layout = ed
             .GetKeywords(
-                $"Enter viewport layout [Single/2/3/4/5/6/7/8/9/Plan/PRevious] <{defaultLayout}>:",
+                $"Enter viewport layout (2-9) or [Single/Two/THree/Four/FIve/SIx/SEven/Eight/Nine/Plan/PRevious] <{defaultLayout}>:",
                 ViewportLayoutKeywords)
             .WithDefaultKeyword(defaultLayout);
         yield return layout;

@@ -19,6 +19,12 @@ public sealed class PromptStringStep(string message) : PromptStep(message, allow
     public string Value { get; private set; } = "";
     private string? _default;
 
+    public PromptStringStep WithCompletion(PromptCompletion completion)
+    {
+        SetCompletion(completion);
+        return this;
+    }
+
     public PromptStringStep WithDefault(string value)
     {
         _default = value;

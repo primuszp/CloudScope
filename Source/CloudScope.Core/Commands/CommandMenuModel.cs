@@ -33,7 +33,7 @@ public sealed record CommandMenuEntry
     /// </summary>
     public string CheckState { get; private init; } = "";
 
-    /// <summary>True for entries a shell should hide when it cannot perform them.</summary>
+    /// <summary>Disable this action until the viewer has a point cloud.</summary>
     public bool RequiresCloud { get; private init; }
 
     public static CommandMenuEntry Action(string header, string command, string shortcut = "",
@@ -97,38 +97,38 @@ public static class CommandMenu
             CommandMenuEntry.Action("Undo", "UNDO 1", "Mod+Z"),
             CommandMenuEntry.Action("Redo", "REDO 1", "Mod+Shift+Z"),
             CommandMenuEntry.Separator,
-            CommandMenuEntry.Action("Confirm", "CONFIRM", "Mod+Return"),
+            CommandMenuEntry.Action("Confirm", "CONFIRM", "Mod+Return", requiresCloud: true),
             CommandMenuEntry.Action("Cancel", "CANCEL", "Escape"),
             CommandMenuEntry.Separator,
             CommandMenuEntry.Action("Move selection...", "MOVE", requiresCloud: true),
             CommandMenuEntry.Action("Rotate selection...", "ROTATE", requiresCloud: true),
             CommandMenuEntry.Action("Scale selection...", "SCALE", requiresCloud: true),
             CommandMenuEntry.Separator,
-            CommandMenuEntry.Action("Fit to points", "FIT Points"),
-            CommandMenuEntry.Action("Fit to ground", "FIT Ground")),
+            CommandMenuEntry.Action("Fit to points", "FIT Points", requiresCloud: true),
+            CommandMenuEntry.Action("Fit to ground", "FIT Ground", requiresCloud: true)),
 
         CommandMenuEntry.Submenu("Select",
             CommandMenuEntry.Action("Navigate mode", "NAVIGATE", "", CheckStates.ModeNavigate),
-            CommandMenuEntry.Action("Label mode", "LABELMODE", "", CheckStates.ModeLabel),
+            CommandMenuEntry.Action("Label mode", "LABELMODE", "", CheckStates.ModeLabel, requiresCloud: true),
             CommandMenuEntry.Separator,
-            CommandMenuEntry.Action("Box", "SELECT Box", "", CheckStates.ToolBox),
-            CommandMenuEntry.Action("Sphere", "SELECT Sphere", "", CheckStates.ToolSphere),
-            CommandMenuEntry.Action("Cylinder", "SELECT Cylinder", "", CheckStates.ToolCylinder),
+            CommandMenuEntry.Action("Box", "SELECT Box", "", CheckStates.ToolBox, requiresCloud: true),
+            CommandMenuEntry.Action("Sphere", "SELECT Sphere", "", CheckStates.ToolSphere, requiresCloud: true),
+            CommandMenuEntry.Action("Cylinder", "SELECT Cylinder", "", CheckStates.ToolCylinder, requiresCloud: true),
             CommandMenuEntry.Separator,
             CommandMenuEntry.Action("Erase labels in selection", "UNLABEL", requiresCloud: true)),
 
         CommandMenuEntry.Submenu("Measure",
-            CommandMenuEntry.Action("Distance / height / slope...", "MEASURE Distance"),
-            CommandMenuEntry.Action("Horizontal area...", "MEASURE Area"),
-            CommandMenuEntry.Action("List measurements", "MEASURE List"),
-            CommandMenuEntry.Action("Export measurements...", "MEASURE Export"),
+            CommandMenuEntry.Action("Distance / height / slope...", "MEASURE Distance", requiresCloud: true),
+            CommandMenuEntry.Action("Horizontal area...", "MEASURE Area", requiresCloud: true),
+            CommandMenuEntry.Action("List measurements", "MEASURE List", requiresCloud: true),
+            CommandMenuEntry.Action("Export measurements...", "MEASURE Export", requiresCloud: true),
             CommandMenuEntry.Action("Activate section...", "XSECTION Activate", requiresCloud: true),
             CommandMenuEntry.Action("Rename section...", "XSECTION Rename", requiresCloud: true),
             CommandMenuEntry.Action("Export section...", "XSECTION Export", requiresCloud: true)),
 
         CommandMenuEntry.Submenu("View",
             CommandMenuEntry.Action("Zoom extents", "ZOOM Extents", "Mod+0"),
-            CommandMenuEntry.Action("Zoom to object", "ZOOM Center"),
+            CommandMenuEntry.Action("Zoom to object", "ZOOM Object"),
             CommandMenuEntry.Action("Zoom window", "ZOOM Window"),
             CommandMenuEntry.Action("Zoom previous", "ZOOM PRevious"),
             CommandMenuEntry.Separator,
@@ -159,7 +159,7 @@ public static class CommandMenu
                 CommandMenuEntry.Action("Two horizontal", "VPORTS Two Horizontal Top"),
                 CommandMenuEntry.Action("Four tiled", "VPORTS 4 Top"),
                 CommandMenuEntry.Action("Nine tiled", "VPORTS 9 Top"),
-                CommandMenuEntry.Action("Previous", "VPORTS PRevious Top")),
+                CommandMenuEntry.Action("Previous", "VPORTS PRevious")),
             CommandMenuEntry.Submenu("Color by",
                 CommandMenuEntry.Action("RGB", "COLORBY Rgb", requiresCloud: true),
                 CommandMenuEntry.Action("Height", "COLORBY Height", requiresCloud: true),
@@ -213,9 +213,9 @@ public static class CommandMenu
             CommandMenuEntry.Action("Ortho", "ORTHO Toggle", "F8", CheckStates.Ortho)),
 
         CommandMenuEntry.Submenu("Label",
-            CommandMenuEntry.Action("Set active label...", "LABEL"),
-            CommandMenuEntry.Action("Set instance...", "INSTANCE"),
-            CommandMenuEntry.Action("Clear instance", "INSTANCE CLear"),
+            CommandMenuEntry.Action("Set active label...", "LABEL", requiresCloud: true),
+            CommandMenuEntry.Action("Set instance...", "INSTANCE", requiresCloud: true),
+            CommandMenuEntry.Action("Clear instance", "INSTANCE CLear", requiresCloud: true),
             CommandMenuEntry.Separator,
             CommandMenuEntry.Action("Define label...", "LABELDEF"),
             CommandMenuEntry.Action("List label definitions", "LABELDEF List"),
@@ -248,11 +248,11 @@ public static class CommandMenu
             CommandMenuEntry.Separator,
             CommandMenuEntry.Action("Dock palettes left", "EXPLORER Left", "", CheckStates.PalettesLeft),
             CommandMenuEntry.Action("Dock palettes right", "EXPLORER Right", "", CheckStates.PalettesRight),
-            CommandMenuEntry.Action("Float command line", "COMMANDLINE Float"),
-            CommandMenuEntry.Action("Dock command line", "COMMANDLINE Dock"),
+            CommandMenuEntry.Action("Float command line", "COMMANDLINE Float", checkState: CheckStates.CommandLineFloating),
+            CommandMenuEntry.Action("Dock command line", "COMMANDLINE Dock", checkState: CheckStates.CommandLineDocked),
             CommandMenuEntry.Separator,
-            CommandMenuEntry.Action("Label registry", "LABELS", "Mod+L"),
-            CommandMenuEntry.Action("Command history", "HISTORY", "F2"),
+            CommandMenuEntry.Action("Label registry", "LABELS", "Mod+L", CheckStates.Labels),
+            CommandMenuEntry.Action("Command history", "HISTORY", "F2", CheckStates.History),
             CommandMenuEntry.Separator,
             CommandMenuEntry.Action("Reset viewer", "RESET")),
 
@@ -273,6 +273,10 @@ public static class CommandMenu
         public const string Perspective = "projection.perspective";
         public const string Parallel = "projection.parallel";
         public const string CommandLine = "window.commandline";
+        public const string CommandLineFloating = "window.commandline.floating";
+        public const string CommandLineDocked = "window.commandline.docked";
+        public const string History = "window.history";
+        public const string Labels = "window.labels";
         public const string Explorer = "window.explorer";
         public const string Properties = "window.properties";
         public const string Ribbon = "window.ribbon";
@@ -293,6 +297,10 @@ public static class CommandMenu
         CheckStates.Perspective => status.IsPerspective,
         CheckStates.Parallel => !status.IsPerspective,
         CheckStates.CommandLine => status.CommandLineVisible,
+        CheckStates.CommandLineFloating => status.CommandLineFloating,
+        CheckStates.CommandLineDocked => !status.CommandLineFloating,
+        CheckStates.History => status.CommandHistoryVisible,
+        CheckStates.Labels => status.LabelWindowVisible,
         CheckStates.Explorer => status.ExplorerVisible,
         CheckStates.Properties => status.PropertiesVisible,
         CheckStates.Ribbon => status.RibbonVisible,

@@ -18,6 +18,7 @@ namespace CloudScope.Avalonia;
 public sealed partial class MainWindow : Window
 {
     private readonly HostController _hostController;
+    private readonly WorkspaceMenu _workspaceMenu;
     private readonly bool _useNativeMenu = OperatingSystem.IsMacOS();
     private readonly CommandLineSession _commandSession;
     private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -68,7 +69,8 @@ public sealed partial class MainWindow : Window
         _hostController.ViewerStateChanged += _ => Dispatcher.UIThread.Post(RefreshViewerState);
 
         ConfigureWindowChrome();
-        new WorkspaceMenu(this, _mainMenuControl, _useNativeMenu, Activate).Build();
+        _workspaceMenu = new WorkspaceMenu(this, _mainMenuControl, _useNativeMenu, Activate);
+        _workspaceMenu.Build();
         BuildRibbon();
         BuildPalettes();
         BuildViewportHeader();
@@ -76,7 +78,7 @@ public sealed partial class MainWindow : Window
         BuildCommandLine();
         _hostController.ViewerCommandOutput += OnViewerCommandOutput;
 
-        _viewportContainer.Content = viewportOverride ?? new ViewportInputHost(_hostController);
+        _viewportContainer.Content = new ViewportInputHost(_hostController, viewportOverride);
 
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
@@ -147,8 +149,6 @@ public sealed partial class MainWindow : Window
         ExtendClientAreaTitleBarHeightHint = -1;
         _ribbon.TitleBarInset = 78;
     }
-
-    // ── Menu ────────────────────────────────────────────────────────────────
 
     // ── Ribbon ──────────────────────────────────────────────────────────────
 
@@ -285,7 +285,7 @@ public sealed partial class MainWindow : Window
         _layoutControl = ViewportControl("Viewports",
             ("Single", "VPORTS Single Top"), ("Two vertical", "VPORTS Two Vertical Top"),
             ("Two horizontal", "VPORTS Two Horizontal Top"), ("Four", "VPORTS 4 Top"),
-            ("Nine", "VPORTS 9 Top"), ("", ""), ("Previous", "VPORTS PRevious Top"));
+            ("Nine", "VPORTS 9 Top"), ("", ""), ("Previous", "VPORTS PRevious"));
         _colorControl = ViewportControl("Color",
             ("RGB", "COLORBY Rgb"), ("Height", "COLORBY Height"), ("Classification", "COLORBY Class"),
             ("Intensity", "COLORBY Intensity"), ("Return", "COLORBY ReTurn"), ("", ""), ("Default", "COLORBY CLear"));
@@ -357,7 +357,7 @@ public sealed partial class MainWindow : Window
             on => on ? "PROPERTIES Off" : "PROPERTIES On", CommandMenu.CheckStates.Properties);
         AddStatusToggle("RIBBON", "Ribbon  ·  RIBBON",
             on => on ? "RIBBON Off" : "RIBBON On", CommandMenu.CheckStates.Ribbon);
-        AddStatusToggle("CMD", "Command line  ·  COMMANDLINE (Ctrl+9)",
+        AddStatusToggle("CMD", $"Command line  ·  COMMANDLINE ({CommandMenu.DisplayShortcut("Mod+9", _useNativeMenu)})",
             on => on ? "COMMANDLINE Off" : "COMMANDLINE On", CommandMenu.CheckStates.CommandLine);
     }
 
@@ -388,8 +388,13 @@ public sealed partial class MainWindow : Window
     private void BuildCommandLine()
     {
         _commandLine = new CommandLineControl(_commandSession, ExecuteCommandAsync);
-        _commandLine.HistoryRequested += () => RunCommandFromUi("HISTORY");
-        _commandLine.CloseRequested += () => RunCommandFromUi("COMMANDLINE Off");
+        _commandLine.CommandRequested += Activate;
+        _commandLine.FileRequested += async () =>
+        {
+            await AnswerFilePromptAsync();
+            _commandLine.Refresh();
+            _commandLine.FocusInput();
+        };
         _commandLineHost.Content = _commandLine;
 
         _commandSession.SeedInputHistory(_settings.RecentInput);
@@ -458,7 +463,7 @@ public sealed partial class MainWindow : Window
             // Closing the floating window docks it again rather than losing the command line.
             window.Closed += (_, _) =>
             {
-                if (_hostController.Status.CommandLineFloating)
+                if (ReferenceEquals(_floatingCommandLine, window) && _hostController.Status.CommandLineFloating)
                     RunCommandFromUi("COMMANDLINE Dock");
             };
 
@@ -521,7 +526,7 @@ public sealed partial class MainWindow : Window
                 _settings.ExplorerShare = explorer / (explorer + properties);
         }
         _settings.RecentInput = _commandSession.InputHistory.ToList();
-        _settings.CommandLineFloating = _floatingCommandLine != null;
+        _settings.CommandLineFloating = status.CommandLineFloating;
         if (_floatingCommandLine != null)
             _settings.CommandLineBounds = _floatingCommandLine.SaveBounds();
 
@@ -546,7 +551,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        ProjectCommandLineFloating(status.CommandLineFloating);
+        ProjectCommandLineFloating(status.CommandLineFloating && status.CommandLineVisible);
         ProjectCommandLineVisibility(status.CommandLineVisible && !status.CommandLineFloating);
 
         if (status.CommandHistoryVisible && _historyWindow == null)
@@ -569,6 +574,7 @@ public sealed partial class MainWindow : Window
             _historyWindow = null;
             if (_hostController.Status.CommandHistoryVisible)
                 RunCommandFromUi("HISTORY");
+            _commandLine.FocusInput();
         };
         _historyWindow.Show(this);
     }
@@ -610,7 +616,12 @@ public sealed partial class MainWindow : Window
 
     private void RunCommandFromUi(string command)
     {
-        _commandLine.Stage(command);
+        if (_commandSession.HandleDuringPrompt(command))
+        {
+            _commandLine.Refresh();
+            RefreshViewerState();
+            return;
+        }
         _ = SubmitStagedCommandAsync(command);
     }
 
@@ -630,8 +641,12 @@ public sealed partial class MainWindow : Window
     private async Task ExecuteCommandAsync(string command)
     {
         _commandSession.Submit(command);
+        if (_commandSession.ActiveOptions != null && !_hostController.Status.CommandLineVisible)
+            _commandSession.Submit("'COMMANDLINE On");
         RefreshViewerState();
-        await AnswerFilePromptAsync();
+        // A native dialog must leave the prompt's own options (Default, Transfer, etc.) reachable.
+        if (_commandSession.ActiveOptions is { Keywords.Count: 0 } && _commandSession.AwaitsFile)
+            await AnswerFilePromptAsync();
     }
 
     /// <summary>
@@ -651,9 +666,10 @@ public sealed partial class MainWindow : Window
             _ => await PickFolderAsync()
         };
 
-        if (picked == null)
+        if (picked == null || !ReferenceEquals(prompt, _hostController.Commands.ActiveStep))
             return;
 
+        _commandLine.Clear();
         await ExecuteCommandAsync(picked.Contains(' ') ? $"\"{picked}\"" : picked);
     }
 
@@ -756,6 +772,7 @@ public sealed partial class MainWindow : Window
         _statusPresenter.Update(status);
 
         _ribbon.UpdateState(status);
+        _workspaceMenu.UpdateState(status);
 
         _documentTitle.Text = status.HasCloud
             ? status.SourceName
@@ -780,7 +797,12 @@ public sealed partial class MainWindow : Window
             : "Label: —";
 
         foreach ((Button button, string checkState) in _statusToggles)
-            button.Classes.Set("active", CommandMenu.IsChecked(checkState, status));
+        {
+            bool on = CommandMenu.IsChecked(checkState, status);
+            button.Classes.Set("active", on);
+            if (checkState == CommandMenu.CheckStates.ModeLabel)
+                button.IsEnabled = status.HasCloud || on;
+        }
     }
 
     // ── Input ───────────────────────────────────────────────────────────────
@@ -791,6 +813,15 @@ public sealed partial class MainWindow : Window
 
         if (e.Source is TextBox)
             return;
+
+        if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control)
+        {
+            if (!_hostController.Status.CommandLineVisible)
+                RunCommandFromUi("COMMANDLINE On");
+            Dispatcher.UIThread.Post(_commandLine.Browse, DispatcherPriority.Background);
+            e.Handled = true;
+            return;
+        }
 
         // Accelerators are the window's, not the viewer's: forwarding a modified key would
         // eat Ctrl+9 and every other binding before it could fire.
@@ -806,7 +837,7 @@ public sealed partial class MainWindow : Window
 
         if (e.Key == Key.F1)
         {
-            _commandLine.Stage("HELP");
+            RunCommandFromUi("HELP");
             e.Handled = true;
             return;
         }
@@ -816,6 +847,21 @@ public sealed partial class MainWindow : Window
             _ = SubmitStagedCommandAsync("");
             e.Handled = true;
             return;
+        }
+
+        // While answering a prompt from the viewport, allow even navigation keys
+        // such as W (Width) to produce text. Idle navigation is unchanged.
+        if (_hostController.Commands.HasActiveCommand)
+        {
+            if (e.Key == Key.Escape)
+            {
+                RunCommandFromUi("CANCEL");
+                e.Handled = true;
+                return;
+            }
+            if ((_commandLineVisible || _floatingCommandLine != null) &&
+                e.Key is >= Key.A and <= Key.Z or >= Key.D0 and <= Key.D9)
+                return;
         }
 
         // A key the viewer claims is a viewer shortcut and nothing else; anything else falls
@@ -837,7 +883,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void OnWindowTextInput(object? sender, TextInputEventArgs e)
     {
-        if (e.Source is TextBox || _viewerTookLastKey || !_commandLineVisible)
+        if (e.Source is TextBox || _viewerTookLastKey || (!_commandLineVisible && _floatingCommandLine == null))
             return;
 
         string text = e.Text ?? "";
@@ -884,6 +930,8 @@ public sealed partial class MainWindow : Window
                 _commandSession.AddHistory(result.Prompt, CommandEntryKind.Prompt);
 
             _commandLine.Refresh();
+            if (result.Status == CommandStatus.Prompting && _commandLineVisible)
+                _commandLine.FocusInput();
             RefreshViewerState();
         });
     }

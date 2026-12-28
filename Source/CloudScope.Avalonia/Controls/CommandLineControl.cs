@@ -1,6 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Documents;
+using Avalonia.Automation;
+using Avalonia.Layout;
+using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Media;
@@ -9,15 +13,7 @@ using CloudScope.Ui;
 
 namespace CloudScope.Avalonia.Controls;
 
-/// <summary>
-/// The AutoCAD-style command window: a single live command line beneath scrolling output,
-/// autocomplete, input recall, and the space-vs-enter submission rule.  The prompt is rendered
-/// beside the editable answer, never embedded in it: deleting an autocomplete candidate must not
-/// be able to duplicate or corrupt the prompt text.
-///
-/// It wears the workspace's graphite theme rather than a white console strip, so the command
-/// window reads as part of the same product as the viewport it sits under.
-/// </summary>
+/// <summary>One command control, shared by the dock and the floating window.</summary>
 public sealed class CommandLineControl : UserControl
 {
     private static IBrush Frozen(uint color) => new SolidColorBrush(Color.FromRgb(
@@ -44,15 +40,16 @@ public sealed class CommandLineControl : UserControl
         Foreground = TextBrush,
         CaretBrush = AccentBrush
     };
-    private readonly TextBlock _prompt = new()
+    private static readonly IBrush DimBrush = Frozen(UiPalette.TextDim);
+    private static readonly FontFamily Mono = new(UiPalette.MonoFontStack);
+    private readonly WrapPanel _prompt = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _hint = new()
     {
-        Foreground = AccentBrush,
-        FontFamily = new FontFamily(UiPalette.MonoFontStack),
-        FontSize = 12,
-        FontWeight = FontWeight.Normal,
-        HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Left,
-        VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center
+        FontFamily = Mono, FontSize = 12, Foreground = DimBrush, IsHitTestVisible = false,
+        VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
     };
+    private PromptOptions? _shownOptions;
+    private string? _shownPrompt;
     private readonly Popup _completionPopup = new();
     private readonly StackPanel _completionRows = new();
     private readonly ScrollViewer _completionScroll = new()
@@ -65,26 +62,17 @@ public sealed class CommandLineControl : UserControl
     };
 
     private IReadOnlyList<CommandCompletion> _completions = [];
-    private string _completionPrefix = "";
-    private int _completionIndex;
-    private bool _settingInput;
-
-    // A Popup measures its child independently of the command panel. Avalonia's virtualised
-    // ListBox can otherwise report zero desired height on its first open, leaving only the
-    // popup border visible. Keep the small CAD-style list explicitly sized, with scrolling
-    // taking over after seven rows.
-    private const double CompletionRowHeight = 29;
-    private const double CompletionMaxHeight = 220;
+    private int _completionIndex = -1;
+    private bool _settingInput, _selected;
+    private const double CompletionRowHeight = 38;
+    private const double CompletionMaxHeight = 7 * CompletionRowHeight;
 
     public CommandLineControl(CommandLineSession session, Func<string, Task> submit)
     {
         _session = session;
         _submit = submit;
 
-        _prompt.IsHitTestVisible = false;
-        _prompt.SizeChanged += (_, _) => SetPromptPadding();
-
-        _transcript = new CommandTranscript(session);
+        _transcript = new CommandTranscript(session, hideLivePrompt: true);
         _transcript.CommandRecalled += Stage;
 
         // Fluent styles the TextBox's inner PART_BorderElement directly, so a class alone
@@ -100,48 +88,41 @@ public sealed class CommandLineControl : UserControl
         _input.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
 
         _input.Classes.Add("commandInput");
-        _input.KeyDown += OnInputKeyDown;
-        _input.TextChanged += (_, _) =>
+        AutomationProperties.SetName(_input, "Command input");
+        _input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
+        _input.TextChanging += (_, _) =>
         {
-            if (_settingInput)
-                return;
-            RefreshCompletions();
+            if (!_settingInput) RefreshCompletions();
         };
+        _input.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.CaretIndexProperty || e.Property == TextBox.SelectionStartProperty ||
+                e.Property == TextBox.SelectionEndProperty)
+                _hint.IsVisible = _input.CaretIndex == InputText.Length && _input.SelectionStart == _input.SelectionEnd;
+        };
+        _input.LostFocus += (_, _) => DismissCompletions();
+        _input.DetachedFromVisualTree += (_, _) => DismissCompletions();
 
         _completionScroll.Content = _completionRows;
         _completionPopup.Child = new Border
         {
-            Background = WellBrush,
-            BorderBrush = EdgeBrush,
-            // The popup is placed immediately above the input.  Its bottom edge would read
-            // as an unwanted stripe across the top of the TextBox while typing.
-            BorderThickness = new Thickness(1, 1, 1, 0),
-            // Square popup corners avoid anti-aliased light pixels from the native popup
-            // surface and match the crisp AutoCAD completion-list treatment.
-            CornerRadius = new CornerRadius(0),
-            Child = _completionScroll,
-            MinWidth = 320,
-            MaxHeight = 220
+            Background = WellBrush, BorderBrush = EdgeBrush,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5),
+            Child = _completionScroll, ClipToBounds = true
         };
-        // The list belongs directly above the text being typed, left-aligned with it, the way
-        // AutoCAD's suggestion list sits over the prompt — not floating off the input's end.
         _completionPopup.PlacementTarget = _input;
         _completionPopup.Placement = PlacementMode.AnchorAndGravity;
         _completionPopup.PlacementAnchor = global::Avalonia.Controls.Primitives.PopupPositioning.PopupAnchor.TopLeft;
         _completionPopup.PlacementGravity = global::Avalonia.Controls.Primitives.PopupPositioning.PopupGravity.TopRight;
-        _completionPopup.HorizontalOffset = 0;
-        _completionPopup.IsLightDismissEnabled = false;
+        _completionPopup.VerticalOffset = -5;
 
         Content = BuildLayout();
         ContextMenu = BuildContextMenu();
         Refresh();
     }
 
-    /// <summary>Raised when the user asks for the expanded history window (F2).</summary>
-    public event Action? HistoryRequested;
-
-    /// <summary>Raised by the docked command strip's close button.</summary>
-    public event Action? CloseRequested;
+    public event Action<string>? CommandRequested;
+    public event Action? FileRequested;
 
     // AutoCAD's command-line context menu: rerun something recent, or take the transcript.
     private ContextMenu BuildContextMenu()
@@ -164,7 +145,7 @@ public sealed class CommandLineControl : UserControl
         };
 
         var history = new MenuItem { Header = "Expanded history\tF2" };
-        history.Click += (_, _) => HistoryRequested?.Invoke();
+        history.Click += (_, _) => CommandRequested?.Invoke("HISTORY");
 
         var menu = new ContextMenu
         {
@@ -177,20 +158,20 @@ public sealed class CommandLineControl : UserControl
         // The lists are rebuilt on open so they always show what was actually run.
         menu.Opening += (_, _) =>
         {
-            FillCommandList(recentCommands, _session.RecentCommands.Take(12));
-            FillCommandList(recentInput, _session.RecentInput.Take(12));
+            FillCommandList(recentCommands, _session.RecentCommands.Take(12), CommandRequested ?? SubmitText);
+            FillCommandList(recentInput, _session.RecentInput.Take(12), SubmitText);
         };
 
         return menu;
     }
 
-    private void FillCommandList(MenuItem parent, IEnumerable<string> commands)
+    private static void FillCommandList(MenuItem parent, IEnumerable<string> commands, Action<string> select)
     {
         var items = new List<MenuItem>();
         foreach (string command in commands)
         {
             var item = new MenuItem { Header = command };
-            item.Click += (_, _) => SubmitText(command);
+            item.Click += (_, _) => select(command);
             items.Add(item);
         }
 
@@ -221,34 +202,42 @@ public sealed class CommandLineControl : UserControl
         RefreshCompletions();
     }
 
-    /// <summary>Puts a command in the input without submitting it, as menus and toolbars do.</summary>
+    /// <summary>Puts a recalled command in the input without submitting it.</summary>
     public void Stage(string command)
     {
         _session.Stage(command);
-        SetInput(command, caretAtEnd: true);
+        SetInput(command);
         FocusInput();
     }
 
     /// <summary>Redraws the live prompt and history after the session state changed.</summary>
     public void Refresh()
     {
-        SetPromptPrefix();
+        if (_shownPrompt != _session.Prompt || _shownOptions != _session.ActiveOptions)
+        {
+            // A viewport pick may have answered a partially typed question.
+            if (_shownOptions != null && _shownOptions != _session.ActiveOptions) Clear();
+            else DismissCompletions();
+            _shownPrompt = _session.Prompt;
+            _shownOptions = _session.ActiveOptions;
+            BuildPrompt(_shownPrompt, _shownOptions);
+        }
         _transcript.Sync();
     }
 
-    public void Clear() => SetInput("", caretAtEnd: true);
+    public void Clear() => SetInput("");
 
     private Control BuildLayout()
     {
         var history = new Button { Content = "≡" };
         history.Classes.Add("commandRailButton");
         ToolTip.SetTip(history, "Command history (F2)");
-        history.Click += (_, _) => HistoryRequested?.Invoke();
+        history.Click += (_, _) => CommandRequested?.Invoke("HISTORY");
 
         var close = new Button { Content = "×" };
         close.Classes.Add("commandRailButton");
         ToolTip.SetTip(close, "Hide command line");
-        close.Click += (_, _) => CloseRequested?.Invoke();
+        close.Click += (_, _) => CommandRequested?.Invoke("COMMANDLINE Off");
 
         // The panel's two affordances sit quietly in the top-right corner over the transcript
         // rather than in a bordered rail column, so the command window reads as one dark well.
@@ -266,28 +255,34 @@ public sealed class CommandLineControl : UserControl
         transcriptLayer.Children.Add(_transcript);
         transcriptLayer.Children.Add(corner);
 
-        // The TextBox owns the complete width of the command row.  The prompt is only a
-        // non-interactive overlay; padding moves typed text past it without shrinking the
-        // actual edit control or leaving a differently styled strip at the left.
-        var inputLine = new Grid();
-        inputLine.Children.Add(_input);
-        inputLine.Children.Add(_prompt);
+        var browse = new Button
+        {
+            Content = Icons.Create(RibbonIcons.CommandLine, 16), Focusable = false,
+            Classes = { "commandRailButton" }
+        };
+        AutomationProperties.SetName(browse, "Browse commands and options");
+        ToolTip.SetTip(browse, "Browse commands and options  ·  Ctrl+Space");
+        browse.Click += (_, _) => Browse();
 
-        // The chevron marks where typing lands, as AutoCAD's command field does. It is its
-        // own column rather than part of the prompt overlay, so the prompt stays exactly the
-        // text the session asked for and the caret padding keeps measuring only that.
-        var chevron = new TextBlock { Text = "❯", IsHitTestVisible = false };
-        chevron.Classes.Add("commandChevron");
+        var promptScroll = new ScrollViewer
+        {
+            Content = _prompt, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalAlignment = VerticalAlignment.Center
+        };
+        // Leave an editable answer even for the longest arc prompt in a narrow floating window.
+        SizeChanged += (_, _) =>
+        {
+            promptScroll.MaxWidth = Math.Max(90, Bounds.Width - 204);
+            promptScroll.MaxHeight = Math.Clamp(Bounds.Height - 16, 24, 72);
+        };
+        var answer = new Grid { Children = { _input, _hint, _completionPopup } };
+        var inputRow = new Grid { ColumnDefinitions = new("Auto,Auto,*"), ColumnSpacing = 7 };
+        inputRow.Children.Add(browse);
+        inputRow.Children.Add(promptScroll);
+        inputRow.Children.Add(answer);
+        Grid.SetColumn(promptScroll, 1);
+        Grid.SetColumn(answer, 2);
 
-        var inputRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-        inputRow.Children.Add(chevron);
-        inputRow.Children.Add(inputLine);
-        Grid.SetColumn(inputLine, 1);
-
-        // The live entry sits one tone above the scrollback well, divided by the panel's one
-        // hairline — the way AutoCAD's docked command line separates history from input.
-        // The line and the chevron lift while the caret is in the row, so what is lit is
-        // what you are typing into.
         var inputBorder = new Border { Child = inputRow };
         inputBorder.Classes.Add("commandInputRow");
         _input.GotFocus += (_, _) => inputBorder.Classes.Add("focused");
@@ -303,19 +298,58 @@ public sealed class CommandLineControl : UserControl
 
     private string InputText => _input.Text ?? "";
 
-    private void SetPromptPrefix()
+    private void BuildPrompt(string prompt, PromptOptions? options)
     {
-        _prompt.Text = _session.Prompt.TrimEnd() + " ";
-        SetPromptPadding();
-    }
+        _prompt.Children.Clear();
+        _input.PlaceholderText = options == null ? "Type a command  ·  Ctrl+Space to browse" : null;
+        AutomationProperties.SetHelpText(_input, prompt);
+        foreach (var part in PromptLayout.Split(prompt.TrimEnd(), options))
+        {
+            var label = new TextBlock
+            {
+                FontFamily = Mono, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap, Foreground = AccentBrush
+            };
+            if (part.Keyword is not { } keyword)
+            {
+                label.Text = part.Text;
+                _prompt.Children.Add(label);
+                continue;
+            }
 
-    private void SetPromptPadding()
-    {
-        double left = Math.Ceiling(_prompt.Bounds.Width);
-        _input.Padding = new Thickness(left, 0, 0, 0);
+            label.Inlines = [];
+            foreach (var run in keyword.DisplaySegments)
+            {
+                var text = new Run(run.Text) { Foreground = TextBrush };
+                if (run.IsAbbreviation)
+                {
+                    text.FontWeight = FontWeight.Bold;
+                    text.TextDecorations = TextDecorations.Underline;
+                }
+                label.Inlines.Add(text);
+            }
+            var choice = new Button
+            {
+                Classes = { "keywordLink" }, Content = label, Tag = keyword,
+                Cursor = new Cursor(StandardCursorType.Hand), Focusable = false
+            };
+            choice.Classes.Set("defaultKeyword", part.IsDefault);
+            AutomationProperties.SetName(choice, keyword.Display);
+            string shortcut = keyword.Abbreviation.Length > 0 ? keyword.Abbreviation : keyword.GlobalName;
+            ToolTip.SetTip(choice, $"{keyword.Display}  ·  {shortcut}" + (part.IsDefault ? " or Enter" : ""));
+            choice.Click += (_, _) =>
+            {
+                if (ReferenceEquals(options, _session.ActiveOptions)) SubmitText(keyword.GlobalName);
+            };
+            _prompt.Children.Add(choice);
+        }
+        if (_session.AwaitsFile)
+        {
+            var browse = new Button { Content = "Browse…", Classes = { "keywordLink" }, Focusable = false };
+            browse.Click += (_, _) => FileRequested?.Invoke();
+            _prompt.Children.Add(browse);
+        }
     }
-
-    private void SetInput(string text, bool caretAtEnd) => SetInput(text, caretAtEnd ? text.Length : 0);
 
     private void SetInput(string text, int caret)
     {
@@ -335,199 +369,164 @@ public sealed class CommandLineControl : UserControl
     {
         switch (e.Key)
         {
-            case Key.Home:
-                _input.CaretIndex = 0;
-                e.Handled = true;
-                return;
-
+            case Key.Space when e.KeyModifiers.HasFlag(KeyModifiers.Control):
+                Browse();
+                break;
             case Key.Escape:
-                // Esc peels one layer at a time: list, then the active command, then the text.
                 if (_completionPopup.IsOpen) DismissCompletions();
                 else if (_session.ActiveOptions != null || InputText.Length == 0) SubmitText("CANCEL");
-                else SetInput("", caretAtEnd: true);
-                e.Handled = true;
-                return;
-
+                else Clear();
+                break;
             case Key.Tab:
-                CycleCompletion(e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? -1 : 1);
-                e.Handled = true;
-                return;
-
+                if (!_completionPopup.IsOpen) RefreshCompletions(browse: true);
+                if (!_completionPopup.IsOpen) return;
+                CycleCompletion(e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? -1 : 1, insert: true);
+                break;
             case Key.Up:
-                if (_completionPopup.IsOpen) CycleCompletion(-1);
-                else SetInput(_session.Recall(-1));
-                e.Handled = true;
-                return;
-
             case Key.Down:
-                if (_completionPopup.IsOpen) CycleCompletion(1);
-                else SetInput(_session.Recall(1));
-                e.Handled = true;
-                return;
-
+                int direction = e.Key == Key.Up ? -1 : 1;
+                if (_completionPopup.IsOpen) CycleCompletion(direction, insert: false);
+                else SetInput(_session.Recall(direction));
+                break;
+            case Key.F1:
+                CommandRequested?.Invoke("HELP");
+                break;
             case Key.F2:
-                HistoryRequested?.Invoke();
-                e.Handled = true;
-                return;
-
-            case Key.Enter:
-                if (_completionPopup.IsOpen && _completionIndex >= 0)
-                {
-                    AcceptCompletion(submitAfter: true);
-                    e.Handled = true;
-                    return;
-                }
-
-                SubmitText(InputText);
-                e.Handled = true;
-                return;
-
+                CommandRequested?.Invoke("HISTORY");
+                break;
             case Key.Space:
-                // Only submit on space where the active prompt does not take free-form text,
-                // otherwise a quoted path or a multi-word value could never be typed.
-                if (!_session.SpaceSubmits || InputText.Trim().Length == 0)
-                    return;
-
-                SubmitText(InputText.TrimEnd());
-                e.Handled = true;
+                if (!_session.CanSubmitWithSpace(InputText) || string.IsNullOrWhiteSpace(InputText)) return;
+                goto case Key.Enter;
+            case Key.Enter:
+                if (_completionPopup.IsOpen && _completionIndex < 0)
+                {
+                    DismissCompletions();
+                    break;
+                }
+                SubmitText(SelectedAnswer ?? InputText);
+                break;
+            default:
                 return;
         }
+        e.Handled = true;
     }
 
     private void SetInput(string text)
     {
-        SetInput(text, caretAtEnd: true);
+        SetInput(text, text.Length);
         DismissCompletions();
     }
 
-    private void SubmitText(string command)
+    private async void SubmitText(string command)
     {
-        DismissCompletions();
-        SetInput("", caretAtEnd: true);
-        _ = SubmitAsync(command);
-    }
-
-    private async Task SubmitAsync(string command)
-    {
+        Clear();
         await _submit(command);
         Refresh();
         FocusInput();
     }
 
-    private void RefreshCompletions()
+    public void Browse()
     {
-        string typed = InputText.Trim();
-        if (typed == _completionPrefix)
-            return;
+        FocusInput();
+        if (_completionPopup.IsOpen) DismissCompletions();
+        else RefreshCompletions(browse: true);
+    }
 
-        _completionPrefix = typed;
-
-        // Once a command is running, its one-letter options (PLINE: U, A, C, …) are
-        // immediate command answers, not a command-search task. Keep the CAD prompt quiet
-        // so the typed option and its next prompt remain the only thing in view.
-        if (_session.ActiveOptions != null)
-        {
-            DismissCompletions();
-            return;
-        }
-
-        // Suggestions live only in the popup. Injecting the best candidate into the TextBox
-        // as selected text makes Backspace fight the autocomplete and can trap the input in
-        // a re-suggestion loop. Tab or Enter still accepts the selected candidate.
-        if (typed.Length == 0)
-        {
-            DismissCompletions();
-            return;
-        }
-
-        _completions = _session.Complete(typed);
-
+    private void RefreshCompletions(bool browse = false)
+    {
+        _completions = _session.Complete(InputText, browse);
         if (_completions.Count == 0)
         {
             DismissCompletions();
             return;
         }
-
-        _completionIndex = 0;
+        _selected = false;
+        _completionIndex = InputText.Trim().Length == 0 ? -1 : 0;
         BuildCompletionRows();
-        _completionScroll.Height = Math.Min(CompletionMaxHeight,
-            Math.Max(CompletionRowHeight, _completions.Count * CompletionRowHeight));
+        _completionScroll.Offset = default;
+        _completionScroll.Height = Math.Min(CompletionMaxHeight, _completions.Count * CompletionRowHeight);
+        _completionPopup.Width = Math.Clamp(Bounds.Width - 28, 250, 480);
         _completionPopup.IsOpen = true;
+        UpdateHint();
     }
 
-    private void CycleCompletion(int direction)
+    private void CycleCompletion(int direction, bool insert)
     {
-        if (!_completionPopup.IsOpen)
-        {
-            RefreshCompletions();
-            if (!_completionPopup.IsOpen)
-                return;
-        }
-
         int count = _completions.Count;
-        _completionIndex = (_completionIndex + direction + count) % count;
-        BuildCompletionRows();
-        AcceptCompletion(submitAfter: false);
+        if (_completionIndex >= 0)
+            _completionRows.Children[_completionIndex].Classes.Remove("selected");
+        int start = _completionIndex < 0 || (insert && !_selected) ? (direction > 0 ? -1 : 0) : _completionIndex;
+        _completionIndex = (start + direction + count) % count;
+        _selected = true;
+        var row = _completionRows.Children[_completionIndex];
+        row.Classes.Add("selected");
+        row.BringIntoView();
+        if (insert)
+        {
+            string value = _completions[_completionIndex].Insert;
+            SetInput(value, value.Length);
+        }
+        UpdateHint();
     }
 
-    private void AcceptCompletion(bool submitAfter)
+    private string? SelectedAnswer => _session.SuggestedAnswer(_completions, _completionIndex, _selected);
+
+    // A non-interactive suffix leaves caret movement, selection and Backspace to the TextBox.
+    private void UpdateHint()
     {
-        int index = _completionIndex;
-        if (index < 0 || index >= _completions.Count)
-            return;
-
-        string insert = _completions[index].Insert;
-        SetInput(insert, caretAtEnd: true);
-        _completionPrefix = insert;
-
-        if (submitAfter)
-            SubmitText(insert);
-        else
-            _input.Focus();
+        _hint.Inlines = [];
+        if (SelectedAnswer is not { } value) return;
+        string typed = InputText;
+        if (value.Length <= typed.Length || !value.StartsWith(typed, StringComparison.OrdinalIgnoreCase)) return;
+        _hint.Inlines.Add(new Run(typed) { Foreground = Brushes.Transparent });
+        _hint.Inlines.Add(new Run(value[typed.Length..]));
     }
 
     private void DismissCompletions()
     {
         _completionPopup.IsOpen = false;
+        _completionIndex = -1;
         _completions = [];
-        _completionRows.Children.Clear();
-        _completionIndex = 0;
-        _completionPrefix = InputText.Trim();
+        _hint.Inlines?.Clear();
     }
 
     private void BuildCompletionRows()
     {
         _completionRows.Children.Clear();
-        for (int index = 0; index < _completions.Count; index++)
+        for (int i = 0; i < _completions.Count; i++)
         {
-            int selectedIndex = index;
-            CommandCompletion completion = _completions[index];
-            var row = new Border
+            var item = _completions[i];
+            var name = new TextBlock
             {
-                Height = CompletionRowHeight,
-                Padding = new Thickness(9, 5),
-                Background = index == _completionIndex ? Frozen(UiPalette.SelectionFill) : WellBrush,
-                Child = new TextBlock
-                {
-                    Text = $"{completion.Display}   ({completion.Detail})",
-                    Foreground = TextBrush,
-                    FontFamily = new FontFamily(UiPalette.MonoFontStack),
-                    FontSize = 12,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center
-                }
+                Text = item.Display, Foreground = TextBrush, FontFamily = Mono,
+                FontSize = 12, FontWeight = FontWeight.SemiBold
             };
-            row.PointerPressed += (_, e) =>
+            var group = new TextBlock
             {
-                if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
-                    return;
-                _completionIndex = selectedIndex;
-                BuildCompletionRows();
-                AcceptCompletion(submitAfter: e.ClickCount == 2);
-                e.Handled = true;
+                Text = item.Group, FontSize = 11, Foreground = DimBrush,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            var detail = new TextBlock
+            {
+                Text = item.Detail, Foreground = DimBrush, FontSize = 11,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var grid = new Grid { RowDefinitions = new("Auto,Auto"), Children = { name, group, detail } };
+            Grid.SetRow(detail, 1);
+            var row = new Button
+            {
+                Content = grid, Tag = item, Height = CompletionRowHeight, Focusable = false,
+                Classes = { "commandSuggestion" }, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            row.Classes.Set("selected", i == _completionIndex);
+            AutomationProperties.SetName(row, item.Display + " " + item.Detail);
+            row.Click += (_, _) =>
+            {
+                if (ReferenceEquals(_shownOptions, _session.ActiveOptions) && _completions.Contains(item))
+                    SubmitText(item.Insert);
             };
             _completionRows.Children.Add(row);
         }
     }
-
 }

@@ -433,33 +433,30 @@
     <Setter Property="Foreground" Value="{DynamicResource CsText}" />
   </Style>
 
-  <!-- A keyword sits inside the prompt's own "[...]", on the text baseline, not a button
-       dropped into a sentence. -->
-  <Style Selector="Button.keywordLink">
+  <Style Selector="Button.keywordLink, Button.commandSuggestion">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="Padding" Value="3,0" />
-    <Setter Property="Margin" Value="0" />
-    <Setter Property="FontFamily" Value="{DynamicResource CsMonoFont}" />
-    <Setter Property="FontSize" Value="{DynamicResource CsFontSizeBody}" />
-    <Setter Property="Foreground" Value="{DynamicResource CsTextDim}" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Padding" Value="4,3" />
+    <Setter Property="CornerRadius" Value="3" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
-  <Style Selector="Button.keywordLink:pointerover">
-    <Setter Property="Foreground" Value="{DynamicResource CsAccent}" />
+  <Style Selector="Button.keywordLink">
+    <Setter Property="Background" Value="{DynamicResource CsSurfaceAlt}" />
   </Style>
-  <Style Selector="Button.keywordLink.defaultKeyword">
-    <Setter Property="Foreground" Value="{DynamicResource CsAccent}" />
-    <Setter Property="FontWeight" Value="Medium" />
+  <Style Selector="Button.commandSuggestion">
+    <Setter Property="Padding" Value="11,3" />
+    <Setter Property="CornerRadius" Value="0" />
+  </Style>
+  <Style Selector="Button.keywordLink.defaultKeyword, Button.commandSuggestion.selected">
+    <Setter Property="Background" Value="{DynamicResource CsSelectionFill}" />
+  </Style>
+  <Style Selector="Button.keywordLink:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.commandSuggestion:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CsSurfaceHover}" />
   </Style>
 
   <!-- ── Text ────────────────────────────────────────────────────────────── -->
-  <Style Selector="TextBlock.prompt">
-    <Setter Property="Foreground" Value="{DynamicResource CsAccent}" />
-    <Setter Property="FontFamily" Value="{DynamicResource CsMonoFont}" />
-    <Setter Property="FontSize" Value="{DynamicResource CsFontSizeBody}" />
-    <Setter Property="FontWeight" Value="Medium" />
-    <Setter Property="Margin" Value="0,0,8,0" />
-  </Style>
   <Style Selector="TextBlock.sectionTitle">
     <Setter Property="Foreground" Value="{DynamicResource CsTextDim}" />
     <Setter Property="FontSize" Value="{DynamicResource CsFontSizeSmall}" />
@@ -621,18 +618,6 @@
   </Style>
   <Style Selector="Border.commandInputRow.focused">
     <Setter Property="BorderBrush" Value="{DynamicResource CsAccent}" />
-  </Style>
-
-  <!-- The chevron that marks where typing goes, quiet until the row has focus. -->
-  <Style Selector="TextBlock.commandChevron">
-    <Setter Property="Foreground" Value="{DynamicResource CsTextFaint}" />
-    <Setter Property="FontFamily" Value="{DynamicResource CsMonoFont}" />
-    <Setter Property="FontSize" Value="{DynamicResource CsFontSizeMono}" />
-    <Setter Property="VerticalAlignment" Value="Center" />
-    <Setter Property="Margin" Value="0,0,7,0" />
-  </Style>
-  <Style Selector="Border.commandInputRow.focused TextBlock.commandChevron">
-    <Setter Property="Foreground" Value="{DynamicResource CsAccent}" />
   </Style>
 
   <Style Selector="ToolTip">

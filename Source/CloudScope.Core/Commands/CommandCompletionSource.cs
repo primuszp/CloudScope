@@ -1,40 +1,18 @@
 namespace CloudScope.Commands;
 
-public enum CompletionKind
+public enum CompletionKind { Keyword, Command, Alias, Variable }
+
+/// <summary>Insert is the entire answer, including any command prefix the user has typed.</summary>
+public sealed record CommandCompletion(CompletionKind Kind, string Insert, string Display, string Detail = "")
 {
-    /// <summary>A keyword of the prompt currently awaiting a response.</summary>
-    Keyword,
-
-    /// <summary>A command's global name.</summary>
-    Command,
-
-    /// <summary>An alias of a command.</summary>
-    Alias,
-
-    /// <summary>A system variable, offered as the command that reads and writes it.</summary>
-    Variable
+    public string Group { get; init; } = "";
+    public bool RequiresSelection { get; init; }
 }
 
-/// <summary>
-/// One autocomplete candidate. <see cref="Insert"/> is what replaces the typed text,
-/// <see cref="Display"/> is what the list shows (for keywords the capitalised letters
-/// mark the accepted abbreviation).
-/// </summary>
-public sealed record CommandCompletion(CompletionKind Kind, string Insert, string Display, string Detail = "");
-
-/// <summary>
-/// Ranks completions for what the user has typed. Keywords of the active prompt come
-/// first (they are the only valid answers there), then command names, then aliases;
-/// within a group, prefix matches beat contains-matches and shorter beats longer.
-/// </summary>
+/// <summary>Only suggest answers that belong to the current input context.</summary>
 public static class CommandCompletionSource
 {
-    /// <summary>
-    /// The commands that take a system variable as their argument. Typing one of them and a
-    /// partial name completes against the variable table rather than the command table, which
-    /// is the only place a variable name is a valid thing to type.
-    /// </summary>
-    private static readonly string[] VariableCommands = ["SETVAR", "GETVAR"];
+    private const int SubstringMatch = 1000;
 
     public static IReadOnlyList<CommandCompletion> Complete(
         string prefix,
@@ -43,136 +21,109 @@ public static class CommandCompletionSource
         Func<string, string>? resolveGlobalName = null,
         int limit = 12,
         IReadOnlyCollection<SystemVariable>? variables = null,
-        IReadOnlyCollection<string>? recentCommands = null)
+        IReadOnlyCollection<string>? recentCommands = null,
+        ICommandExecutor? executor = null,
+        bool browse = false)
     {
-        string typed = prefix.Trim();
-        if (typed.Length == 0)
-            return [];
+        string typed = prefix.TrimStart();
+        if (typed.Length == 0 && !browse) return [];
+        bool transparent = typed.StartsWith('\'');
+        string lead = transparent ? "'" : "";
+        if (transparent) typed = typed[1..].TrimStart();
 
-        // "SETVAR pt" is asking about variables, not commands.
-        if (SplitVariableArgument(typed) is { } argument)
-            return CompleteVariables(argument.Command, argument.Partial, variables, limit);
-
-        var results = new List<(int Rank, int Length, CommandCompletion Completion)>();
-
-        foreach (Keyword keyword in activeOptions?.Keywords ?? [])
+        bool commands = activeOptions == null || transparent || activeOptions.Completion == PromptCompletion.Command;
+        bool variableNames = !transparent && activeOptions?.Completion == PromptCompletion.Variable;
+        bool topLevel = activeOptions == null && !transparent;
+        int split = typed.IndexOfAny([' ', '\t']);
+        if (commands && split >= 0)
         {
-            int rank = Match(keyword.GlobalName, typed);
-            if (rank < 0 && keyword.Abbreviation.Length > 0)
-                rank = Match(keyword.Abbreviation, typed);
-            if (rank < 0)
-                continue;
-
-            string detail = keyword.Abbreviation.Length > 0 ? $"keyword · type {keyword.Abbreviation}" : "keyword";
-            results.Add((rank, keyword.Display.Length,
-                new CommandCompletion(CompletionKind.Keyword, keyword.GlobalName, keyword.Display, detail)));
+            string name = typed[..split].ToUpperInvariant();
+            if (name is not ("GETVAR" or "SETVAR" or "HELP" or "?")) return [];
+            if (transparent && executor?.IsTransparentCommand(name) != true) return [];
+            lead += name + " ";
+            typed = typed[(split + 1)..].TrimStart();
+            variableNames = name is "GETVAR" or "SETVAR";
+            commands = !variableNames;
+            topLevel = false;
         }
 
-        // Rank by how well the text matches first, and only then by what the candidate is:
-        // a command whose name starts with the typed text always beats an unrelated command
-        // that merely contains it.
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string name in knownCommandNames ?? [])
+        var results = new List<(int Rank, CommandCompletion Item)>();
+        if (activeOptions != null && !transparent)
         {
-            if (!seen.Add(name))
-                continue;
-
-            int match = Match(name, typed);
-            if (match < 0)
-                continue;
-
-            string globalName = resolveGlobalName?.Invoke(name) ?? "";
-            bool isAlias = globalName.Length > 0 && !globalName.Equals(name, StringComparison.OrdinalIgnoreCase);
-
-            results.Add((CommandRank + (isAlias ? AliasRank : 0) + match + RecentBonus(name, recentCommands),
-                name.Length,
-                new CommandCompletion(
-                    isAlias ? CompletionKind.Alias : CompletionKind.Command,
-                    name,
-                    name,
-                    isAlias ? $"alias of {globalName}" : "command")));
+            foreach (var keyword in activeOptions.Keywords)
+            {
+                int rank = keyword.Matches(typed) ? 0 : Math.Min(Match(keyword.GlobalName), Match(keyword.Display));
+                rank = Math.Min(rank, Match(keyword.Abbreviation));
+                foreach (string alias in keyword.Aliases) rank = Math.Min(rank, Match(alias));
+                if (rank == int.MaxValue) continue;
+                string detail = keyword.Abbreviation.Length > 0 ? $"Type {keyword.Abbreviation}" : keyword.GlobalName;
+                results.Add((rank, new(CompletionKind.Keyword, keyword.GlobalName, keyword.Display, detail)
+                { Group = keyword.GlobalName == activeOptions.DefaultKeyword ? "Default" : "Option",
+                  RequiresSelection = RequiresSelection(rank) }));
+            }
         }
 
-        // A variable is offered as the command that would read it, because that is what the
-        // user has to type: a bare variable name at the command prompt is not a command.
-        foreach (SystemVariable variable in variables ?? [])
+        if (commands)
         {
-            int match = Match(variable.Name, typed);
-            if (match < 0)
-                continue;
+            foreach (string name in knownCommandNames ?? [])
+            {
+                int rank = Match(name);
+                if (rank == int.MaxValue || (transparent && lead == "'" && executor?.IsTransparentCommand(name) != true))
+                    continue;
 
-            results.Add((VariableRank + match, variable.Name.Length,
-                new CommandCompletion(CompletionKind.Variable, $"SETVAR {variable.Name}", variable.Name,
-                    $"variable · {variable.Description}")));
+                string global = resolveGlobalName?.Invoke(name) ?? "";
+                bool alias = global.Length > 0 && !global.Equals(name, StringComparison.OrdinalIgnoreCase);
+                if (browse && typed.Length == 0 && alias) continue;
+                CommandDescriptor? info = null;
+                executor?.TryGetCommand(name, out info);
+                string detail = alias ? global : info?.Summary ?? "Command";
+                if (alias && info != null) detail += " · " + info.Summary;
+                if (!alias && info?.Aliases.Count > 0) detail = info.AliasText + " · " + detail;
+                results.Add((rank + (alias ? 50 : 0) + RecentBonus(name, recentCommands),
+                    new(alias ? CompletionKind.Alias : CompletionKind.Command, lead + name, name, detail)
+                    { Group = alias ? "Alias" : info?.Group.ToString() ?? "Command",
+                      RequiresSelection = RequiresSelection(rank) }));
+            }
         }
 
-        return results
-            .OrderBy(entry => entry.Rank)
-            .ThenBy(entry => entry.Length)
-            .ThenBy(entry => entry.Completion.Display, StringComparer.OrdinalIgnoreCase)
-            .Take(limit)
-            .Select(entry => entry.Completion)
-            .ToArray();
+        if (variableNames || topLevel)
+        {
+            foreach (var variable in variables ?? [])
+            {
+                int rank = Match(variable.Name);
+                if (rank == int.MaxValue) continue;
+                string insert = (topLevel ? "SETVAR " : lead) + variable.Name;
+                results.Add((rank + 25, new(CompletionKind.Variable, insert, variable.Name,
+                    $"{variable.Value} · {variable.Description}")
+                    { Group = variable.IsReadOnly ? "Read-only" : "Variable", RequiresSelection = RequiresSelection(rank) }));
+            }
+        }
+
+        var ordered = browse && typed.Length == 0 && commands
+            ? results.OrderBy(x => x.Item.Group, StringComparer.OrdinalIgnoreCase)
+            : results.OrderBy(x => x.Rank).ThenBy(x => x.Item.Display.Length);
+        return ordered.ThenBy(x => x.Item.Display, StringComparer.OrdinalIgnoreCase)
+            .Take(limit).Select(x => x.Item).ToArray();
+
+        bool RequiresSelection(int rank) => rank == SubstringMatch || typed.Length == 0;
+
+        int Match(string value)
+        {
+            if (value.Equals(typed, StringComparison.OrdinalIgnoreCase)) return 0;
+            if (value.StartsWith(typed, StringComparison.OrdinalIgnoreCase)) return 100;
+            return value.Contains(typed, StringComparison.OrdinalIgnoreCase) ? SubstringMatch : int.MaxValue;
+        }
     }
 
-    // How well the text matches dominates everything: every prefix match is listed before
-    // any mid-word match, because someone typing "z" wants ZOOM, not POINTSIZE. Within a
-    // match quality, prompt keywords (0) beat commands (100), which beat aliases (150).
-    private const int CommandRank = 100;
-    private const int VariableRank = 125;
-    private const int AliasRank = 50;
-    private const int ContainsPenalty = 1000;
-
-    // Recency reorders candidates within their group without ever promoting one past a better
-    // match: what someone ran a minute ago is what they most likely want again.
-    private static int RecentBonus(string name, IReadOnlyCollection<string>? recentCommands)
+    private static int RecentBonus(string name, IReadOnlyCollection<string>? recent)
     {
-        if (recentCommands == null)
-            return 0;
-
+        if (recent == null) return 0;
         int index = 0;
-        foreach (string recent in recentCommands)
+        foreach (string entry in recent)
         {
-            if (recent.Equals(name, StringComparison.OrdinalIgnoreCase))
-                return -(20 - Math.Min(index, 10));
-
-            index++;
+            if (entry.Equals(name, StringComparison.OrdinalIgnoreCase)) return index - 20;
+            if (++index == 20) break;
         }
-
         return 0;
-    }
-
-    private static (string Command, string Partial)? SplitVariableArgument(string typed)
-    {
-        int space = typed.IndexOf(' ');
-        if (space < 0)
-            return null;
-
-        string command = typed[..space];
-        foreach (string name in VariableCommands)
-            if (command.Equals(name, StringComparison.OrdinalIgnoreCase))
-                return (command.ToUpperInvariant(), typed[(space + 1)..].TrimStart());
-
-        return null;
-    }
-
-    private static IReadOnlyList<CommandCompletion> CompleteVariables(
-        string command, string partial, IReadOnlyCollection<SystemVariable>? variables, int limit) =>
-        (variables ?? [])
-            .Select(variable => (Rank: partial.Length == 0 ? 0 : Match(variable.Name, partial), Variable: variable))
-            .Where(entry => entry.Rank >= 0)
-            .OrderBy(entry => entry.Rank)
-            .ThenBy(entry => entry.Variable.Name, StringComparer.OrdinalIgnoreCase)
-            .Take(limit)
-            .Select(entry => new CommandCompletion(CompletionKind.Variable,
-                $"{command} {entry.Variable.Name}", entry.Variable.Name,
-                $"{entry.Variable.Value} · {entry.Variable.Description}"))
-            .ToArray();
-
-    private static int Match(string candidate, string typed)
-    {
-        if (candidate.StartsWith(typed, StringComparison.OrdinalIgnoreCase)) return 0;
-        if (candidate.Contains(typed, StringComparison.OrdinalIgnoreCase)) return ContainsPenalty;
-        return -1;
     }
 }
