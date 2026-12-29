@@ -1,8 +1,10 @@
 # Kamera–LiDAR illesztés és többképes színezés
 
+[A mérési fájlok előkészítése](Reference/README.md)
+
 2026. december 16. • X200GO2601217 • Kísérleti műszerprofil
 
-Ez a mérés az egyképes és az első, ±450 ms-os többképes eljárást hasonlítja össze. Ezek a `--baseline` és a `--previous-fusion` kapcsolóval ismételhetők meg. Az aktuális [STONEXCOLOR](StonexFeldolgozas.md) bővebb nézetkeresését a [terepélek és távolabbi nézetek vizsgálata](StonexVideoLandmarks.md) írja le. A [mérési adatok](Reference/StonexVideo/validation.csv) négy egymásodperces, mozgásban rögzített szakaszból származnak. Mindkét változat pontosan ugyanazokat az XYZ-koordinátákat, sorrendet, intenzitást, beépített járműmaszkot és azonos sűrű StrainGnss pályát használta.
+Ez a mérés az egyképes és az első, ±450 ms-os többképes eljárást hasonlítja össze. Ezek a `--baseline` és a `--previous-fusion` kapcsolóval ismételhetők meg. Az aktuális [STONEXCOLOR](StonexFeldolgozas.md) bővebb nézetkeresését a [terepélek és távolabbi nézetek vizsgálata](StonexVideoLandmarks.md) írja le. A [mérési adatok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexVideo/validation.csv) négy egymásodperces, mozgásban rögzített szakaszból származnak. Mindkét változat pontosan ugyanazokat az XYZ-koordinátákat, sorrendet, intenzitást, beépített járműmaszkot és azonos sűrű StrainGnss pályát használta.
 
 ## Eredmények
 
@@ -22,7 +24,7 @@ Az RGB-eltérés a későbbi, külön ellenőrző képhez mért átlagos abszol�
 
 ## Hogyan választunk színt?
 
-1. A mérési pontokat a lövéskori pályapózzal térképi koordinátákba visszük. A képidőhöz hozzáadjuk a mért közös késést, majd a képidőre interpolált pózból vetítünk. Az [illesztett profil](Reference/StonexVideo/parameters.txt) az eredeti belső paramétereket és a kamera eltolását megtartja. A névleges test–kamera forgatás után kamerakoordinátákban egy kis tengely–szög korrekció következik. A bal kamera forgásvektora (8,452, 2,827, −0,817) mrad, a jobbé (8,593, 1,486, −1,370) mrad. A két kamera időkorrekciója közös, **+22,348 ms**. Ez az adott pályával együtt becsült effektív eltérés, az expozíció hardveres késését önmagában nem határozza meg.
+1. A mérési pontokat a lövéskori pályapózzal térképi koordinátákba visszük. A képidőhöz hozzáadjuk a mért közös késést, majd a képidőre interpolált pózból vetítünk. Az [illesztett profil](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexVideo/parameters.txt) az eredeti belső paramétereket és a kamera eltolását megtartja. A névleges test–kamera forgatás után kamerakoordinátákban egy kis tengely–szög korrekció következik. A bal kamera forgásvektora (8,452, 2,827, −0,817) mrad, a jobbé (8,593, 1,486, −1,370) mrad. A két kamera időkorrekciója közös, **+22,348 ms**. Ez az adott pályával együtt becsült effektív eltérés, az expozíció hardveres késését önmagában nem határozza meg.
 2. A [képkockánkénti feldolgozás](../Source/CloudScope.Core/Loading/Stonex/Colorization/StonexVideoFusion.cs) a mérés körüli ±450 ms-os ablakot használja. A két videó saját képidősort kap, az ismétlődő időpontok kimaradnak. A járműmaszkot minden vetítésre külön alkalmazzuk, még a szín kiolvasása előtt.
 3. Kameránként és képenként 6 × 6 pixeles cellákban tároljuk a legközelebbi felület kameraközépponttól mért távolságát. Ha egy pont ennél több mint 20 cm-rel és a legközelebbi távolság további 2,5%-ával hátrébb van, az adott képből nem kap színt. Más nézetből később még kaphat. Ez közelítő takarásvizsgálat. Vékony tárgyaknál, hiányos LiDAR-fedésnél és a választott időablak határain tévedhet.
 4. A jelöltek költsége `|Δt| / 0,45 + 0,25 θ²`, ahol az idő másodpercben, a tengelytől mért szög radiánban értendő. Legfeljebb az öt legkisebb költségű mintát tartjuk meg. Közülük azt választjuk, amelyiknek a többihez mért abszolút RGB-eltérésösszege a legkisebb. Holtversenynél a kisebb költség dönt. A mentett szín így egyetlen ténylegesen látott pixelhez és kamerához tartozik.
@@ -73,7 +75,7 @@ foreach ($job in $jobs) {
     dotnet $cli --stonex-color $raw $track "$folder/fusion.ply" $start 1 --previous-fusion
 }
 python $tool fit "$root/parameters.txt" @folders
-python $tool check "Docs/Reference/StonexVideo/parameters.txt" "$root/validation.csv" @folders
+python $tool check "D:/CloudScopeData/Reference/StonexVideo/parameters.txt" "$root/validation.csv" @folders
 ```
 
 A `fit` külön kutatási lépés. A kapott értékeket a tárolt profillal lehet összehasonlítani. A színező a forráskódban rögzített, ellenőrzött műszerprofilt használja, a kutatási kimenet nem módosítja automatikusan. Az SN56/004-en a `--baseline` PLY bájtra megegyezett a módosítás előtti futtatható program kimenetével.

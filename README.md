@@ -76,6 +76,7 @@ CommandChecks covers registration, all command/alias startup paths on a headless
 The ordinary GitHub Actions workflow builds Debug/Release and runs the command/UI checks on Linux, Windows and macOS, checks the generated command inventory, records the allocation benchmark and builds the portable viewer. The separate manual Metal workflow requires a self-hosted Apple Silicon Mac with the `cloudscope-gpu` runner label. Adding the workflows does not register a runner or execute a remote run.
 
 Real-survey CPU, memory and Metal measurements can be reproduced with the opt-in [survey benchmarks](Docs/Performance.md).
+The [Stonex data guide](Docs/Reference/README.md) lists the external inputs for the calibration checks.
 
 See the [architecture review and processing benchmarks (HU)](Docs/ArchitectureReview.md) for the latest results and the [earlier code review](Docs/CodeReview.md) for previous checks.
 

@@ -24,6 +24,13 @@ obj/
 
 # Test Results
 TestResults/
+*.log
+*.log.*
+
+# Python caches
+__pycache__/
+*.py[co]
+.pytest_cache/
 
 # Runtime
 *.so
@@ -36,6 +43,13 @@ Thumbs.db
 # LAS files (data files, not source)
 *.las
 *.laz
+
+# Local survey inputs and measurement outputs
+*.csv
+/Docs/Reference/Jeltarcsak/
+/Docs/Reference/SN57_FactoryAttitude/
+/Docs/Reference/StonexCalibration/
+/Docs/Reference/StonexVideo/
 
 # NuGet
 .nuget/

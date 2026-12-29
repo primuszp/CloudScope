@@ -35,8 +35,8 @@ def scores(points, surveyed):
 
 
 def compare(args):
-    control = REFERENCE / "Jeltarcsak"
-    epochs = [r for r in read(REFERENCE / "StonexCalibration/factory_yaml_epochs.csv") if r["survey"] == args.survey]
+    control = args.reference / "Jeltarcsak"
+    epochs = [r for r in read(args.reference / "StonexCalibration/factory_yaml_epochs.csv") if r["survey"] == args.survey]
     identifiers = [r["id"] for r in epochs]
     source = {r["id"]: [float(r[k]) for k in ("x_m", "y_m", "z_m")]
               for r in read(control / "strain_gnss_targets.csv")
@@ -119,10 +119,15 @@ def compare(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reference", type=Path, default=REFERENCE,
+                        help="Directory containing Jeltarcsak and StonexCalibration (see Docs/Reference/README.md)")
     parser.add_argument("survey", choices=("SN56/002", "SN56/003", "SN56/004", "SN57/002"))
     parser.add_argument("--fusion", action="store_true",
                         help="Compare FactoryYaml and FactoryGnss instead of Calibrated and FactoryYaml")
     parser.add_argument("--inertial", type=Path, help="Also measure a --no-gnss trajectory with --fusion")
     for name in ("raw", "first", "second", "cli", "output"):
         parser.add_argument(name, type=Path)
-    compare(parser.parse_args())
+    args = parser.parse_args()
+    if not (args.reference / "StonexCalibration/factory_yaml_epochs.csv").is_file():
+        parser.error("Supply the survey data with --reference (see Docs/Reference/README.md)")
+    compare(args)

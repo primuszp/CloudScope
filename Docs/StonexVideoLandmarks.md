@@ -1,5 +1,7 @@
 # Terepélek és távolabbi kameranézetek az X200GO színezésében
 
+[A mérési fájlok előkészítése](Reference/README.md)
+
 2026. december 16. • Négy mozgó szakasz • X200GO2601217
 
 **A 90% feletti színlefedettség mind a négy egymásodperces mintán teljesült. A 3 pixel alatti geometriai medián egyik mintán sem teljesült.** A színezésben a nézetkeresést bővítettük. A két új geometriai modell kísérlet maradt, mivel a korábbi profilhoz képest mindkettő két szakaszon javított és kettőn rontott.
@@ -14,7 +16,7 @@
 | SN56/004 | 50–51 | 83,46% | 93,70% | +10,24 | 370 755 / 395 672 |
 | Együtt | 4 s | 84,04% | 93,95% | +9,91 | 1 268 898 / 1 350 543 |
 
-A [tételes eredményben](Reference/StonexVideo/landmarks/coverage.csv) a régi futás az első, ±450 ms-os többképes változat. A mérés azonos sorrendű és azonos XYZ-koordinátájú, azonos intenzitású pontokat követel meg. A lefedettséget a `color_valid` jelzőből számoljuk. Összesen 137 215 korábban színezetlen pont kapott videós színt. A kibővített takarásvizsgálat mellett 3362 korábban színes pont csak intenzitással maradt. A nettó többlet 133 853 pont. A százalékpontos különbségeket kerekítés előtt számoltuk.
+A [tételes eredményben](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexVideo/landmarks/coverage.csv) a régi futás az első, ±450 ms-os többképes változat. A mérés azonos sorrendű és azonos XYZ-koordinátájú, azonos intenzitású pontokat követel meg. A lefedettséget a `color_valid` jelzőből számoljuk. Összesen 137 215 korábban színezetlen pont kapott videós színt. A kibővített takarásvizsgálat mellett 3362 korábban színes pont csak intenzitással maradt. A nettó többlet 133 853 pont. A százalékpontos különbségeket kerekítés előtt számoltuk.
 
 ### Működés
 
@@ -46,7 +48,7 @@ A becslés a párosított vonalak normálisára vetített eltérést robusztusan
 
 A fő mérőszám a LiDAR-mélységél vetületének medián távolsága a legközelebbi képi éltől az eredeti 3000 × 3000 képpontos felbontáson. A külön párosított egyenesek normális menti mediánja az SN56/004-en 4,23-ról 3,18 pixelre csökkent a közös eltolású változattal, miközben az összes él mediánja 4,16-ról 4,20-ra nőtt. Az SN56/002-n nem volt megfelelő ellenőrző egyenes. Ott a külön vonalmérőszám hiányzik. A 3 pixeles célt a teljes korábbi élmintára ellenőriztük.
 
-A [részletes geometriai CSV](Reference/StonexVideo/landmarks/geometry.csv) és a [próbaprofilok](Reference/StonexVideo/landmarks/profiles.json) a reprodukcióhoz tartoznak. A profilok sorrendje a bal és jobb kamera forgásvektora mrad-ban, a közös időeltolás ms-ban, majd a közös testkoordinátás eltolás mm-ben. Ezeket a színező nem tölti be automatikusan.
+A [részletes geometriai CSV](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexVideo/landmarks/geometry.csv) és a [próbaprofilok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexVideo/landmarks/profiles.json) a reprodukcióhoz tartoznak. A profilok sorrendje a bal és jobb kamera forgásvektora mrad-ban, a közös időeltolás ms-ban, majd a közös testkoordinátás eltolás mm-ben. Ezeket a színező nem tölti be automatikusan.
 
 ### A mérés korlátai
 
@@ -62,7 +64,7 @@ foreach ($job in $jobs) {
     $track = "$tracks/$($job.mode)/${id}_strain.csv"
     dotnet $cli --stonex-color $job.raw $track "$root/$id/extended.ply" $job.start 1
 }
-$profile = "Docs/Reference/StonexVideo/parameters.txt"
+$profile = "D:/CloudScopeData/Reference/StonexVideo/parameters.txt"
 python scripts/refine_stonex_video.py fit $profile "$root/landmarks" @folders
 python scripts/refine_stonex_video.py check $profile "$root/landmarks" @folders
 ```

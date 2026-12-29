@@ -1,6 +1,6 @@
 # Automatikus LiDAR–IMU kalibráció
 
-2026. december 16. • [Stonex munkafolyamat](StonexFeldolgozas.md) • [Profilkezelés](StonexCalibration.md) • [Részletes mérések](Reference/StonexCalibration/rig_validation.csv)
+2026. december 16. • [Stonex munkafolyamat](StonexFeldolgozas.md) • [Profilkezelés](StonexCalibration.md) • [Részletes mérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/rig_validation.csv)
 
 **A kísérleti `Auto` mód a LiDAR és az IMU közti elfordulást, a két origó közti vektort és az állandó óraeltolást becsüli.** A három összetevő elfogadása külön feltételekhez kötött. A négy járműves mérésből a teljes fizikai eltolást egyik esetben sem lehetett megbízhatóan meghatározni. A meglévő, bemért műszerprofilokat megtartottuk.
 
@@ -63,7 +63,7 @@ A YAML-ban szereplő eltolás hossza 118,1 mm. A szabad eltolásbecslések köz�
 
 - A [szintetikus teszt](../Source/CloudScope.CommandChecks/StonexRigChecks.cs) ismert tengelyekkel, 47, −75 és 93 mm-es vektorkomponensekkel, −7 ms késéssel, változó sebességgel és zajos falpontokkal ellenőrzi a becslést. A forgatáshiba 0,12° alatti, a vektorhiba 5 mm alatti, az időhiba 0,5 ms alatti. Egyetlen tengely körüli forgásnál a program elutasítja a térbeli megoldást.
 - Az SN56/003 nyers IMU-fájljának külön másolatában [nyolc mintával késleltettük](../scripts/perturb_stonex_imu.py) mind a hat csatornát. Ugyanazon a 25–145 s közötti szakaszon −0,351 ms helyett +7,638 ms lett a becslés. A 7,990 ms változás jól követi a beadott késést. A próba az abszolút időszinkron hibáját nem méri. Visszatöltés után a 72. másodperctől indított 8 másodperces `Timed` próba mind a 40 pásztázása kapott giroszkópadatot.
-- A [CSV](Reference/StonexCalibration/rig_validation.csv) tartalmazza a két külön vektort, az időeltolásokat, a síkmaradékokat és az elfogadási állapotot. Az összehasonlításhoz a korábbi profil nullhelyzeti fejforgatásának inverzét balról megszoroztuk a becsült nullhelyzeti fejforgatással. Ezzel a forgatással vittük át a korábbi tájolást és eltolást a helyi rendszerbe. A késleltetett másolat külön kontrollsor.
+- A [CSV](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/rig_validation.csv) tartalmazza a két külön vektort, az időeltolásokat, a síkmaradékokat és az elfogadási állapotot. Az összehasonlításhoz a korábbi profil nullhelyzeti fejforgatásának inverzét balról megszoroztuk a becsült nullhelyzeti fejforgatással. Ezzel a forgatással vittük át a korábbi tájolást és eltolást a helyi rendszerbe. A késleltetett másolat külön kontrollsor.
 
 A parancssori ismétléshez a táblázat kezdetét és hosszát használd, minden futásnál új kimeneti könyvtárral. A felvétel nyers könyvtárában a kísérlethez nem volt mentett rotorprofil.
 

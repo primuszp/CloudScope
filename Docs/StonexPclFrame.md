@@ -49,7 +49,7 @@ A használható mintapárok első felén illesztettünk szabad forgatást robusz
 | SN56/004 | 0,000220° | 0,01024° | 3 288 | 0,0000104 |
 | SN57/002 | 0,000576° | 0,01042° | 4 876 | 0,0000688 |
 
-Az eredeti YAML mellett a Q · K változat kb. 2,627°, a K · Q⁻¹ változat kb. 0,967°, a csak K-t használó változat kb. 1,314° hibát adott. A Q⁻¹ · K sorrend az identitásra, majd az X, Y és Z tengely körül külön 0,18 radiánra állított Q mellett is működött. A [forgatási eredmények](Reference/StonexCalibration/pcl_axes.csv) tartalmazzák az alternatívák hibáit. Ezek a gyári feldolgozás reprodukciós hibái. Nem jelentik a műszer abszolút szögpontosságát.
+Az eredeti YAML mellett a Q · K változat kb. 2,627°, a K · Q⁻¹ változat kb. 0,967°, a csak K-t használó változat kb. 1,314° hibát adott. A Q⁻¹ · K sorrend az identitásra, majd az X, Y és Z tengely körül külön 0,18 radiánra állított Q mellett is működött. A [forgatási eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/pcl_axes.csv) tartalmazzák az alternatívák hibáit. Ezek a gyári feldolgozás reprodukciós hibái. Nem jelentik a műszer abszolút szögpontosságát.
 
 ## Az eltolás tengelyei és előjele
 
@@ -62,7 +62,7 @@ Az SN56/004 azonos nyers adatain a kalibráció másolatát változtattuk. A `la
 | +300 a Z tengelyen | −0,74 / +0,29 / +300,22 | 0,82 mm | 47,99 mm |
 | +340 / −240 / +150 | +338,67 / −237,16 / +149,98 | 3,14 mm | 96,22 mm |
 
-A [további kontrollok](Reference/StonexCalibration/pcl_controls.csv) között a `normal → r` során csak Q változott 5,019°-kal. A helyi felhők között 0,039° medián forgatás és 0,93 mm eltolás maradt. Ez is alátámasztja, hogy a Q-t nem kell még egyszer ráforgatni a már B tengelyein lévő pontokra.
+A [további kontrollok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/pcl_controls.csv) között a `normal → r` során csak Q változott 5,019°-kal. A helyi felhők között 0,039° medián forgatás és 0,93 mm eltolás maradt. Ez is alátámasztja, hogy a Q-t nem kell még egyszer ráforgatni a már B tengelyein lévő pontokra.
 
 ## Visszamérés a négy eredeti REAL_SLAM pontfelhőn
 
@@ -75,7 +75,7 @@ Felvételenként három, egyenként három másodperces, közel álló szakaszt 
 | SN56/004 | 62,69 / −5,05 / 103,83 | 5,51 mm | 8,40 mm | 79,79 mm | 161,81 mm |
 | SN57/002 | 60,57 / −2,75 / 104,66 | 3,15 mm | 9,11 mm | 81,47 mm | 162,85 mm |
 
-Az első számoszlop a három vektor számtani átlaga. Az utolsó három oszlop a szakaszonkénti abszolút pont–sík távolságok mediánjainak számtani átlaga. A [12 szakasz](Reference/StonexCalibration/pcl_windows.csv) egyenlő súlyú átlagvektora (61,44, −1,02, 103,85) mm, a YAML-tól 3,67 mm-re. A kiinduló szomszédkeresés vektorát ±(25, −25, 25) mm-rel változtatva az átlagvektor 3,02, illetve 1,94 mm-rel változott a [külön érzékenységi próbában](Reference/StonexCalibration/pcl_sensitivity.csv).
+Az első számoszlop a három vektor számtani átlaga. Az utolsó három oszlop a szakaszonkénti abszolút pont–sík távolságok mediánjainak számtani átlaga. A [12 szakasz](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/pcl_windows.csv) egyenlő súlyú átlagvektora (61,44, −1,02, 103,85) mm, a YAML-tól 3,67 mm-re. A kiinduló szomszédkeresés vektorát ±(25, −25, 25) mm-rel változtatva az átlagvektor 3,02, illetve 1,94 mm-rel változott a [külön érzékenységi próbában](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/pcl_sensitivity.csv).
 
 A gyári felhő maga is a készülék kalibrációjából származik. Ez a próba az előjelet, a koordinátakonvenciót és a modell geometriai összhangját ellenőrzi. Az IMU érzékelési középpontja és a lézer fizikai középpontja közötti távolság milliméteres, független igazolásához külön mérés kell. Az ellenőrzés nem oldja meg önmagában a [mozgásból történő eltolásbecslés](StonexLidarImu.md) bizonytalanságát.
 

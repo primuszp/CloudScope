@@ -2,7 +2,7 @@
 
 **2026. november 30.** A 4,61 km-es felvételen egy állandó giroszkóp-nullpontkorrekció az illesztésből kihagyott második félidőben 0,469° RMS-eltéréssel követi a gyári irányszöget. Ha csak ezt az irányszög-korrekciót alkalmazzuk a VehicleTurn lépéseire, a végponteltérés 36,144 m-ről 16,781 m-re csökken. A gyári irányszöggel megismételt kontroll 16,115 m-t ad. A gyári dőlés időbeli változása ezért külön reprodukciós feladat.
 
-![Orientáció és megállásonkénti függőleges](Reference/SN57_FactoryAttitude/orientation.png)
+[Orientáció és megállásonkénti függőleges](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/SN57_FactoryAttitude/orientation.png)
 
 ## Melyik futás és melyik időszak?
 
@@ -60,10 +60,10 @@ PowerShellből a CloudScope gyökerében, NumPy, SciPy és Matplotlib használat
 $run = 'D:/CloudScopeCache/X200GO_MountRefine_20261130/57_002-VehicleTurn'
 $ref = 'D:/SLAM_PRJ_002/REAL_SLAM/optimised_2026-07-07_18-25-30_132.bin'
 $imu = 'D:/CloudScopeCache/X200GO_ExternalSLAM_20261125/57_002.imu'
-python scripts/diagnose_stonex_factory_attitude.py $ref "$run/trajectory.csv" $imu "$run/stationary_imu.csv" Docs/Reference/SN57_FactoryAttitude --reference-minus-utc 18
+python scripts/diagnose_stonex_factory_attitude.py $ref "$run/trajectory.csv" $imu "$run/stationary_imu.csv" artifacts/SN57_FactoryAttitude --reference-minus-utc 18
 ```
 
-Az [orientációs idősor](Reference/SN57_FactoryAttitude/attitude.csv) a kezdethez igazított, felhalmozódott eltéréseket adja meg. Az [intervallumok táblázatában](Reference/SN57_FactoryAttitude/intervals.csv) az orientációt minden intervallum elején újra a gyárihoz igazítottuk, így az ott szereplő szögek az egyes intervallumokon keletkezett helyi forgáseltérések. A [megállási táblázat](Reference/SN57_FactoryAttitude/stops.csv) külön közli a térképi Z-hez és az első megállás függőlegeséhez viszonyított szöget.
+Az [orientációs idősor](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/SN57_FactoryAttitude/attitude.csv) a kezdethez igazított, felhalmozódott eltéréseket adja meg. Az [intervallumok táblázatában](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/SN57_FactoryAttitude/intervals.csv) az orientációt minden intervallum elején újra a gyárihoz igazítottuk, így az ott szereplő szögek az egyes intervallumokon keletkezett helyi forgáseltérések. A [megállási táblázat](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/SN57_FactoryAttitude/stops.csv) külön közli a térképi Z-hez és az első megállás függőlegeséhez viszonyított szöget.
 
 ## 2026. december 1. · Az IMU-előrejelzés és a LiDAR-illesztés
 

@@ -1,5 +1,7 @@
 # Stonex X200GO felmérés georeferálása EOV-be
 
+[A mérési fájlok előkészítése](Reference/README.md)
+
 A saját SLAM-feldolgozás helyi koordinátákban adja a pályát és a pontfelhőt. Ez a folyamat a pályát a bemért jeltárcsákra és a felmérés saját GNSS-pontjaira illeszti, majd a pontfelhőt EOV-ben (EPSG:23700) írja ki LAS 1.2 fájlokba.
 
 ## Lépések
@@ -20,7 +22,7 @@ A saját SLAM-feldolgozás helyi koordinátákban adja a pályát és a pontfelh
 
    ```
    python scripts/georeference_stonex_trajectory.py <felmérés> <kimenet>/level/trajectory.csv <kimenet>/georef \
-       --plates Docs/Reference/Jeltarcsak/jeltarcsak_eov.csv <jeltárcsa-találatok.csv> <kivágások mappa> <REAL_SLAM/optimised_*.bin>
+       --plates D:/CloudScopeData/Reference/Jeltarcsak/jeltarcsak_eov.csv <jeltárcsa-találatok.csv> <kivágások mappa> <REAL_SLAM/optimised_*.bin>
    ```
 
    A kimenet egy új mappa a következő fájlokkal:

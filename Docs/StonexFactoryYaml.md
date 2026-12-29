@@ -1,5 +1,7 @@
 # X200GO gyári geometria és a FactoryYaml mód
 
+[A mérési fájlok előkészítése](Reference/README.md)
+
 2026. december 16. • Négy teljes felvétel, egyetlen X200GO2601217 műszer
 
 **A forgatások sorrendje a kontrollfutásokkal ellenőrizhető. A 107,55° azimut-nullpont becslés.** A modell a négyből három felvételen csökkentette a helyi pont–sík távolságot. A teljes pályák jeltárcsás térbeli hibája mind a négyen nőtt. A `FactoryYaml` ezért külön választható kísérlet. A `Lidar` maradt az alapértelmezés.
@@ -32,7 +34,7 @@ A mód SLAM200 eszközt, X200GO kezdetű sorozatszámot és mind a négy mezőt 
 
 ## Melyik forgatás melyik oldalon hat?
 
-Az SN56/004 elkülönített másolatán a [gyári hívással](GOpost_Eszkozok.md) az eredeti mellett hat változat készült. A `--time-offset` értéke 1 s, a `--duration` értéke 35 s. Az [ellenőrző táblázat](Reference/StonexCalibration/factory_yaml_controls.csv) A és B forgásvektorait radiánban közli. A `geo0` mindkét korrekciót semlegesíti, az A1/A2 és B1/B2 külön változtatja a két tagot, az AB együtt. A YAML-ba a forgásvektorból számított XYZW kvaternió kerül. Az eredeti felvételek változatlanok.
+Az SN56/004 elkülönített másolatán a [gyári hívással](GOpost_Eszkozok.md) az eredeti mellett hat változat készült. A `--time-offset` értéke 1 s, a `--duration` értéke 35 s. Az [ellenőrző táblázat](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_controls.csv) A és B forgásvektorait radiánban közli. A `geo0` mindkét korrekciót semlegesíti, az A1/A2 és B1/B2 külön változtatja a két tagot, az AB együtt. A YAML-ba a forgásvektorból számított XYZW kvaternió kerül. Az eredeti felvételek változatlanok.
 
 A [kontrollprogram](../scripts/check_stonex_rotor.py) a gyári LAS első tíz pózához tartozó pontokat visszaforgatja a helyi keretbe. A nyers csomagok és a LAS között egyedi nyolcas intenzitássorozatokat keres. A póz előtti utolsó 35 ms mintáit használja 0,5 ms felső időtűréssel és 7 cm távolságkülönbség alatt. A gyári feldolgozás és a saját kibocsátási modell eltérései így is jelen lehetnek.
 
@@ -47,9 +49,9 @@ A hét futásban 1619–1671 pontpár jutott egy változatra. A modell medián 3
 
 Az SN56/004 12. másodpercétől vett álló szakaszon 200 000 nyers pontot választottunk ki rögzített véletlenmaggal. A két 1,5 s-os rész között további merev illesztés nélkül mértük a második rész pontjainak legközelebbi szomszédját az elsőben. A közös külső forgatás és eltolás nem változtatja a távolságot. A 107,50°, 107,55° és 107,60° mellett kapott medián rendre 57,06, 56,87 és 57,35 mm. Ez a mintasűrűségtől is függő mérőszám a fázis kiválasztását szolgálja.
 
-A [hét szögérték próbáján](Reference/StonexCalibration/factory_yaml_phase.csv) 12 ablakból 9-ben 107,55° a minimum. Az SN56/002-n 107,45°, 107,35° és 107,35° adódott. Utóbbi kettő a vizsgált tartomány szélén van. Minden felvételen azonos 107,55° maradt. A mechanikai nullpont, az időzítés és a nyalábszögek hatása ezekkel a próbákkal nem választható teljesen szét.
+A [hét szögérték próbáján](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_phase.csv) 12 ablakból 9-ben 107,55° a minimum. Az SN56/002-n 107,45°, 107,35° és 107,35° adódott. Utóbbi kettő a vizsgált tartomány szélén van. Minden felvételen azonos 107,55° maradt. A mechanikai nullpont, az időzítés és a nyalábszögek hatása ezekkel a próbákkal nem választható teljesen szét.
 
-A [rögzített gyári pózokkal végzett ellenőrzés](Reference/StonexCalibration/factory_yaml_geometry.csv) azonos nyers pontokon és azonos gyári LAS-síkokon hasonlítja össze a két geometriát. Az ablakonkénti mediánok egyenlő súlyú átlaga 9,235-ről 8,578 mm-re csökkent (7,1%). A 90. percentilisek átlaga 24,93-ról 25,16 mm-re nőtt.
+A [rögzített gyári pózokkal végzett ellenőrzés](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_geometry.csv) azonos nyers pontokon és azonos gyári LAS-síkokon hasonlítja össze a két geometriát. Az ablakonkénti mediánok egyenlő súlyú átlaga 9,235-ről 8,578 mm-re csökkent (7,1%). A 90. percentilisek átlaga 24,93-ról 25,16 mm-re nőtt.
 
 | Felvétel | Elfogadott pont | Mért profil | FactoryYaml |
 |---|---:|---:|---:|
@@ -60,9 +62,9 @@ A [rögzített gyári pózokkal végzett ellenőrzés](Reference/StonexCalibrati
 
 ## Teljes pályák és jeltárcsák
 
-Mindkét saját mód a teljes nyers felvételt önállóan dolgozta fel, GNSS-korrekció és jeltárcsák nélkül. Az értékeléshez a gyári póz és a korábban észlelt gyári középpont adja a keresés kezdőhelyét. Az [időablakok](Reference/StonexCalibration/factory_yaml_epochs.csv) a gyári középponttól 12 cm-en belüli találatok 5., 50. és 95. időpercentilisei. A pontokat a saját pózokkal újravetítjük. Az SN56/004-en az 1 cm-es detektorrács mindkét módnál hatból csak egy találatot adott, ezért az összehasonlításhoz mindenütt egységes 2 cm-es rácsot használtunk. Mindkét módszer 24/24 észlelést adott.
+Mindkét saját mód a teljes nyers felvételt önállóan dolgozta fel, GNSS-korrekció és jeltárcsák nélkül. Az értékeléshez a gyári póz és a korábban észlelt gyári középpont adja a keresés kezdőhelyét. Az [időablakok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_epochs.csv) a gyári középponttól 12 cm-en belüli találatok 5., 50. és 95. időpercentilisei. A pontokat a saját pózokkal újravetítjük. Az SN56/004-en az 1 cm-es detektorrács mindkét módnál hatból csak egy találatot adott, ezért az összehasonlításhoz mindenütt egységes 2 cm-es rácsot használtunk. Mindkét módszer 24/24 észlelést adott.
 
-Az EOV-koordináták csak az utólagos ellenőrzéskor szerepelnek. Minden pontot egyszer kihagyunk, a többi alapján 3D merev transzformációt illesztünk méretarány nélkül, majd a kihagyott pont hibáját mérjük. A gyári oszlop a [korábban kimért gyári középpontok](Reference/Jeltarcsak/strain_gnss_targets.csv) azonos eljárású kiértékelése. Minden érték RMS méterben, a nyíl a Calibrated → FactoryYaml váltást jelöli.
+Az EOV-koordináták csak az utólagos ellenőrzéskor szerepelnek. Minden pontot egyszer kihagyunk, a többi alapján 3D merev transzformációt illesztünk méretarány nélkül, majd a kihagyott pont hibáját mérjük. A gyári oszlop a [korábban kimért gyári középpontok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/strain_gnss_targets.csv) azonos eljárású kiértékelése. Minden érték RMS méterben, a nyíl a Calibrated → FactoryYaml váltást jelöli.
 
 | Felvétel | Pont | Vízszintes | Magassági | Térbeli | Gyári térbeli |
 |---|---:|---:|---:|---:|---:|
@@ -71,7 +73,7 @@ Az EOV-koordináták csak az utólagos ellenőrzéskor szerepelnek. Minden ponto
 | SN56/004 | 6 | 0,402 → 0,616 | 0,793 → 0,724 | 0,889 → 0,951 | 0,458 |
 | SN57/002 | 6 | 3,543 → 8,766 | 36,418 → 36,729 | 36,590 → 37,760 | 9,881 |
 
-A [pontonkénti eltérések](Reference/StonexCalibration/factory_yaml_targets.csv) alapján az SN57/002-n a magassági sodródás dominál. Az [összesítés](Reference/StonexCalibration/factory_yaml_summary.csv) a gyári pályától mért eltérést is tartalmazza az első közös póznál egyeztetett keretben. A gyári pálya maga is hibás lehet. A GNSS-es kutatási módok eltérő megfigyeléseket használnak. A gyári geometriát ezekbe a kísérletekbe csak újabb, azonos feltételű összevetés után érdemes átvinni.
+A [pontonkénti eltérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_targets.csv) alapján az SN57/002-n a magassági sodródás dominál. Az [összesítés](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_summary.csv) a gyári pályától mért eltérést is tartalmazza az első közös póznál egyeztetett keretben. A gyári pálya maga is hibás lehet. A GNSS-es kutatási módok eltérő megfigyeléseket használnak. A gyári geometriát ezekbe a kísérletekbe csak újabb, azonos feltételű összevetés után érdemes átvinni.
 
 ## Ismétlés
 
@@ -83,7 +85,7 @@ $raw = "D:/SN_00056/SLAM_PRJ_004"
 $poses = (Get-ChildItem "$raw/REAL_SLAM/optimised*.bin").FullName
 dotnet $cli --stonex-replay $raw reference-run 0 0 Calibrated
 dotnet $cli --stonex-replay $raw yaml-run 0 0 FactoryYaml
-python scripts/check_stonex_factory_yaml.py SN56/004 $raw reference-run/trajectory.csv yaml-run/trajectory.csv $cli .
+python scripts/check_stonex_factory_yaml.py --reference D:/CloudScopeData/Reference SN56/004 $raw reference-run/trajectory.csv yaml-run/trajectory.csv $cli .
 dotnet $cli --stonex-export-head $raw head.bin 12 3
 dotnet $cli --stonex-export-returns $raw points.bin 3 12 FactoryYaml
 python scripts/check_stonex_pcl.py phase head.bin "$raw/slam_calib.yaml"

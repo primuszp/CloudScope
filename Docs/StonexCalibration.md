@@ -1,6 +1,6 @@
 # Stonex SLAM200 kalibráció és a feldolgozás határai
 
-2026. december 16. • [Feldolgozás és színezés](StonexFeldolgozas.md) • [Fájlformátumok](StonexX200GO_Fajlleltar.md) • [Mérési táblázat](Reference/StonexCalibration/validation.csv)
+2026. december 16. • [Feldolgozás és színezés](StonexFeldolgozas.md) • [Fájlformátumok](StonexX200GO_Fajlleltar.md) • [Mérési táblázat](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/validation.csv)
 
 **Ismeretlen sorozatszámú SLAM200 felvételén az `Auto` saját adatokból becsüli a LiDAR forgástengelyét.** Az eredmény helyi térkép és pálya. A [LiDAR–IMU kalibráció](StonexLidarImu.md) a tájolást, a fizikai eltolást és az időeltolást külön ellenőrzi. A kalibráció részleges is lehet. A kamerához és a geodéziai tájoláshoz továbbra is külön illesztés kell.
 

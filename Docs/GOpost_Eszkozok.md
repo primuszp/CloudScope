@@ -52,7 +52,7 @@ A motort a `slamtool` mappából kell indítani, mert relatív úton olvassa a `
 | `--start-same-to-end` | – | Feltehetően kényszer, hogy a pálya ugyanott ér véget, ahol indult. Nem vizsgáltuk. |
 | `--cut-box-min-x/-y/-z`, `--cut-box-max-x/-y/-z` | m | Feltehetően a saját test vagy hordozó pontjait kizáró doboz a szenzorrendszerben. Nem vizsgáltuk. |
 
-A paraméterek mért hatását a [StonexExternalSlamBenchmark.md](StonexExternalSlamBenchmark.md) „A gyári SLAM-motor parancssorból” fejezete és a [sn56_002_engine_sweep.csv](Reference/Jeltarcsak/sn56_002_engine_sweep.csv) tartalmazza.
+A paraméterek mért hatását a [StonexExternalSlamBenchmark.md](StonexExternalSlamBenchmark.md) „A gyári SLAM-motor parancssorból” fejezete és a [sn56_002_engine_sweep.csv](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_engine_sweep.csv) tartalmazza.
 
 ### Egy futás menete a napló alapján
 

@@ -1,7 +1,9 @@
 # Stonex X200GO – jeltárcsák kinyerése és EOV-illesztés
 
+[A mérési fájlok előkészítése](Reference/README.md)
+
 ## Bemenet
-- `Docs/Reference/Jeltarcsak/jeltarcsak_eov.csv`: 35 pont, EOV (EPSG:23700) Y, X és balti magasság.
+- `D:/CloudScopeData/Reference/Jeltarcsak/jeltarcsak_eov.csv`: 35 pont, EOV (EPSG:23700) Y, X és balti magasság.
 - A tárcsák kb. 25–30 cm-es négyzet alakú lapok az úton, átlósan elhelyezett fekete–fehér negyedekkel (2×2-es sakktábla). A középpontjuk a nyeregpont.
 - Az intenzitáson a fekete negyedek 0–2 értékűek, ilyen az aszfalton máshol szinte nincs.
 
@@ -75,7 +77,7 @@ A giroszkóplépés után fennmaradó forgásvektornak csak az indulási megáll
 
 Az SN57 tárcsáin ez a változat nagyjából megfelezi a sűrű alapfutás vízszintes hibáját, miközben a magassági RMS 0,9 m körül marad. A gyári végponttal végzett három SN56-kontrollból kettőn romlik az eredmény. Az SN56-felvételeken a terepi pontokon mért hatás még nyitott.
 
-A részletes eredményeket a [pontonkénti táblázat](Reference/Jeltarcsak/sn57_target_check.csv) tartalmazza. A következő PowerShell-parancsok a tároló gyökeréből reprodukálják az SN57-kísérletet, a meglévő nyerslézerpont-exporttal és a hat gyári kivágással. Az első parancsblokkban a pályafájlt egyszer kell előállítani.
+A részletes eredményeket a [pontonkénti táblázat](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_target_check.csv) tartalmazza. A következő PowerShell-parancsok a tároló gyökeréből reprodukálják az SN57-kísérletet, a meglévő nyerslézerpont-exporttal és a hat gyári kivágással. Az első parancsblokkban a pályafájlt egyszer kell előállítani.
 
 ```powershell
 $ref = (Get-ChildItem D:/SLAM_PRJ_002/REAL_SLAM/optimised_*.bin).FullName
@@ -85,8 +87,8 @@ $yaw = 'artifacts/RotationStudy/57_yaw_half.csv'
 if (!(Test-Path $yaw)) {
     python -B scripts/diagnose_stonex_rotation_stages.py $ref "$f/dense57" --reference-minus-utc 18 --yaw-half-trajectory $yaw
 }
-python -B scripts/check_stonex_surveyed_targets.py $ref "$f/returns57.bin" Docs/Reference/Jeltarcsak/jeltarcsak_eov.csv `
-    "$f/targets57/target_residuals.csv" "$f/targets57" Docs/Reference/Jeltarcsak/sn57_target_check.csv `
+python -B scripts/check_stonex_surveyed_targets.py $ref "$f/returns57.bin" D:/CloudScopeData/Reference/Jeltarcsak/jeltarcsak_eov.csv `
+    "$f/targets57/target_residuals.csv" "$f/targets57" D:/CloudScopeData/Reference/Jeltarcsak/sn57_target_check.csv `
     --ids 49 3 19 27 31 45 --reference-minus-utc 18 `
     --replay dense "$f/dense57/trajectory.csv" --replay half "$g/57_002_half_base.csv" `
     --replay half_gnss "$g/57_002_half_gnss.csv" --replay old D:/CloudScopeCache/X200GO_VehicleTurn_20261125/57_002/trajectory.csv `
@@ -107,7 +109,7 @@ Az alábbi számok méterben mért térbeli RMS-hibák. Minden tárcsát a több
 | SN56/003 | 20, 22, 24, 25, 26 | 0,696 | 0,502 | 0,450 | 0,598 |
 | SN56/004 | 20, 22, 23, 24, 25, 28 | 0,458 | 0,560 | 0,569 | 0,659 |
 
-A függőleges tengely körüli felezés a 002-es menet vízszintes RMS-hibáját 0,764-ről 1,031 m-re növelte, a 003-asét 0,341-ről 0,260 m-re csökkentette. A 004-esen a térbeli különbség mindössze 9 mm. A futások közötti eltérő pontelrendezés miatt a sorok abszolút szintjének összevetése óvatosságot igényel. A 003-as öt pontja közel egy egyenesre esik, a középre hozott terepi koordináták második és első szinguláris értékének aránya 0,09. A másik két meneten ez 0,37 és 0,39. [002-es eredmények](Reference/Jeltarcsak/sn56_002_target_check.csv) · [003-as eredmények](Reference/Jeltarcsak/sn56_003_target_check.csv) · [004-es eredmények](Reference/Jeltarcsak/sn56_004_target_check.csv)
+A függőleges tengely körüli felezés a 002-es menet vízszintes RMS-hibáját 0,764-ről 1,031 m-re növelte, a 003-asét 0,341-ről 0,260 m-re csökkentette. A 004-esen a térbeli különbség mindössze 9 mm. A futások közötti eltérő pontelrendezés miatt a sorok abszolút szintjének összevetése óvatosságot igényel. A 003-as öt pontja közel egy egyenesre esik, a középre hozott terepi koordináták második és első szinguláris értékének aránya 0,09. A másik két meneten ez 0,37 és 0,39. [002-es eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_target_check.csv) · [003-as eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_003_target_check.csv) · [004-es eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_target_check.csv)
 
 ### A 27-es tárcsa külön ellenőrzése
 
@@ -115,11 +117,11 @@ A 27-es tárcsa mindhárom menet elsődleges illesztéséből kimaradt. A gyári
 
 | Menet | Gyári | Sűrű alapfutás | Csak függőleges körül felezve | Mindhárom tengelyen felezve |
 |---|---:|---:|---:|---:|
-| [SN56/002](Reference/Jeltarcsak/sn56_002_holdout27.csv) | 0,707 | 0,786 | 1,065 | 1,022 |
-| [SN56/003](Reference/Jeltarcsak/sn56_003_holdout27.csv) | 1,018 | 0,921 | 0,908 | 0,809 |
-| [SN56/004](Reference/Jeltarcsak/sn56_004_holdout27.csv) | 0,865 | 0,294 | 0,299 | 0,316 |
+| [SN56/002](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_holdout27.csv) | 0,707 | 0,786 | 1,065 | 1,022 |
+| [SN56/003](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_003_holdout27.csv) | 1,018 | 0,921 | 0,908 | 0,809 |
+| [SN56/004](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_holdout27.csv) | 0,865 | 0,294 | 0,299 | 0,316 |
 
-![A 27-es tárcsa a három SN56 gyári lézerfelhőben. A kékesszürke cellákhoz nincs mérés.](Reference/Jeltarcsak/sn56_27.png)
+[A 27-es tárcsa a három SN56 gyári lézerfelhőben. A kékesszürke cellákhoz nincs mérés.](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_27.png)
 
 A három SN56-meneten a külön pont is visszaadja a csak függőleges körüli felezés változásának irányát az alapfutáshoz képest. A további kísérletekben a sűrű futás marad az összehasonlítás alapja. A megállási és haladási szakaszok irányszögkorrekcióját külön érdemes vizsgálni a 002-es menet vízszintes romlásának magyarázatához.
 
@@ -132,7 +134,7 @@ $s = '003'   # 002, 003, 004
 $f = 'artifacts/FactoryReplay'
 $d = "D:/SN_00056/SLAM_PRJ_$s"
 $p = "$f/targets56_$s"
-$doc = 'Docs/Reference/Jeltarcsak'
+$doc = 'D:/CloudScopeData/Reference/Jeltarcsak'
 $ref = (Get-ChildItem "$d/REAL_SLAM/optimised_*.bin").FullName
 $raw = "$f/returns56_$s.bin"
 $yaw = "artifacts/RotationStudy/56_${s}_yaw_half.csv"
@@ -152,7 +154,7 @@ python -B scripts/check_stonex_holdout_plate.py $ref $raw "$doc/jeltarcsak_eov.c
 
 A sűrű pálya 4332 lépése közül 1116 rögzített pózhoz tartozik, ezeken az irányszög-korrekció nulla. Egyenes haladásnak vettük a legalább 0,35 m/s sebességű lépéseket, ha a giroszkópnak a mért függőlegesre eső forgása legfeljebb 0,06 rad/s. Az ide sorolt 2528 lépésen a giroszkóphoz viszonyított irányszög-maradék előjeles összege +4,125°. Ebből +0,815° esik az első exportált póztól számított 120–150. másodpercre. A másik 688 mozgó lépés összege −0,694°.
 
-Csak a kiválasztott lépéseken feleztük a maradék függőleges komponensét, majd újra meghatároztuk a nyers lézerpontokból a hét terepi tárcsa közepét. Minden sor ugyanazt a hét pontot használja, egyenként kihagyott tárcsával. Az egyenes szakaszokon alkalmazott felezés okozta a legnagyobb vízszintes hibát. A másik mozgáscsoport hatása a teljes felezéskor ezt részben ellensúlyozta. [Pontonkénti eredmények](Reference/Jeltarcsak/sn56_002_motion_check.csv)
+Csak a kiválasztott lépéseken feleztük a maradék függőleges komponensét, majd újra meghatároztuk a nyers lézerpontokból a hét terepi tárcsa közepét. Minden sor ugyanazt a hét pontot használja, egyenként kihagyott tárcsával. Az egyenes szakaszokon alkalmazott felezés okozta a legnagyobb vízszintes hibát. A másik mozgáscsoport hatása a teljes felezéskor ezt részben ellensúlyozta. [Pontonkénti eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_motion_check.csv)
 
 | SN56/002 változat | Vízszintes RMS (m) | Magassági RMS (m) | Térbeli RMS (m) |
 |---|---:|---:|---:|
@@ -175,7 +177,7 @@ Minden legalább három használható mintát tartalmazó 30 s-os ablak egy irá
 
 Az SN57 sűrű pályáján 27 tanítóablakból −0,93315°/1000 mozgásban töltött másodperc adódott. A 23 későbbi ablakon a három kihagyásból kettő támogatta a korrekciót. A gyári pályához mért helyzeti RMS 36,26 m-ről 22,76 m-re, a végponteltérés 62,80 m-ről 34,97 m-re csökkent. A három SN56-menet teljes mentett sűrű pályáján minden kimeneti póz egyezett az alapfutással. Az SN57 mindhárom tengelyen felezett kísérleti pályáján egyik kihagyás sem támogatta az illesztést, ezért az új eljárás azon a bemeneten nulla korrekciót alkalmazott.
 
-A natív C# pályával újramértük a hat SN57-tárcsát a nyers lézerpontokból. A kihagyott tárcsák vízszintes RMS-hibája 2,408 m, magassági hibája 0,904 m, térbeli hibája 2,572 m lett. A sűrű alapfutás térbeli RMS-e 6,084 m. A natív eredmény reprodukálja a korábbi Python-kísérlet 2,573 m-es eredményét. A négy teljes pályán mentett LiDAR- és IMU-feldolgozásra futott a natív korrekció. Nyers adatoktól indulva az SN56/002 első 15 másodpercét és az SN57 1260–1320. másodpercét játszottuk vissza. A 60 s-os szakasz mind a 600 póza egyezett az ugyanott indított sűrű alapfutással. [Az SN57 natív eredményei tárcsánként](Reference/Jeltarcsak/sn57_native_course_check.csv)
+A natív C# pályával újramértük a hat SN57-tárcsát a nyers lézerpontokból. A kihagyott tárcsák vízszintes RMS-hibája 2,408 m, magassági hibája 0,904 m, térbeli hibája 2,572 m lett. A sűrű alapfutás térbeli RMS-e 6,084 m. A natív eredmény reprodukálja a korábbi Python-kísérlet 2,573 m-es eredményét. A négy teljes pályán mentett LiDAR- és IMU-feldolgozásra futott a natív korrekció. Nyers adatoktól indulva az SN56/002 első 15 másodpercét és az SN57 1260–1320. másodpercét játszottuk vissza. A 60 s-os szakasz mind a 600 póza egyezett az ugyanott indított sűrű alapfutással. [Az SN57 natív eredményei tárcsánként](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_native_course_check.csv)
 
 A megjelenítőben a teljes mérés feldolgozásához a `STONEXSLAM <nyers mérési mappa> <új kimeneti mappa> 0 0 VehicleTurnDenseGnss` parancs használható. A parancssori visszajátszás csak a pályát és a diagnosztikai fájlokat exportálja. Egy korábbi, hurokzárás nélküli sűrű futás a LiDAR-illesztés ismétlése nélkül is ellenőrizhető. A mentett futás mappájában a `trajectory.csv` és a `stationary_imu.csv` szükséges.
 
@@ -196,9 +198,9 @@ A jelenlegi `VehicleTurnDenseGnss` az elfogadási próba után az összes haszn�
 | Gyári pályához mért helyzeti RMS, kezdőpózra illesztve (m) | 22,76 | 25,43 |
 | Gyári pályához mért végponteltérés, kezdőpózra illesztve (m) | 34,97 | 40,67 |
 
-A tárcsaközépeket a mentett sűrű pálya korrekciója után újra megkerestük a nyers lézerpontokban. Mind a hat tárcsa megvolt. Az EOV-illesztésből felváltva kihagytunk egyet, és azon mértük az eltérést. A tárcsakoordináták a pályabecslésbe nem kerülnek be. Az SN57 korábbi tárcsaeredményeit a fejlesztés során már ismertük. A három SN56-menet pályafájljának teljes tartalma megegyezett az előző becslésével. [Az SN57 eredményei tárcsánként](Reference/Jeltarcsak/sn57_refit_course_check.csv)
+A tárcsaközépeket a mentett sűrű pálya korrekciója után újra megkerestük a nyers lézerpontokban. Mind a hat tárcsa megvolt. Az EOV-illesztésből felváltva kihagytunk egyet, és azon mértük az eltérést. A tárcsakoordináták a pályabecslésbe nem kerülnek be. Az SN57 korábbi tárcsaeredményeit a fejlesztés során már ismertük. A három SN56-menet pályafájljának teljes tartalma megegyezett az előző becslésével. [Az SN57 eredményei tárcsánként](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_refit_course_check.csv)
 
-Külön kísérletben a GNSS vízszintes pozícióihoz is illesztettünk egy távolságfüggő irányszög-korrekciót a korábbi pályán. Az SN56/002 térbeli tárcsahibája 0,767-ről 0,442 m-re, az SN56/003 hibája 0,502-ről 0,450 m-re csökkent. Az SN56/004-en az eljárás elvetette a korrekciót (0,560 m). Az SN57-en a három részre bontott GNSS-ellenőrzés elfogadta a korrekciót, mégis 3,472 m-re nőtt a terepi tárcsahiba. Ez a változat külön kutatási szkriptként futtatható. [Pozícióillesztés](../scripts/stonex_gnss_position_yaw.py) · [SN56/002](Reference/Jeltarcsak/sn56_002_position_yaw.csv) · [SN56/003](Reference/Jeltarcsak/sn56_003_position_yaw.csv) · [SN56/004](Reference/Jeltarcsak/sn56_004_position_yaw.csv) · [SN57](Reference/Jeltarcsak/sn57_position_yaw.csv)
+Külön kísérletben a GNSS vízszintes pozícióihoz is illesztettünk egy távolságfüggő irányszög-korrekciót a korábbi pályán. Az SN56/002 térbeli tárcsahibája 0,767-ről 0,442 m-re, az SN56/003 hibája 0,502-ről 0,450 m-re csökkent. Az SN56/004-en az eljárás elvetette a korrekciót (0,560 m). Az SN57-en a három részre bontott GNSS-ellenőrzés elfogadta a korrekciót, mégis 3,472 m-re nőtt a terepi tárcsahiba. Ez a változat külön kutatási szkriptként futtatható. [Pozícióillesztés](../scripts/stonex_gnss_position_yaw.py) · [SN56/002](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_position_yaw.csv) · [SN56/003](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_003_position_yaw.csv) · [SN56/004](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_position_yaw.csv) · [SN57](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_position_yaw.csv)
 
 ## Tárcsák mint kényszerek a pályában (`--stonex-control`)
 
@@ -232,7 +234,7 @@ A „Korrekció nélkül” oszlop a `dense`, illetve az SN57-en a `refit` futá
 - **A minta kicsi:** a négy felvétel 5–7 tárcsán alapul, a választási küszöböt is ezek alapján állítottuk be.
 
 ```powershell
-dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-control <trajectory.csv> <stationary_imu.csv> Docs/Reference/Jeltarcsak/sn57_controls.csv <kimenet.csv> - auto
+dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-control <trajectory.csv> <stationary_imu.csv> D:/CloudScopeData/Reference/Jeltarcsak/sn57_controls.csv <kimenet.csv> - auto
 ```
 
 **A parancssor paraméterei:**
@@ -241,4 +243,4 @@ dotnet run -c Release --project Source/CloudScope.CommandChecks -- --stonex-cont
 
 **Kimenet:** a korrigált pálya, a térkép→EOV hasonlóság (`<kimenet>.fit.csv`) és a tárcsánkénti maradékok.
 
-**Hivatkozások:** [SN57 megfigyelések](Reference/Jeltarcsak/sn57_controls.csv) · [SN57 merev](Reference/Jeltarcsak/sn57_control_holdout_1e-12.csv) · [SN57 2e-7](Reference/Jeltarcsak/sn57_control_holdout_2e-7.csv) · [SN56/002 2e-7](Reference/Jeltarcsak/sn56_002_control_holdout_2e-7.csv) · [SN56/003 2e-7](Reference/Jeltarcsak/sn56_003_control_holdout_2e-7.csv) · [SN56/004 2e-7](Reference/Jeltarcsak/sn56_004_control_holdout_2e-7.csv)
+**Hivatkozások:** [SN57 megfigyelések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_controls.csv) · [SN57 merev](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_control_holdout_1e-12.csv) · [SN57 2e-7](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_control_holdout_2e-7.csv) · [SN56/002 2e-7](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_control_holdout_2e-7.csv) · [SN56/003 2e-7](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_003_control_holdout_2e-7.csv) · [SN56/004 2e-7](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_control_holdout_2e-7.csv)

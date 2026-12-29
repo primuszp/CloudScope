@@ -1,5 +1,7 @@
 # FactoryGnss – gyári geometria és robusztus pályafúzió
 
+[A mérési fájlok előkészítése](Reference/README.md)
+
 2026. december 17. • X200GO2601217 • Négy teljes járműves felvétel
 
 A `FactoryGnss` a [FactoryYaml](StonexFactoryYaml.md) geometriával számolt LiDAR–IMU pályát korrigálja. A két mód ugyanazt a rögzítést és névleges nyalábszögeket használta. A fúzióhoz a nyers IMU és az elérhető GNSS RMC adatok kellenek. A pályabecslőnek nincs szüksége bemért műszerprofilra, gyári eredményre vagy tárcsakoordinátákra. Az alapértelmezés továbbra is `Lidar`.
@@ -16,7 +18,7 @@ Minden érték centiméter. A nyíl a FactoryYaml → FactoryGnss váltást jel�
 | SN57/002 | 6 | 876,64 → 85,77 (90,2%) | 3672,85 → 15,92 (99,6%) | 3776,02 → 87,24 |
 | **Összesen** | **24** | **445,22 → 48,30 (89,2%)** | **1838,04 → 17,95 (99,0%)** | **1891,20 → 51,52** |
 
-Az összesített RMS minden tárcsát azonos súllyal vesz figyelembe. Az SN57/002 nagy kiinduló hibája erősen befolyásolja a százalékos változást. Az [összesítés](Reference/StonexCalibration/factory_gnss_summary.csv) és a [tárcsánkénti eltérések](Reference/StonexCalibration/factory_gnss_targets.csv) méterben vannak. A `trajectory_rms_m` a gyári pályához képesti eltérés az első közös póznál egyeztetett keretben. A jeltárcsás eredményt a `horizontal_m`, `height_m`, `spatial_m` mezők adják.
+Az összesített RMS minden tárcsát azonos súllyal vesz figyelembe. Az SN57/002 nagy kiinduló hibája erősen befolyásolja a százalékos változást. Az [összesítés](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_gnss_summary.csv) és a [tárcsánkénti eltérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_gnss_targets.csv) méterben vannak. A `trajectory_rms_m` a gyári pályához képesti eltérés az első közös póznál egyeztetett keretben. A jeltárcsás eredményt a `horizontal_m`, `height_m`, `spatial_m` mezők adják.
 
 ## Mennyit adott hozzá a GNSS?
 
@@ -40,13 +42,13 @@ Az SN56/004-en a megállások közötti hosszú szünet miatt az iránymegfigyel
 4. A lassú irányszög-korrekciót félretett egész perceken ellenőrizzük. A [vízszintes súlyozás](../Source/CloudScope.Core/Loading/Stonex/Research/Trajectory/StonexHorizontalFusion.cs) három részre bontott ellenőrzéssel választ a simított és a LiDAR-irány között. Bizonytalan esetben megtartja a simított megoldást. A GNSS abszolút eltolását és méretarányát nem visszük át.
 5. A magasságkorrekció az IMU fajlagos erejéből levonja a simított sebesség deriváltját, majd a helyi függőleges változásából becsüli a lépések magassági hibáját. A GNSS-vevő magassága nem szerepel a becslésben. A teljes futás a döntéseket a `stonex-frame.json` fájlban rögzíti.
 
-A [korábbi StrainGnss](Reference/Jeltarcsak/strain_gnss_summary.csv) összesített térbeli RMS-e 6,78 cm volt. Az a módszer bemért profilt, sűrűbb regisztrációt és az ismert útvonalakon hangolt korrekciókat használ. A FactoryGnss ezeket nem örökli. Mind a négy felvétel egyetlen műszerről származik, a fejlesztéskor az eredmények ismertek voltak. A másik műszerre és új helyszínre való átvihetőség továbbra is ellenőrizendő. A módszer merev járműves rögzítést és használható megállásokat feltételez.
+A [korábbi StrainGnss](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/strain_gnss_summary.csv) összesített térbeli RMS-e 6,78 cm volt. Az a módszer bemért profilt, sűrűbb regisztrációt és az ismert útvonalakon hangolt korrekciókat használ. A FactoryGnss ezeket nem örökli. Mind a négy felvétel egyetlen műszerről származik, a fejlesztéskor az eredmények ismertek voltak. A másik műszerre és új helyszínre való átvihetőség továbbra is ellenőrizendő. A módszer merev járműves rögzítést és használható megállásokat feltételez.
 
 ## Visszamérés és ismétlés
 
 A négy korábbi teljes FactoryYaml pályát használtuk, a nyers IMU- és RMC-adatokat újraolvastuk. A fúzió ismétlése mind a négy esetben bájtra azonos pályát adott. Az SN56/004 teljes nyers újrafeldolgozásában mind az 1575 póz bájtra egyezett a mentett pályából kapott eredménnyel.
 
-Mindhárom változaton újra megkerestük mind a 24 tárcsát az eredeti LiDAR-adatokból, azonos 2 cm-es detektorrácson, a [rögzített időablakokkal](Reference/StonexCalibration/factory_yaml_epochs.csv). A gyári pálya és a gyári középpont csak az utólagos keresés kezdőhelyéhez kell. Felvételenként egy tárcsát kihagyunk, a többi alapján 3D merev illesztést végzünk egységnyi méretaránnyal, majd megmérjük a kihagyott pont EOV-eltérését. A hibavektorokat külön SVD-számítással is ellenőriztük. Ez a próba a pálya alakhibáját méri. Abszolút geodéziai pontosságot nem igazol.
+Mindhárom változaton újra megkerestük mind a 24 tárcsát az eredeti LiDAR-adatokból, azonos 2 cm-es detektorrácson, a [rögzített időablakokkal](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/StonexCalibration/factory_yaml_epochs.csv). A gyári pálya és a gyári középpont csak az utólagos keresés kezdőhelyéhez kell. Felvételenként egy tárcsát kihagyunk, a többi alapján 3D merev illesztést végzünk egységnyi méretaránnyal, majd megmérjük a kihagyott pont EOV-eltérését. A hibavektorokat külön SVD-számítással is ellenőriztük. Ez a próba a pálya alakhibáját méri. Abszolút geodéziai pontosságot nem igazol.
 
 A teljes feldolgozás a felületen a `STONEXSLAM <felvétel> <új kimenet> 0 0 FactoryGnss` paranccsal indítható. A parancssori példa új kimeneti neveket használ.
 
@@ -57,7 +59,7 @@ dotnet $cli --stonex-replay $raw yaml-run 0 0 FactoryYaml
 dotnet $cli --stonex-replay $raw fused-run 0 0 FactoryGnss
 dotnet $cli --stonex-factory-gnss $raw yaml-run fused.csv
 dotnet $cli --stonex-factory-gnss $raw yaml-run no-rmc.csv --no-gnss
-python scripts/check_stonex_factory_yaml.py --fusion --inertial no-rmc.csv SN56/004 $raw yaml-run/trajectory.csv fused.csv $cli .
+python scripts/check_stonex_factory_yaml.py --reference D:/CloudScopeData/Reference --fusion --inertial no-rmc.csv SN56/004 $raw yaml-run/trajectory.csv fused.csv $cli .
 ```
 
 A gyors ellenőrzőparancs csak pályát ír. Az eredeti FactoryYaml kimenet kalibrációs és nyalábszög-lenyomatát ellenőrzi, és az új, fúzióként megjelölt kimenetet visszautasítja. Azonos kalibrációjú felvételeknél a helyes nyers könyvtár és pálya párosítását az időbeli lefedettségen túl a lenyomat önmagában nem igazolja.

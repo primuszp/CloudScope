@@ -208,7 +208,7 @@ A GOpost a feldolgozást a `slamtool` mappa parancssori motorjaival végzi. Az U
 
 A naplóban szereplő argumentumokkal (`--time-offset 1 --duration 0 --range-min 0.300 --range-max 100.000 --stable-level 1`) a `SlamCoreV1.exe` kb. 12,5 perc alatt az Ultra projekt `optimised_*.bin` és `IMUPOS.bin` állományával bájtra azonos eredményt adott. Öt párhuzamos futás mellett is azonos maradt. A gyári utófeldolgozás tehát determinisztikusan megismételhető, és egyes paraméterei külön vizsgálhatók.
 
-A paraméterek hatását a 7 bemért SN56/002 tárcsán a `scripts/score_stonex_engine_runs.py` méri. A gyári felhő tárcsapontjait a REAL_SLAM kulcspózával a testkeretbe, majd a vizsgált futás pózával vissza a térképbe visszük. A tárcsaközpontokra 7 paraméteres hasonlósági transzformációt illesztünk az EOV-koordinátákhoz, és tárcsánként kihagyásos (LOO) hibát számolunk. Az eredmények a [sn56_002_engine_sweep.csv](Reference/Jeltarcsak/sn56_002_engine_sweep.csv) fájlban vannak.
+A paraméterek hatását a 7 bemért SN56/002 tárcsán a `scripts/score_stonex_engine_runs.py` méri. A gyári felhő tárcsapontjait a REAL_SLAM kulcspózával a testkeretbe, majd a vizsgált futás pózával vissza a térképbe visszük. A tárcsaközpontokra 7 paraméteres hasonlósági transzformációt illesztünk az EOV-koordinátákhoz, és tárcsánként kihagyásos (LOO) hibát számolunk. Az eredmények a [sn56_002_engine_sweep.csv](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_engine_sweep.csv) fájlban vannak.
 
 | Futás | Lépték (ppm) | LOO vízszintes (m) | LOO magasság (m) | LOO 3D (m) |
 | --- | ---: | ---: | ---: | ---: |
@@ -422,7 +422,7 @@ Az összesített RMS mind a 24 kihagyás négyzetes hibájából készült. Az S
 - SN56/004 esetén a megállások közti hosszú szünet miatt az algoritmus a `GyroSmoothed` ágat választotta. A gyári 26-os tárcsa ismétlési próbája sikertelen, mindkét módszernél ugyanaz a hat tárcsa maradt. A külön ellenőrzött SN56/27-es tárcsa a 002-es és a 003-as meneten mindkét módszerrel 0,078 és 0,247 m hibát adott. A 004-esen egyik pályával sem volt megbízhatóan újramérhető.
 - SN57/002 esetén mindhárom kihagyás támogatta a korrekciót, a GNSS-pozíciók ellenőrzési hibája 2,56-ról 1,19 m-re csökkent. A korrekció terjedelme 1,170°. A legrosszabb tárcsahiba 6,798-ról 2,905 m-re csökkent. A magassági RMS 0,023 m-rel nőtt. A korábbi `VehicleTurnDenseGnss` ezen a meneten továbbra is pontosabb (0,781 m vízszintes, 0,890 m magassági, 1,184 m 3D).
 
-[Összesítés](Reference/Jeltarcsak/adaptive_gnss_summary.csv) · [Tárcsánkénti eltérések](Reference/Jeltarcsak/adaptive_gnss_targets.csv) · [Korábbi sűrű pálya és tárcsamérés](StonexX200GO_Jeltarcsak.md)
+[Összesítés](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/adaptive_gnss_summary.csv) · [Tárcsánkénti eltérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/adaptive_gnss_targets.csv) · [Korábbi sűrű pálya és tárcsamérés](StonexX200GO_Jeltarcsak.md)
 
 **Megismétlés.** A négy meneten a mentett első menetet (`X200GO_GyroBiasFilter_20261207`) és a két kész simított változatot (`X200GO_GyroSmoothed_20261209`) használtuk a döntés és az új korrekció futtatására. Az SN56/002 teljes nyers visszajátszása is elkészült, a pálya bájtra egyezett. A következő példában a `$bin` a Release-ben fordított `CloudScope.CommandChecks.dll` elérési útja. A kimenet legyen új.
 
@@ -460,7 +460,7 @@ A külön vizsgált SN56-os 27-es tárcsa 3D hibája a 002-es menetben 0,078-ró
 
 **Kísérleti előzmény.** A közvetlen, egymást követő pásztázások közös felületeire illesztett magasság- és dőléskorrekció az SN56/002-n 0,478 m, az SN57/002-n 1,804 m magassági hibát adott. A programba ezért a külön kétlépcsős ág és az adaptív pálya egyesítése került. Az útvonalakat már ismertük a módszer kiválasztásakor. Az eredmény új helyszínen még ellenőrzendő.
 
-[Összesített hibák](Reference/Jeltarcsak/hybrid_gnss_summary.csv) · [Tárcsánkénti eltérések](Reference/Jeltarcsak/hybrid_gnss_targets.csv) · [Külön ellenőrzött 27-es tárcsa](Reference/Jeltarcsak/hybrid_gnss_extra27.csv)
+[Összesített hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/hybrid_gnss_summary.csv) · [Tárcsánkénti eltérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/hybrid_gnss_targets.csv) · [Külön ellenőrzött 27-es tárcsa](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/hybrid_gnss_extra27.csv)
 
 **Megismétlés.** A négy meneten a mentett `AdaptiveGnss` és a `X200GO_PlaneIcp2_20261208` kétlépcsős `VehicleTurnPlane` eredményeit, továbbá a `X200GO_GyroBiasFilter_20261207` első menetének megállási adatait használtuk. Az SN56/002 nyers adatoktól indított teljes visszajátszása a mentett pályákból számolt eredménnyel bájtra azonos, 2167 pózból álló pályafájlt adott. A következő parancsokban a `$bin` a Release-ben fordított `CloudScope.CommandChecks.dll` elérési útja.
 
@@ -511,7 +511,7 @@ Az SN56/002 elsődleges tárcsáin mért néhány milliméteres javulást óvato
 
 A négy korábbi, rögzített súlyú pályát a friss kóddal is újraszámoltuk, mindegyik bájtra egyezett az előző változattal. Az SN56/002 teljes nyers feldolgozásából származó 2167 póz fájlja bájtra azonos a mentett ágakból előállított súlyozott pályáéval. A két számításban az alkalmazott súlyok legnagyobb abszolút eltérése 1,2 × 10⁻¹⁰ alatt maradt.
 
-[Összesített hibák](Reference/Jeltarcsak/weighted_hybrid_summary.csv) · [Tárcsánkénti hibák](Reference/Jeltarcsak/weighted_hybrid_targets.csv) · [A külön ellenőrzött 27-es tárcsa](Reference/Jeltarcsak/weighted_hybrid_extra27.csv) · [A súlyok tartománya](Reference/Jeltarcsak/weighted_hybrid_weights.csv)
+[Összesített hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/weighted_hybrid_summary.csv) · [Tárcsánkénti hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/weighted_hybrid_targets.csv) · [A külön ellenőrzött 27-es tárcsa](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/weighted_hybrid_extra27.csv) · [A súlyok tartománya](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/weighted_hybrid_weights.csv)
 
 **Futtatás**
 
@@ -550,7 +550,7 @@ A korrekciót a megtett út szerint interpoláljuk. A hibrid ág orientációja 
 
 Az azonos súlyú kísérlet után a magassági eltérés miatt külön IMU-súlyozást vezettünk be. Az útvonal és az előző tárcsaeredmények ismertek voltak. A tárcsákból sem pozíciókényszert, sem súlyt nem számoltunk. Az eredmény erre az egy felvételre vonatkozik. A 0,940 m a kihagyott pontok RMS-e a többi ponttal végzett tájékozás után, a GNSS önálló abszolút EOV-pontosságát ez a vizsgálat nem méri.
 
-[Összesített eredmények](Reference/Jeltarcsak/sn57_joint_summary.csv) · [Tárcsánkénti eltérések](Reference/Jeltarcsak/sn57_joint_errors.csv) · [Újramért tárcsaközéppontok](Reference/Jeltarcsak/sn57_joint_targets.csv)
+[Összesített eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_joint_summary.csv) · [Tárcsánkénti eltérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_joint_errors.csv) · [Újramért tárcsaközéppontok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_joint_targets.csv)
 
 **Megismétlés.** Az SN57/002 kísérletben a két teljes pálya mentett köztes feldolgozásaiból indultunk. A GNSS-korrekciók, a súlyozott hibrid és a közös becslés megismétlése bájtra azonos fájlokat adott. A teljes nyers LiDAR-regisztrációt ebben a kísérletben nem futtattuk újra. A `$bin` a Release-ben fordított `CloudScope.CommandChecks.dll` elérési útja.
 
@@ -591,11 +591,11 @@ Az SN57/002-n egy további kontrollban a `JointGnss` pályán csak a megálláso
 
 **Az értékelés határai.** A pályabecslés nem kapott tárcsakoordinátákat, gyári pályát vagy gyári pontfelhőt. A korábban gyári LAS-adatok segítségével meghatározott [szerelési kalibráció](../Source/CloudScope.Core/Loading/Stonex/Calibration/StonexMountCalibration.cs) változatlan maradt. Az elkészült pályák ellenőrzéséhez a gyári időablakokban újra megkerestük a tárcsaközépeket a nyers lézerpontokból. A kihagyott tárcsa hibáját a többi alapján végzett, rögzített léptékű merev 3D EOV-illesztés után mértük. Ez a pálya alakjának ellenőrzése. Önálló abszolút GNSS-pontosságot nem mér. Az SN57/002 ismert fejlesztési felvétel, az eredményei több kísérlet összevetéséből származnak. A három SN56-felvételen ugyanazzal a szűrővel és súlyozással futott a program.
 
-**Érzékenység a tájékozó pontokra.** Az SN57/002-n mind a [15 tárcsapárt](Reference/Jeltarcsak/sn57_motion_pairs.csv) külön is kihagytuk az EOV-illesztésből. A fennmaradó négy ponttal tájékozva a 30 előrejelzett térbeli eltérés RMS-e a `JointGnss` esetében 2,377 m, a `MotionGnss` esetében 0,955 m. Az új mód 13 párnál javított. A legérzékenyebb eset a két út eleji tárcsa (49 és 3) együttes kihagyása. A négy későbbi pont alapján a két eltérés még az új módban is 3,047 és 2,463 m. Ez a kiegészítő próba ugyanazokat a középpontokat használja. A 0,75 m-es cél az eredeti, egyesével kihagyott tárcsákra teljesült.
+**Érzékenység a tájékozó pontokra.** Az SN57/002-n mind a [15 tárcsapárt](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_motion_pairs.csv) külön is kihagytuk az EOV-illesztésből. A fennmaradó négy ponttal tájékozva a 30 előrejelzett térbeli eltérés RMS-e a `JointGnss` esetében 2,377 m, a `MotionGnss` esetében 0,955 m. Az új mód 13 párnál javított. A legérzékenyebb eset a két út eleji tárcsa (49 és 3) együttes kihagyása. A négy későbbi pont alapján a két eltérés még az új módban is 3,047 és 2,463 m. Ez a kiegészítő próba ugyanazokat a középpontokat használja. A 0,75 m-es cél az eredeti, egyesével kihagyott tárcsákra teljesült.
 
 Az SN56/003 öt pontja közel egy egyenesre esik. Az SN56/004-en a gyári 26-os találat ismétlési próbája sikertelen volt, így egyik mód RMS-ébe sem került be. Az SN56 külön ellenőrző 27-es tárcsája az RMS-en kívül maradt. A `JointGnss` és a `MotionGnss` térbeli hibája ezen a ponton a három meneten rendre 0,391 → 0,379 m, 0,418 → 0,460 m és 0,391 → 0,278 m. A táblázat minden hibáját külön SVD-alapú merev illesztéssel ellenőriztük.
 
-[Összesített RMS és legnagyobb hibák](Reference/Jeltarcsak/motion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/motion_gnss_targets.csv)
+[Összesített RMS és legnagyobb hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/motion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/motion_gnss_targets.csv)
 
 **Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű pályáit, megállási blokkjait és nyers IMU-ját használtuk. A teljes LiDAR-regisztrációt nem ismételtük meg. Mind a négy mentett bemenetből bájtra azonos pálya készült a második futtatáskor. A `$bin` a Release-ben fordított `CloudScope.CommandChecks.dll` elérési útja. A kimenethez új fájlnevet kell megadni.
 
@@ -646,7 +646,7 @@ Az SN57/002-n a térbeli RMS 36,9%-kal, a vízszintes 44,6%-kal csökkent. A 49,
 
 Az SN57/002-n a két tárcsát egyszerre kihagyó kiegészítő próbában 15 párból 14 javult. A 30 térbeli eltérés RMS-e 0,955-ről 0,791 m-re csökkent. A 49-es és a 3-as tárcsa együttes kihagyásakor a fennmaradó négy pontból számított tájékozással a két hiba 2,837 és 2,323 m. A 0,50 m-es cél az egyenkénti kihagyásos RMS-re teljesült. A mérésből nem következik ekkora önálló abszolút GNSS-pontosság.
 
-[Összesített RMS](Reference/Jeltarcsak/fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/fusion_gnss_targets.csv) · [Tárcsapárok kihagyása](Reference/Jeltarcsak/sn57_fusion_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/fusion_gnss_targets.csv) · [Tárcsapárok kihagyása](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_fusion_pairs.csv)
 
 **Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű LiDAR-pályáiból indultunk. Az IMU- és RMC-adatokat újra feldolgoztuk. A teljes nyers LiDAR-regisztrációt nem futtattuk újra. A második futtatás mind a négy meneten bájtra azonos pályát adott. A fenti `MotionGnss` példa bemeneteivel és két új fájlnévvel a teljes korrekció és a csak súlyozást használó kontroll így indítható.
 
@@ -697,7 +697,7 @@ Az SN56 három rövidebb felvételén a helyi becsléshez kevés volt az ablak. 
 
 Az SN57/002-n két tárcsát egyszerre kihagyva mind a 15 pár térbeli RMS-e csökkent. A 30 kihagyott eltérés RMS-e 0,791-ről 0,518 m-re javult. A 49-es és a 3-as tárcsa együttes kihagyásakor a többi négy tárcsából visszaszámított két hiba 1,821 és 1,516 m. Az egyenkénti kihagyással mért 0,277 m a pálya alakját jellemzi az öt másik tárcsával végzett tájékozás után. Az önálló abszolút GNSS-pontosságot ez a próba nem méri.
 
-[Összesített RMS](Reference/Jeltarcsak/local_fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/local_fusion_gnss_targets.csv) · [Mind a 15 kihagyott tárcsapár](Reference/Jeltarcsak/sn57_local_fusion_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/local_fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/local_fusion_gnss_targets.csv) · [Mind a 15 kihagyott tárcsapár](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_local_fusion_pairs.csv)
 
 **Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű pályájával, a nyers IMU- és RMC-adatokkal futtattuk az új becslést. A teljes nyers LiDAR-regisztrációt nem ismételtük meg. Az időbélyeges nyers lézerpontokból újra megkerestük a tárcsaközéppontokat, és az eredményeket külön SVD-alapú merev illesztéssel ellenőriztük. A második futtatás bájtra azonos pályákat és az SN57/002-n azonos helyi súlyokat adott.
 
@@ -756,7 +756,7 @@ Két tárcsát egyszerre kihagyva mind a 15 pár térbeli RMS-e csökkent. A 30 
 
 A pályabecsléshez nem használtunk bemért jeltárcsákat vagy gyári pályát. Az ellenőrzés időablakait a gyári adatokból vettük. Az illesztési változatok és a simítási távolságok kiválasztásakor az SN57/002 előzetes tárcsaeredményeit is összevetettük. A javulást ezért másik hosszú felvételen még ellenőrizni kell.
 
-[Összesített RMS](Reference/Jeltarcsak/pose_fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/pose_fusion_gnss_targets.csv) · [Mind a 15 kihagyott tárcsapár](Reference/Jeltarcsak/sn57_pose_fusion_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/pose_fusion_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/pose_fusion_gnss_targets.csv) · [Mind a 15 kihagyott tárcsapár](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_pose_fusion_pairs.csv)
 
 **Megismétlés.** A mentett teljes adaptív és sűrű pályákból, a megállási blokkokból és a nyers IMU- és RMC-adatokból indultunk. A teljes nyers LiDAR-regisztrációt nem futtattuk újra. Az új helyzetekkel és orientációkkal a nyers lézerpontokból újramértük a tárcsaközéppontokat, az eltéréseket külön SVD-illesztéssel ellenőriztük. A második futtatás mind a négy meneten bájtra azonos pályát adott.
 
@@ -819,7 +819,7 @@ Két tárcsát egyszerre kihagyva a 15 párból 14 javult. A 49-es és a 27-es t
 
 A program a pályabecsléshez nem kapott bemért tárcsakoordinátákat vagy gyári pályát. A gyári adatok az ellenőrzés keresési ablakaihoz kellettek. A mozgásmodelleket és simítási változatokat a már ismert SN57/002 előzetes tárcsaeredményei alapján is összehasonlítottuk. A javulást másik hosszú, kanyarokat tartalmazó felvételen még igazolni kell.
 
-[Összesített RMS](Reference/Jeltarcsak/lateral_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/lateral_gnss_targets.csv) · [Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_lateral_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/lateral_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/lateral_gnss_targets.csv) · [Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_lateral_pairs.csv)
 
 **Megismétlés.** A négy teljes felvétel mentett adaptív és sűrű pályáit, megállási blokkjait, nyers IMU- és RMC-adatait használtuk. A teljes nyers LiDAR-regisztrációt nem ismételtük meg. Az új pózokkal a nyers lézerpontokból újramértük a tárcsákat. A középpontok hibáit külön SVD-illesztéssel ellenőriztük. A második futtatás mind a négy meneten bájtra azonos pályát adott.
 
@@ -877,7 +877,7 @@ A legtöbbet a 19-es javult. A 31-es és a 45-ös hibája nőtt. Négy tárcsa k
 | SN56/004 | 110 | 28 760 / 7 585 | 0,23882 → 0,14045 | 20,02 → 15,40 | Korrekció |
 | SN57/002 | 770 | 235 753 / 59 935 | 0,18837 → 0,14678 | 17,82 → 16,19 | Korrekció |
 
-[Összesített RMS](Reference/Jeltarcsak/submap_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/submap_gnss_targets.csv) · [Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_submap_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/submap_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/submap_gnss_targets.csv) · [Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_submap_pairs.csv)
 
 **Megismétlés.** A négy teljes felvétel mentett `LateralGnss` pályájáról indultunk. A korábbi odometriai lépéseket nem futtattuk újra. Az új regisztrációhoz az időbélyeges, testkoordinátás `X200XYZI` export és a sűrű menet megállási blokkjai szükségesek. Az előre mintavételezett pontfájlokkal, majd az eredeti pontfájlokat közvetlenül olvasva mind a négy esetben bájtra azonos kimeneti pályát kaptunk. A jeltárcsák hibáit külön SVD-illesztéssel ellenőriztük. A parancsokhoz új kimeneti fájlneveket kell megadni.
 
@@ -918,7 +918,7 @@ A két részpróba a korábbi orientációkat használta. Az új és a korábbi 
 
 Öt tárcsa hibája 8 cm alatti. A három javuló tárcsa közül a 19-es hibája csökkent a legtöbbet. A 27-esnél a maradék északi irányban +7,89 cm, magasságban −9,16 cm. Két tárcsa együttes kihagyásakor a 15 párból 13 javult, a 30 előrejelzés RMS-e 14,21-ről 9,63 cm-re csökkent. A legrosszabb a 19-es és a 45-ös együttes kihagyása, 16,66 cm RMS-sel.
 
-**A pályabecslés érzékenysége.** A páros és páratlan mérés csak a tárcsakereséshez használt pontokat felezi. Külön próbában tízszer újraszámoltuk a pályát. A síkpárok középpontját egyméteres cellákba soroltuk, a térbeli hash alapján tíz csoportot képeztünk, és az illesztésből mindig másik csoportot hagytunk ki. A 60 121 ellenőrző pár végig azonos maradt. Mind a tíz pálya átment a síkhiba szerinti szűrésen. A nyers pontokból újramért tárcsákon a tíz térbeli RMS **7,86–8,44 cm** közé esett. Két futás maradt 8 cm alatt, a 60 előrejelzés együttes RMS-e 8,13 cm. A teljes mérés eredménye megismételhető, de a 8 cm-es határ a geometriai megfigyelések ritkításakor még nem stabil. [A tíz próba tárcsánkénti eredménye](Reference/Jeltarcsak/sn57_long_range_splits.csv)
+**A pályabecslés érzékenysége.** A páros és páratlan mérés csak a tárcsakereséshez használt pontokat felezi. Külön próbában tízszer újraszámoltuk a pályát. A síkpárok középpontját egyméteres cellákba soroltuk, a térbeli hash alapján tíz csoportot képeztünk, és az illesztésből mindig másik csoportot hagytunk ki. A 60 121 ellenőrző pár végig azonos maradt. Mind a tíz pálya átment a síkhiba szerinti szűrésen. A nyers pontokból újramért tárcsákon a tíz térbeli RMS **7,86–8,44 cm** közé esett. Két futás maradt 8 cm alatt, a 60 előrejelzés együttes RMS-e 8,13 cm. A teljes mérés eredménye megismételhető, de a 8 cm-es határ a geometriai megfigyelések ritkításakor még nem stabil. [A tíz próba tárcsánkénti eredménye](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_long_range_splits.csv)
 
 ### A négy eredeti felvétel
 
@@ -947,7 +947,7 @@ Az SN56/004 gyenge 26-os jelöltje továbbra sem része az összehasonlításnak
 | SN56/004 | 779 | 27,63 → 19,09 | Korrekció elfogadva |
 | SN57/002 | 6454 | 31,70 → 30,09 | Korrekció elfogadva |
 
-[Összesített RMS](Reference/Jeltarcsak/long_range_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](Reference/Jeltarcsak/long_range_gnss_targets.csv) · [Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_long_range_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/long_range_gnss_summary.csv) · [Tárcsaközéppontok és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/long_range_gnss_targets.csv) · [Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_long_range_pairs.csv)
 
 **Megismétlés.** A korábbi odometriai lépéseket a négy mentett `LateralGnss` pályával vettük át. Az új illesztést előre mintavételezett, majd eredeti `X200XYZI` pontfájlokkal is futtattuk. A két futás mind a négy felvételen bájtra azonos pályát adott. A programban a teljes nyers feldolgozás a `STONEXSLAM <felvétel> <új kimenet> 0 0 LongRangeGnss` paranccsal választható. Az alapbeállítás változatlan.
 
@@ -1024,7 +1024,7 @@ A nyíl a `LongRangeGnss` és a `PlaneConfidenceGnss` közötti változást jel�
 
 Az SN56/002-n a teljes veszteség csökkenése kevés volt, az SN56/003-on a távoli síkpárok hibája nőtt, így a program mindkét esetben megtartotta a bemeneti pályát. Az SN56/004-en a gyenge 26-os jelölt továbbra sem része az összehasonlításnak. A külön vizsgált 27-es középpont két részmérése 39,79 mm-rel tért el egymástól, a korábbi 27,74 mm helyett. A 30 mm-es határ átlépése miatt az új mérés érvénytelen (`nan`). A másik két SN56-menet külön 27-es hibája 0,098 és 0,453 m. A külön mérések egyik RMS-be sem kerültek bele.
 
-[Összesített RMS](Reference/Jeltarcsak/plane_confidence_gnss_summary.csv) · [Tárcsák és előjeles hibák](Reference/Jeltarcsak/plane_confidence_gnss_targets.csv) · [Tíz kihagyásos próba](Reference/Jeltarcsak/sn57_plane_confidence_splits.csv) · [Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_plane_confidence_pairs.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/plane_confidence_gnss_summary.csv) · [Tárcsák és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/plane_confidence_gnss_targets.csv) · [Tíz kihagyásos próba](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_plane_confidence_splits.csv) · [Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_plane_confidence_pairs.csv)
 
 **Megismétlés.** A korábbi odometriát a négy mentett `LateralGnss` pálya adta. Az új regisztráció az előre mintavételezett és az eredeti `X200XYZI` fájlokból bájtra azonos pályát adott mind a négy meneten és az SN57/002 tíz kihagyásos próbájában. A korábbi `SubmapGnss` és `LongRangeGnss` kimenete az SN57/002-n bájtra egyezik a fejlesztés előtti mentéssel.
 
@@ -1094,7 +1094,7 @@ A nyíl a `PlaneConfidenceGnss` és a `ContinuousGnss` közötti változást jel
 
 **Az SN56/004 eltérő viselkedése.** A három SN56-pálya alappózai bájtra azonosak az előző módéval. A változás a köztes mozgás és a tárcsák újbóli felismerésének hatása. Az SN56/004-en a 20-as és a 28-as adja a négyzetes hibák 88,3%-át. A 28-as kihagyásakor a másik öt pont vízszintes főtengelyre merőleges RMS-szórása 8,50 m, miközben a 28-as ettől a tengelytől 177,41 m-re van. Ilyen elrendezésnél a dőlés kis hibája is nagy magassági eltérést eredményezhet a kihagyott tárcsán. A 28-as magassági maradéka +0,791 m. A 20–28 távolság már az előző móddal 0,620 m-rel hosszabb volt a bemértnél, az újjal 0,623 m-rel. Ezt merev illesztés nem változtatja meg. A 25–28 távolság hibája ugyanakkor csak −0,028 m. A jelenséget önmagában az időeltolás nem magyarázza meg. A gyenge 26-os jelölt továbbra is kimarad. A külön ellenőrző 27-es mindkét móddal érvénytelen ezen a felvételen.
 
-[Összesített RMS](Reference/Jeltarcsak/continuous_gnss_summary.csv) · [Tárcsák és előjeles hibák](Reference/Jeltarcsak/continuous_gnss_targets.csv) · [Tíz kihagyásos próba](Reference/Jeltarcsak/sn57_continuous_splits.csv) · [Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_continuous_pairs.csv) · [SN56/004 geometria](Reference/Jeltarcsak/sn56_004_geometry.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/continuous_gnss_summary.csv) · [Tárcsák és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/continuous_gnss_targets.csv) · [Tíz kihagyásos próba](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_continuous_splits.csv) · [Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_continuous_pairs.csv) · [SN56/004 geometria](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_geometry.csv)
 
 **Megismétlés.** A korábbi odometriát a négy mentett `LateralGnss` pályával vettük át. A regisztrációhoz az előző fejezet egyenletesen mintavételezett `X200XYZI` fájljait, az időkorrekcióhoz és a köztes mozgáshoz az eredeti IMU-fájlokat használtuk. A tárcsákat a teljes pontfájlokból kerestük vissza. A négy új pálya és az SN57/002 tíz ritkított pályája ismétléskor bájtra azonos volt. A hibákat külön SVD-számítás is ellenőrizte.
 
@@ -1122,7 +1122,7 @@ Az értékek centiméterben szerepelnek. Minden tárcsát a többi alapján megh
 
 A pályabecslés kizárólag szenzoradatokat használ. A gyári pálya és a bemért koordináták a tárcsák visszakereséséhez, illetve az ellenőrzéshez kellettek. Az eredmény a felvétel belső geometriáját jellemzi. Az abszolút GNSS-helyzet pontossága ebből nem állapítható meg. A módszerváltozatokat ezeken az ismert felvételeken hasonlítottuk össze, ezért új helyszínen külön ellenőrzés kell.
 
-[Összesített RMS](Reference/Jeltarcsak/multiscale_gnss_summary.csv) · [Tárcsák és előjeles hibák](Reference/Jeltarcsak/multiscale_gnss_targets.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/multiscale_gnss_summary.csv) · [Tárcsák és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/multiscale_gnss_targets.csv)
 
 ### SN57/002 – két felbontás és érzékenység
 
@@ -1135,7 +1135,7 @@ Az SN57/002-n 770 és 385 csomópontot, 260 653 illesztési és 62 598 ellenőrz
 - Két tárcsát egyszerre kihagyva mind a 15 pár javult. A 30 előrejelzés RMS-e 6,82 → 4,10 cm. A legrosszabb a 49-es és a 3-as együtt, 15,96 → 7,65 cm.
 - Az illesztési síkpárokat tíz térbeli csoportba osztottuk. Egy-egy csoportot kihagyva, azonos óraeltolással, köztes mozgással és ellenőrző párokkal tízszer újrabecsültük a pályát. Az RMS 3,59–4,67 cm, **3/10 próba 4 cm alatt**, 10/10 próba 5 cm alatt. A 60 előrejelzés együttes RMS-e 5,28 → 4,23 cm. A próbák közös nyers adatokon alapulnak.
 
-[Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_multiscale_pairs.csv) · [SN57/002 ritkítások](Reference/Jeltarcsak/sn57_multiscale_splits.csv)
+[Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_multiscale_pairs.csv) · [SN57/002 ritkítások](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_multiscale_splits.csv)
 
 ### SN56/004 – hosszirányú torzulás
 
@@ -1162,7 +1162,7 @@ A 15 párból 11 javult, a négy romló pár a táblázat utolsó négy sora. Az
 
 A 28-as tárcsa magassági maradéka még +76,55 cm. A korábban leírt kedvezőtlen tárcsaelrendezés továbbra is befolyásolja a térbeli ellenőrzést. A 26-os gyenge jelölt maradt, a külön vizsgált 27-est ezen a felvételen egyik mód sem azonosította megbízhatóan.
 
-[Távolságok és előjeles eltérések](Reference/Jeltarcsak/sn56_004_multiscale_distances.csv) · [SN56/004 ritkítások](Reference/Jeltarcsak/sn56_004_multiscale_splits.csv)
+[Távolságok és előjeles eltérések](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_multiscale_distances.csv) · [SN56/004 ritkítások](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_multiscale_splits.csv)
 
 ### A többfelbontású mérés megismétlése
 
@@ -1190,7 +1190,7 @@ A nyíl a `MultiScaleGnss` és a `DeformGnss` közötti változást jelöli. Az 
 | SN57/002 | 6 | 3,23 → 2,36 | 1,17 → 0,92 | 3,43 → 2,53 |
 | Összesen | 24 | 14,02 → 11,45 | 17,93 → 8,62 | 22,76 → 14,33 |
 
-[Összesített eredmények](Reference/Jeltarcsak/deform_gnss_summary.csv) · [Tárcsák és maradékhibák](Reference/Jeltarcsak/deform_gnss_targets.csv)
+[Összesített eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/deform_gnss_summary.csv) · [Tárcsák és maradékhibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/deform_gnss_targets.csv)
 
 ### Az optimalizálás menete
 
@@ -1219,7 +1219,7 @@ A ritkításokban a pályát minden alkalommal újrabecsültük az illesztési s
 
 A korábbi rácson mind a tíz próbában csökkent a hiba. A legrosszabb próba 0,13 mm-rel került a határ alá. Az eltolt rácson a 0., 2. és 3. csoport kihagyása 4 cm fölötti eredményt adott. A legrosszabb esetben 4,41 cm volt a vízszintes és 0,88 cm a magassági RMS. **A 4 cm alatti eredmény még függ a vízszintes pályát meghatározó síkpárok összetételétől.**
 
-[Kihagyott tárcsapárok](Reference/Jeltarcsak/sn57_deform_pairs.csv) · [Eredeti csoportosítás](Reference/Jeltarcsak/sn57_deform_splits.csv) · [Eltolt csoportosítás](Reference/Jeltarcsak/sn57_deform_shifted.csv)
+[Kihagyott tárcsapárok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_deform_pairs.csv) · [Eredeti csoportosítás](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_deform_splits.csv) · [Eltolt csoportosítás](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_deform_shifted.csv)
 
 ### SN56/004 – a 25 cm-es határ ellenőrzése
 
@@ -1227,7 +1227,7 @@ A 85. méter és a pálya vége között mintegy 570 méteren át nincs közbens
 
 A tíz ritkított pálya térbeli RMS-e **17,82–20,00 cm**, az összesített érték 18,77 cm. A 15 tárcsapár távolsághibájának RMS-e 11,81 → 11,00 cm, a 20–28 távolság hibája +23,04 → +13,97 cm. Nyolc pár javult, hét romlott. A 24–25 távolság továbbra is túl rövid (−16,34 → −16,81 cm). A gyenge 26-os és a külön ellenőrzött, bizonytalan 27-es továbbra sem része a hatpontos mérésnek.
 
-[Ritkítások és távolsághibák](Reference/Jeltarcsak/sn56_004_deform_splits.csv) · [Mind a 15 távolság](Reference/Jeltarcsak/sn56_004_deform_distances.csv)
+[Ritkítások és távolsághibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_deform_splits.csv) · [Mind a 15 távolság](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_deform_distances.csv)
 
 ### A helyi deformáció visszamérése
 
@@ -1256,7 +1256,7 @@ Minden sorban ugyanazok a tárcsák szerepelnek a két üzemmódban. Minden tár
 | SN57/002 | 6 | 2,36 → 1,76 | 0,92 → 0,92 | 2,53 → 1,99 | 21,5% |
 | Összesen | 24 | 11,45 → 8,84 | 8,62 → 8,01 | 14,33 → 11,93 | 16,8% |
 
-[Összesített RMS](Reference/Jeltarcsak/robust_gnss_summary.csv) · [Tárcsák és előjeles hibák](Reference/Jeltarcsak/robust_gnss_targets.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/robust_gnss_summary.csv) · [Tárcsák és előjeles hibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/robust_gnss_targets.csv)
 
 ### Irányfüggő korrekció
 
@@ -1286,12 +1286,12 @@ Mindhárom kiemelt felvételen tízszer az eredeti, tízszer a mindhárom tengel
 
 Az SN57/002-n a korábbi 17/20 helyett mind a húsz próba 4 cm alatt maradt. A legrosszabb érték 4,498-ról 3,677 cm-re csökkent. A legkisebb tartalék az SN56/003-on volt, ahol a legrosszabb próba 2,32 mm-rel maradt a 10 cm-es határ alatt.
 
-[Összesített ritkítások](Reference/Jeltarcsak/robust_gnss_splits.csv) · [SN57/002](Reference/Jeltarcsak/sn57_002_robust_splits.csv) · [SN56/004](Reference/Jeltarcsak/sn56_004_robust_splits.csv) · [SN56/003](Reference/Jeltarcsak/sn56_003_robust_splits.csv)
+[Összesített ritkítások](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/robust_gnss_splits.csv) · [SN57/002](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_002_robust_splits.csv) · [SN56/004](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_robust_splits.csv) · [SN56/003](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_003_robust_splits.csv)
 
 ### További ellenőrzések és korlátok
 
-- **SN57/002.** A hat egyedi hiba közül öt csökkent. A 19-es tárcsa hibája 1,32-ről 2,35 cm-re nőtt. A legnagyobb hiba a 27-esé, 3,10 cm. A páros és páratlan pásztázásokkal külön megismételt tárcsakeresés 2,05 és 1,84 cm térbeli RMS-t adott. Két tárcsa együttes kihagyásakor a 15 párból 11 javult, a 30 előrejelzés RMS-e 2,83 → 2,30 cm. [Páronkénti eredmények](Reference/Jeltarcsak/sn57_robust_pairs.csv)
-- **SN56/004.** A 20–28 távolság hibája +13,97 cm-ről +0,06 cm-re csökkent. Ugyanakkor a 15 távolságból csak hat javult, az összes távolsághiba RMS-e 11,00-ről 11,40 cm-re nőtt. A 24-es tárcsa térbeli hibája 14,55-ről 17,18 cm-re emelkedett. A gyenge 26-os és a külön ellenőrzött, bizonytalan 27-es továbbra is kimarad. [Távolsághibák](Reference/Jeltarcsak/sn56_004_robust_distances.csv)
+- **SN57/002.** A hat egyedi hiba közül öt csökkent. A 19-es tárcsa hibája 1,32-ről 2,35 cm-re nőtt. A legnagyobb hiba a 27-esé, 3,10 cm. A páros és páratlan pásztázásokkal külön megismételt tárcsakeresés 2,05 és 1,84 cm térbeli RMS-t adott. Két tárcsa együttes kihagyásakor a 15 párból 11 javult, a 30 előrejelzés RMS-e 2,83 → 2,30 cm. [Páronkénti eredmények](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_robust_pairs.csv)
+- **SN56/004.** A 20–28 távolság hibája +13,97 cm-ről +0,06 cm-re csökkent. Ugyanakkor a 15 távolságból csak hat javult, az összes távolsághiba RMS-e 11,00-ről 11,40 cm-re nőtt. A 24-es tárcsa térbeli hibája 14,55-ről 17,18 cm-re emelkedett. A gyenge 26-os és a külön ellenőrzött, bizonytalan 27-es továbbra is kimarad. [Távolsághibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_robust_distances.csv)
 - **SN56/003.** A változatlan öttárcsás készlet legnagyobb egyedi hibája 10,59 cm a 20-as tárcsán. A készleten kívüli, külön visszamért 27-es hibája 42,95-ről 47,68 cm-re nőtt. Az öt tárcsa eredménye így nem jellemzi egyformán a teljes területet.
 
 A tárcsák és a gyári pálya csak az ellenőrzésben szerepelnek. Az ismert felvételek és mindkét korábbi ritkítási beosztás eredményeit felhasználtuk a módszerváltozatok összehasonlításakor. A 60 próba a három felvétel érzékenységét méri. Új helyszínen és abszolút GNSS-koordinátákban a pontosságot külön kell igazolni.
@@ -1323,7 +1323,7 @@ A nyíl a `RobustGnss` és az új `StrainGnss` eredményét kapcsolja össze. A 
 | SN57/002 | 6 | 1,76 → 1,06 | 0,92 → 0,46 | 1,99 → 1,15 | 42,1% |
 | Összesen | 24 | 8,84 → 6,07 | 8,01 → 3,02 | 11,93 → 6,78 | 43,2% |
 
-[Összesített RMS](Reference/Jeltarcsak/strain_gnss_summary.csv) · [Tárcsák és maradékhibák](Reference/Jeltarcsak/strain_gnss_targets.csv)
+[Összesített RMS](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/strain_gnss_summary.csv) · [Tárcsák és maradékhibák](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/strain_gnss_targets.csv)
 
 ### Két térbeli beosztás, felvételenként húsz ritkítás
 
@@ -1331,18 +1331,18 @@ Az eredeti 1 m-es rács és a mindhárom tengelyen 0,5 m-rel eltolt rács szerin
 
 | Felvétel | Cél (cm) | Eredeti rács (cm) | Eltolt rács (cm) | Együttes RMS (cm) | Cél alatt |
 |---|---:|---:|---:|---:|---:|
-| [SN56/002](Reference/Jeltarcsak/sn56_002_strain_splits.csv) | <15 | 7,87–10,44 | 8,50–10,61 | 9,69 | 20/20 |
-| [SN56/003](Reference/Jeltarcsak/sn56_003_strain_splits.csv) | <8 | 4,71–6,46 | 4,55–6,80 | 5,43 | 20/20 |
-| [SN56/004](Reference/Jeltarcsak/sn56_004_strain_splits.csv) | <10 | 6,80–9,11 | 6,80–8,87 | 7,72 | 20/20 |
-| [SN57/002](Reference/Jeltarcsak/sn57_002_strain_splits.csv) | <3 | 1,88–2,76 | 2,18–2,87 | 2,41 | 20/20 |
+| [SN56/002](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_002_strain_splits.csv) | <15 | 7,87–10,44 | 8,50–10,61 | 9,69 | 20/20 |
+| [SN56/003](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_003_strain_splits.csv) | <8 | 4,71–6,46 | 4,55–6,80 | 5,43 | 20/20 |
+| [SN56/004](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_strain_splits.csv) | <10 | 6,80–9,11 | 6,80–8,87 | 7,72 | 20/20 |
+| [SN57/002](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_002_strain_splits.csv) | <3 | 1,88–2,76 | 2,18–2,87 | 2,41 | 20/20 |
 
-Mind a [80 ritkítás](Reference/Jeltarcsak/strain_gnss_splits.csv) teljesítette a kitűzött RMS-határt. A legkisebb tartalék az SN57/002-n volt, az eltolt rács 2-es csoportjának kihagyásakor 2,866 cm lett a térbeli RMS.
+Mind a [80 ritkítás](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/strain_gnss_splits.csv) teljesítette a kitűzött RMS-határt. A legkisebb tartalék az SN57/002-n volt, az eltolt rács 2-es csoportjának kihagyásakor 2,866 cm lett a térbeli RMS.
 
 ### Az SN57/002 részletei
 
 A teljes felvétel hat egyedi hibája közül öt csökkent. A 45-ös tárcsa hibája 0,52-ről 0,97 cm-re nőtt. A korábban leggyengébb 27-esé 3,10-ről 0,73 cm-re csökkent. Az új maximum a 19-es tárcsán 1,58 cm. A sűrű pálya helyett az alappózokkal 1,10 cm, külön a páros és páratlan pásztázásokból 1,06 és 1,19 cm az RMS.
 
-Az egyszerre [két tárcsát kihagyó vizsgálatban](Reference/Jeltarcsak/sn57_strain_pairs.csv) 15 párból 14 javult. A 30 előrejelzés RMS-e 2,30-ról 1,46 cm-re csökkent. A 49–3 pár együttes kihagyásával 3,36 cm lett az RMS, így ezen a szigorúbb ellenőrzésen egy pár meghaladta a 3 cm-t.
+Az egyszerre [két tárcsát kihagyó vizsgálatban](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn57_strain_pairs.csv) 15 párból 14 javult. A 30 előrejelzés RMS-e 2,30-ról 1,46 cm-re csökkent. A 49–3 pár együttes kihagyásával 3,36 cm lett az RMS, így ezen a szigorúbb ellenőrzésen egy pár meghaladta a 3 cm-t.
 
 Az első változat 12/20 próbán maradt 3 cm alatt. A síkpárok súlyára való érzékenység figyelembevétele 19/20 eredményt adott. A kanyarokban alkalmazott irányfüggő korrekcióval és a helyi változás korlátozásával sikerült a huszadik próbát is a határ alá vinni.
 
@@ -1350,7 +1350,7 @@ Az első változat 12/20 próbán maradt 3 cm alatt. A síkpárok súlyára val�
 
 - **SN56/002.** A korábbi egységes méretarány-korrekció a hosszú síkpárokon mindössze 0,06%-os veszteségcsökkenést ért el. A helyi megoldás a teljes ellenőrző halmaz veszteségét 0,23672-ről 0,18093-ra csökkentette. A 28-as tárcsa magassági maradéka +35,17 → +6,76 cm. A legnagyobb egyedi térbeli hiba a 20-asé, 16,02 cm. A külön ellenőrzött 27-es térbeli hibája 9,85 → 8,27 cm.
 - **SN56/003.** Az öttárcsás mérésben a 20-as térbeli hibája 10,59-ről 3,83 cm-re csökkent. A 24-esé 5,59-ről 7,26 cm-re nőtt. Az öt tárcsán kívül, külön vizsgált 27-es eltérése 47,68-ról 54,26 cm-re nőtt. A kis RMS nem terjeszthető ki a teljes felvételre további ellenőrzés nélkül.
-- **SN56/004.** A 15 tárcsapárból 11 távolsághibája javult. A térbeli távolsághibák RMS-e 11,40 → 6,11 cm, a 24–25 távolság hibája −16,75 → −9,58 cm. A 20–28 távolság hibája +0,06 → −2,78 cm. A 24-es tárcsa 10,03 cm-es egyedi hibája kissé meghaladja a 10 cm-es RMS-célt. A korábban is gyenge 26-os és a külön vizsgált, bizonytalan 27-es továbbra sem része a hatpontos ellenőrzésnek. [Páronkénti távolságok](Reference/Jeltarcsak/sn56_004_strain_distances.csv)
+- **SN56/004.** A 15 tárcsapárból 11 távolsághibája javult. A térbeli távolsághibák RMS-e 11,40 → 6,11 cm, a 24–25 távolság hibája −16,75 → −9,58 cm. A 20–28 távolság hibája +0,06 → −2,78 cm. A 24-es tárcsa 10,03 cm-es egyedi hibája kissé meghaladja a 10 cm-es RMS-célt. A korábban is gyenge 26-os és a külön vizsgált, bizonytalan 27-es továbbra sem része a hatpontos ellenőrzésnek. [Páronkénti távolságok](https://github.com/primuszp/CloudScope/blob/379918a1f7df083aee996931c179a3c7f99d89f6/Docs/Reference/Jeltarcsak/sn56_004_strain_distances.csv)
 
 ### Az eljárás
 

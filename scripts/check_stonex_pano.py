@@ -405,6 +405,8 @@ def main():
         default=Path(__file__).resolve().parents[1] / "Docs/Reference/StonexVideo/parameters.txt",
     )
     args = ap.parse_args()
+    if args.command == "audit" and not args.pose.is_file():
+        ap.error("Supply the calibrated parameters.txt with --pose (see Docs/Reference/README.md)")
     args.output.mkdir(exist_ok=True, parents=True)
     if args.command == "audit":
         diagnose(args.folders, np.loadtxt(args.pose), args.output)
