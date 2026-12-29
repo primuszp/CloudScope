@@ -9,8 +9,35 @@ internal static class ProcessingChecks
 {
     public static void Run(Action<string, bool, string> check)
     {
+        PointData[] wall = [new() { Z = 1 }, new() { Y = 3 }, new() { Y = 3, Z = 2 }];
+        foreach (PointData[] sample in new PointData[][] { wall, [.. wall, new() { Y = 3, Z = 1 }], [.. wall, wall[1]] })
+        {
+            var mesh = SurfaceReconstruction.Build(sample, default, false, 3, 4, default, null);
+            check($"RECONSTRUCT resolves a vertical wall with {sample.Length} points ({sample.Distinct().Count()} distinct)",
+                mesh.Normals.All(n => Math.Abs(n.X) > .99999f), "");
+        }
+        var strip = (from x in Enumerable.Range(-4, 9) from y in Enumerable.Range(-2, 5)
+            select new PointData { X = x, Y = y * .0001f, Z = y * .0002f }).ToArray();
+        var stripMesh = SurfaceReconstruction.Build(strip, default, false, 44, 0, default, null);
+        var expectedNormal = Vector3.Normalize(new Vector3(0, -2, 1));
+        check("RECONSTRUCT preserves the plane normal on a thin scan strip",
+            stripMesh.Normals.All(n => Vector3.Cross(n, expectedNormal).Length < 1e-5f && n.Length > .99999f), "");
+
         PointData[] points = (from y in Enumerable.Range(0, 8) from x in Enumerable.Range(0, 8)
             select new PointData { X = x, Y = y, Z = 0 }).ToArray();
+        foreach (bool tilted in new[] { false, true })
+        {
+            var sample = points.Select(p => new PointData { X = p.X, Y = p.Y, Z = tilted ? p.X / 8 - p.Y / 16 : 0 }).ToArray();
+            var grid = SurfaceReconstruction.Build(sample, default, false, 8, 1.5f, default, null);
+            double area = 0;
+            for (int i = 0; i < grid.Indices.Length; i += 3)
+            {
+                var a = grid.Vertices[grid.Indices[i]];
+                area += Math.Abs(Vector3.Cross(grid.Vertices[grid.Indices[i + 1]] - a, grid.Vertices[grid.Indices[i + 2]] - a).Z) / 2;
+            }
+            check($"RECONSTRUCT covers each regular grid cell once (tilted={tilted})",
+                area == 49 && grid.Indices.Length == 49 * 6, $"area {area}, triangles {grid.Indices.Length / 3}");
+        }
         using var stop = new CancellationTokenSource();
         stop.Cancel();
         bool groundStopped = false, treeStopped = false;

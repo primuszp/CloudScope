@@ -286,14 +286,15 @@ namespace CloudScope.Selection
         private sealed class CylinderSelectionQuery : IPointSelectionQuery
         {
             private readonly float _cx, _cy, _cz;
-            private readonly float _ax, _ay, _az;
-            private readonly float _r2, _halfHeight;
+            private readonly Vector3d _axis;
+            private readonly double _r2;
+            private readonly float _halfHeight;
 
             public CylinderSelectionQuery(Vector3 center, Vector3 axis, float radius, float halfHeight)
             {
                 _cx = center.X; _cy = center.Y; _cz = center.Z;
-                _ax = axis.X; _ay = axis.Y; _az = axis.Z;
-                _r2 = radius * radius;
+                _axis = ((Vector3d)axis).Normalized();
+                _r2 = (double)radius * radius;
                 _halfHeight = halfHeight;
             }
 
@@ -305,26 +306,21 @@ namespace CloudScope.Selection
             /// </summary>
             public void GetBounds(out Vector3 min, out Vector3 max)
             {
-                float radius = MathF.Sqrt(_r2);
-                float ex = MathF.Abs(_ax) * _halfHeight + radius * MathF.Sqrt(MathF.Max(0f, 1f - _ax * _ax));
-                float ey = MathF.Abs(_ay) * _halfHeight + radius * MathF.Sqrt(MathF.Max(0f, 1f - _ay * _ay));
-                float ez = MathF.Abs(_az) * _halfHeight + radius * MathF.Sqrt(MathF.Max(0f, 1f - _az * _az));
+                float Extent(double a, double b, double c) =>
+                    (float)(Math.Abs(a) * _halfHeight + Math.Sqrt(_r2 * (b * b + c * c)));
                 var center = new Vector3(_cx, _cy, _cz);
-                var extent = new Vector3(ex, ey, ez);
+                var extent = new Vector3(Extent(_axis.X, _axis.Y, _axis.Z),
+                    Extent(_axis.Y, _axis.X, _axis.Z), Extent(_axis.Z, _axis.X, _axis.Y));
                 min = center - extent;
                 max = center + extent;
             }
 
             public bool Contains(float x, float y, float z)
             {
-                float dx = x - _cx;
-                float dy = y - _cy;
-                float dz = z - _cz;
-
-                float h = dx * _ax + dy * _ay + dz * _az;
-                if (MathF.Abs(h) > _halfHeight) return false;
-
-                return dx * dx + dy * dy + dz * dz - h * h <= _r2;
+                Vector3d delta = new((double)x - _cx, (double)y - _cy, (double)z - _cz);
+                if (Math.Abs(Vector3d.Dot(delta, _axis)) > _halfHeight) return false;
+                // A cross product preserves the radial distance even on a long, thin cylinder.
+                return Vector3d.Cross(delta, _axis).LengthSquared <= _r2;
             }
 
             public IReadOnlyList<int> Resolve(PointData[] points, CancellationToken cancellationToken = default)

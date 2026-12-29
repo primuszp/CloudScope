@@ -171,21 +171,22 @@ namespace CloudScope.Selection
 
         private sealed class SphereSelectionQuery : IPointSelectionQuery
         {
-            private readonly float _cx, _cy, _cz, _r2;
+            private readonly float _cx, _cy, _cz;
+            private readonly double _r2;
 
             public SphereSelectionQuery(Vector3 center, float radius)
             {
                 _cx = center.X;
                 _cy = center.Y;
                 _cz = center.Z;
-                _r2 = radius * radius;
+                _r2 = (double)radius * radius;
             }
 
             public bool IsEmpty => _r2 < 1e-8f;
 
             public void GetBounds(out Vector3 min, out Vector3 max)
             {
-                float radius = MathF.Sqrt(_r2);
+                float radius = (float)Math.Sqrt(_r2);
                 var center = new Vector3(_cx, _cy, _cz);
                 min = center - new Vector3(radius);
                 max = center + new Vector3(radius);
@@ -193,9 +194,9 @@ namespace CloudScope.Selection
 
             public bool Contains(float x, float y, float z)
             {
-                float dx = x - _cx;
-                float dy = y - _cy;
-                float dz = z - _cz;
+                double dx = (double)x - _cx;
+                double dy = (double)y - _cy;
+                double dz = (double)z - _cz;
                 return dx * dx + dy * dy + dz * dz <= _r2;
             }
 

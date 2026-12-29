@@ -11,13 +11,19 @@ dotnet run --project Source/CloudScope.CommandChecks -c Release -- \
 
 A natív próba során:
 
-1. `OPEN "/absolute/native-test/native-survey.laz" 0`; várjuk meg a 8529 pont megjelenését.
+1. Az `OPEN "/absolute/native-test/native-survey.laz" 0` után várjuk meg, hogy az aktív forrás neve `native-survey.laz` legyen, és 8529 pont jelenjen meg. A pontszám önmagában nem különbözteti meg a két fájlformátumot.
 2. Analyze → Distance; adjunk nevet, majd két tényleges pontot az egérrel. Area XY esetén legalább három pont után Close zárja a határt. Escape nem hagy félkész mérést.
 3. Terrain TIN → Ground → 0.25 → 1. Egy folytató kérdésre egy választ adjunk. A teljes `TIN Ground 0.25 1` parancs egy üres parancssorból is kiadható. Az eredmény 6561 hely és 12 800 háromszög.
 4. Section gomb → két egérpont → 1.6 szélesség. A terv- és szelvénynézet együtt jelenik meg. Rename után készítsünk második szelvényt; az objektumlistán dupla kattintással aktiválható a korábbi.
 5. `MEASURE Export Csv/Dxf`, `XSECTION Export Csv/Dxf`, `EXPORTOBJ` ellenőrizhető fájlt hoz létre. Adott fájlútvonal esetén a parancs közvetlenül exportál, interaktív útvonalmegadásnál a natív fájlválasztó nyílik meg.
 6. `SAVEPROJECT`, majd RESET és OPENPROJECT után a két mérésnek, mindkét szelvénynek, az aktív szelvénynek, a kameráknak és a 12 800 lapos felületnek vissza kell állnia. A mentett címben nincs módosítást jelző csillag.
 7. Négy nézetben külön orbitálás/nagyítás, Escape, kijelölés és undo/redo; a natív bevitel és a grafikus rajzolás különböző réteg az ellenőrzésben.
+
+### A törzsek és a csomag ellenőrzése
+
+A próbaadat friss megnyitása után futtassuk a `TREESEG -2.4,0,-2.4` parancsot. A befejezést követően a `SAVELABELS Json /absolute/native-test/left.json` fájlban a Tree címke pontosan a 6561–7544 közötti forrásindexeket kapja. Az `UNDO 1` után a `TREESEG 2.4,0,-2.4` eredménye a 7545–8528 tartomány. Az indexelés nullától indul, a két végpont mindkét esetben beletartozik a tartományba. Egyik törzsre sem kerülhet 2-es osztályú talajpont.
+
+A macOS-csomagot külön telepített .NET 11 nélkül is ellenőrizzük. A `Contents/MacOS` könyvtárban a `CloudScope.Avalonia` mellett kell lennie a `libcloudscope_laz.dylib` fájlnak. Az `INDEX "/absolute/native-test/native-survey.laz" "/absolute/native-test/new-store" Source Build` parancshoz üres célmappát válasszunk. A befejezés után az `OPENSTORE "/absolute/native-test/new-store"` 8529 pontot ad. A `--diagnostics` csak a kijelző készenlétét vizsgálja.
 
 ## Megfigyelt eredmény, 2026-11-06
 

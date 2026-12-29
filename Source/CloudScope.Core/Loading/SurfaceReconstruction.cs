@@ -99,12 +99,8 @@ public static class SurfaceReconstruction
                 if (gap < 0) gap += 2 * Math.PI;
                 if (gap > Math.PI / 2 || b == c || Difference(vertices[b], vertices[c]).LengthSquared > maxSquared) continue;
                 Vector3d cross = Vector3d.Cross(Difference(vertices[b], vertices[i]), Difference(vertices[c], vertices[i]));
-                // The reference can emit zero-area faces for duplicates/collinear points.
-                // Keep its topology for valid triangles but never publish such faces.
                 if (cross.LengthSquared == 0) continue;
-                int a0 = Math.Min(i, Math.Min(b, c)), a2 = Math.Max(i, Math.Max(b, c));
-                int a1 = (int)((long)i + b + c - a0 - a2);
-                if (!keys.Add((a0, a1, a2))) continue;
+                if (!keys.Add(FaceKey(i, b, c))) continue;
                 faces.Add(i);
                 if (Vector3d.Dot(cross, nd) >= 0) { faces.Add(b); faces.Add(c); }
                 else { faces.Add(c); faces.Add(b); }
@@ -112,15 +108,57 @@ public static class SurfaceReconstruction
         }
         cancellation.ThrowIfCancellationRequested();
         if (faces.Count == 0) throw new InvalidOperationException("No triangles found; increase the neighbor count or maximum edge length.");
+        if (faces.Count >= 12) RemoveCrossingDiagonals(vertices, faces, keys, cancellation);
         progress?.Report(100);
         return new SurfaceMesh(vertices, faces.ToArray(), origin.X, origin.Y, origin.Z) { Normals = normals, Colors = colors };
     }
 
     private static Vector3d Difference(Vector3 a, Vector3 b) => new((double)a.X - b.X, (double)a.Y - b.Y, (double)a.Z - b.Z);
 
+    private static (int, int, int) FaceKey(int a, int b, int c)
+    {
+        int first = Math.Min(a, Math.Min(b, c)), last = Math.Max(a, Math.Max(b, c));
+        return (first, (int)((long)a + b + c - first - last), last);
+    }
+
+    // Fans from opposite corners of a regular cell can produce both triangulations.
+    // Only remove the longer diagonal when all four faces of an exact parallelogram exist.
+    private static void RemoveCrossingDiagonals(Vector3[] vertices, List<int> faces,
+        HashSet<(int, int, int)> keys, CancellationToken cancellation)
+    {
+        var sites = new Dictionary<Vector3d, int>(vertices.Length);
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+            sites.TryAdd((Vector3d)vertices[i], i);
+        }
+        int write = 0;
+        for (int i = 0; i < faces.Count; i += 3)
+        {
+            if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+            int a = faces[i], b = faces[i + 1], c = faces[i + 2];
+            double ab = Difference(vertices[a], vertices[b]).LengthSquared;
+            double bc = Difference(vertices[b], vertices[c]).LengthSquared;
+            double ca = Difference(vertices[c], vertices[a]).LengthSquared;
+            if (bc > ab && bc >= ca) (a, b, c) = (b, c, a);
+            else if (ca > ab) (a, b, c) = (c, a, b);
+            var opposite = (Vector3d)vertices[a] + Difference(vertices[b], vertices[c]);
+            if (sites.TryGetValue(opposite, out int d) && keys.Contains(FaceKey(a, b, d)) &&
+                keys.Contains(FaceKey(a, c, d)) && keys.Contains(FaceKey(b, c, d)))
+            {
+                double diagonal = Math.Max(ab, Math.Max(bc, ca));
+                double other = Difference(vertices[c], vertices[d]).LengthSquared;
+                if (diagonal > other || diagonal == other && Math.Min(a, b) > Math.Min(c, d)) continue;
+            }
+            faces[write++] = faces[i];
+            faces[write++] = faces[i + 1];
+            faces[write++] = faces[i + 2];
+        }
+        faces.RemoveRange(write, faces.Count - write);
+    }
+
     private static Vector3 Normal(Vector3[] points, int index, int[] neighbors)
     {
-        if (neighbors.Length < 3) return Vector3.UnitZ; // Reference's up fallback mapped to CloudScope.
         Vector3d mean = Vector3d.Zero;
         foreach (int i in neighbors) mean += new Vector3d(points[i].X, points[i].Y, points[i].Z);
         mean /= neighbors.Length;
@@ -130,6 +168,21 @@ public static class SurfaceReconstruction
             Vector3d d = new Vector3d(points[i].X, points[i].Y, points[i].Z) - mean;
             xx += d.X * d.X; xy += d.X * d.Y; xz += d.X * d.Z;
             yy += d.Y * d.Y; yz += d.Y * d.Z; zz += d.Z * d.Z;
+        }
+        // A line of neighbours still defines a plane with an off-line query point.
+        double trace = xx + yy + zz;
+        if (neighbors.Length == 2 || xx * yy + xx * zz + yy * zz - xy * xy - xz * xz - yz * yz <= 1e-15 * trace * trace)
+        {
+            Vector3d farthest = Difference(points[neighbors[^1]], points[index]);
+            Vector3d n = default;
+            foreach (int i in neighbors)
+            {
+                var candidate = Vector3d.Cross(farthest, Difference(points[i], points[index]));
+                if (candidate.LengthSquared > n.LengthSquared) n = candidate;
+            }
+            if (n.LengthSquared == 0) return Vector3.UnitZ;
+            if (n.Z < 0 || n.Z == 0 && (n.Y < 0 || n.Y == 0 && n.X < 0)) n = -n;
+            return (Vector3)n.Normalized();
         }
         Vector3d normal = SmallestEigenvector(xx, xy, xz, yy, yz, zz);
         Vector3d fromMean = new Vector3d(points[index].X, points[index].Y, points[index].Z) - mean;
@@ -153,14 +206,31 @@ public static class SurfaceReconstruction
         double a = sx / scale, b = xy / scale, c = xz / scale, d = sy / scale, e = yz / scale, f = sz / scale;
         double determinant = a * (d * f - e * e) - b * (b * f - e * c) + c * (b * e - d * c);
         double angle = Math.Acos(Math.Clamp(determinant / 2, -1, 1)) / 3;
-        double eigenvalue = center + 2 * scale * Math.Cos(angle + 2 * Math.PI / 3);
+        // When the two smaller roots coalesce, resolve the dominant axis first
+        // and diagonalize the covariance in its perpendicular plane.
+        bool closePair = determinant > 2 - 1e-8;
+        double eigenvalue = center + 2 * scale * Math.Cos(closePair ? angle : angle + 2 * Math.PI / 3);
         Vector3d r0 = new(xx - eigenvalue, xy, xz), r1 = new(xy, yy - eigenvalue, yz), r2 = new(xz, yz, zz - eigenvalue);
         Vector3d vector = Vector3d.Cross(r0, r1);
         Vector3d alternative = Vector3d.Cross(r1, r2);
         if (alternative.LengthSquared > vector.LengthSquared) vector = alternative;
         alternative = Vector3d.Cross(r0, r2);
         if (alternative.LengthSquared > vector.LengthSquared) vector = alternative;
-        return vector.Length < 1e-12 ? Vector3d.UnitZ : vector.Normalized();
+        if (vector.Length < 1e-12) return Vector3d.UnitZ;
+        vector.Normalize();
+        if (!closePair) return vector;
+
+        var u = Vector3d.Cross(vector, Math.Abs(vector.X) < .9 ? Vector3d.UnitX : Vector3d.UnitY).Normalized();
+        var v = Vector3d.Cross(vector, u);
+        var covariance = new Matrix3d(xx, xy, xz, xy, yy, yz, xz, yz, zz);
+        var cu = Vector3d.TransformColumn(covariance, u);
+        var cv = Vector3d.TransformColumn(covariance, v);
+        double difference = Vector3d.Dot(v, cv) - Vector3d.Dot(u, cu);
+        double coupling = 2 * Vector3d.Dot(u, cv);
+        double gap = Math.Sqrt(difference * difference + coupling * coupling);
+        if (gap < 1e-15) return Vector3d.UnitZ;
+        return (difference >= 0 ? (gap + difference) * u - coupling * v
+                                : (gap - difference) * v - coupling * u).Normalized();
     }
 
 }

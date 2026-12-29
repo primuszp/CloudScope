@@ -21,7 +21,7 @@ open artifacts/macos/CloudScope.app
 artifacts/macos/CloudScope.app/Contents/MacOS/CloudScope.Avalonia --diagnostics
 ```
 
-The local development bundle requires the installed .NET 11 runtime and is not notarized. `--diagnostics` runs without opening a window and reports active display/DisplayLink readiness (exit 0 when ready, 2 otherwise). If native startup reports RenderTimer error `-6661`, unlock/wake the graphical session and retry. A locked session can expose no active displays even when a main-display id exists.
+The locally signed development bundle includes the .NET 11 runtime and the native LASzip decoder. It has no Apple notarization. `--diagnostics` runs without opening a window and reports active display/DisplayLink readiness (exit 0 when ready, 2 otherwise). If native startup reports RenderTimer error `-6661`, unlock/wake the graphical session and retry. A locked session can expose no active displays even when a main-display id exists.
 
 The Avalonia embedded viewport supports Windows and macOS. The standalone OpenTK viewer is also available:
 

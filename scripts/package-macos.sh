@@ -20,12 +20,13 @@ trap 'rm -rf "$staging"' EXIT
 app_bundle="$staging/CloudScope.app"
 mkdir -p "$app_bundle/Contents/MacOS"
 dotnet publish "$repo_root/Source/CloudScope.Avalonia/CloudScope.Avalonia.csproj" \
-  -c Release -r "$runtime_id" --self-contained false --artifacts-path "$staging/build" \
-  -p:SelfContained=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -c Release -r "$runtime_id" --self-contained true --artifacts-path "$staging/build" \
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
   -p:DebugType=None -o "$staging/publish"
-# The single-file host contains its managed/native dependencies. Keep auxiliary
-# project-reference metadata as resources, rather than unsigned code in MacOS.
+# The custom LASzip decoder is published separately. DllImport searches beside
+# the executable, so keep it there when moving the remaining files to Resources.
 mv "$staging/publish/CloudScope.Avalonia" "$app_bundle/Contents/MacOS/"
+mv "$staging/publish/libcloudscope_laz.dylib" "$app_bundle/Contents/MacOS/"
 mv "$staging/publish" "$app_bundle/Contents/Resources"
 cp "$repo_root/Source/CloudScope.Avalonia/Assets/Info.plist" "$app_bundle/Contents/Info.plist"
 plutil -lint "$app_bundle/Contents/Info.plist"

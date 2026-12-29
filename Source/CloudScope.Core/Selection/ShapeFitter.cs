@@ -13,79 +13,74 @@ namespace CloudScope.Selection
     {
         public static void FitBox(IReadOnlyList<Vector3> points, out Vector3 center, out Vector3 halfExtents, out Quaternion rotation)
         {
-            float angle = PrincipalYaw(points);
-            Vector3 axisX = new(MathF.Cos(angle), MathF.Sin(angle), 0f);
-            Vector3 axisY = new(-MathF.Sin(angle), MathF.Cos(angle), 0f);
-            Vector3 axisZ = Vector3.UnitZ;
-
-            float minX = float.MaxValue, maxX = float.MinValue;
-            float minY = float.MaxValue, maxY = float.MinValue;
-            float minZ = float.MaxValue, maxZ = float.MinValue;
+            Vector3 origin = Centroid(points);
+            rotation = Quaternion.FromAxisAngle(Vector3.UnitZ, PrincipalYaw(points, origin));
+            Matrix3 local = Matrix3.CreateFromQuaternion(rotation);
+            Vector3 min = new(float.MaxValue), max = new(float.MinValue);
             foreach (Vector3 p in points)
             {
-                float px = Vector3.Dot(p, axisX);
-                float py = Vector3.Dot(p, axisY);
-                float pz = p.Z;
-                if (px < minX) minX = px; if (px > maxX) maxX = px;
-                if (py < minY) minY = py; if (py > maxY) maxY = py;
-                if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
+                Vector3 v = local * (p - origin);
+                min = Vector3.ComponentMin(min, v);
+                max = Vector3.ComponentMax(max, v);
             }
 
-            float cx = (minX + maxX) * 0.5f, cy = (minY + maxY) * 0.5f, cz = (minZ + maxZ) * 0.5f;
-            center = axisX * cx + axisY * cy + axisZ * cz;
-            halfExtents = new Vector3(
-                MathF.Max((maxX - minX) * 0.5f, 0.01f),
-                MathF.Max((maxY - minY) * 0.5f, 0.01f),
-                MathF.Max((maxZ - minZ) * 0.5f, 0.01f));
-
-            // Same convention as BoxSelectionTool: CreateFromQuaternion(rotation) maps world→local.
-            var rotMat = new Matrix3(axisX, axisY, axisZ);
-            rotation = Quaternion.FromMatrix(Matrix3.Transpose(rotMat));
-            rotation.Normalize();
+            center = origin + Matrix3.Transpose(local) * ((min + max) * 0.5f);
+            // Bound against the rounded center and rotation used by the selection query.
+            halfExtents = new Vector3(0.01f);
+            foreach (Vector3 p in points)
+            {
+                Vector3 v = local * (p - center);
+                halfExtents = Vector3.ComponentMax(halfExtents, Vector3.ComponentMax(v, -v));
+            }
         }
 
         public static void FitSphere(IReadOnlyList<Vector3> points, out Vector3 center, out float radius)
         {
             center = Centroid(points);
-            float maxSq = 0f;
+            double maxSq = 0;
             foreach (Vector3 p in points)
             {
-                float d = (p - center).LengthSquared;
-                if (d > maxSq) maxSq = d;
+                double x = (double)p.X - center.X, y = (double)p.Y - center.Y, z = (double)p.Z - center.Z;
+                maxSq = Math.Max(maxSq, x * x + y * y + z * z);
             }
-            radius = MathF.Max(MathF.Sqrt(maxSq), 0.01f);
+            radius = EnclosingExtent(Math.Sqrt(maxSq));
         }
 
         public static void FitCylinder(IReadOnlyList<Vector3> points, out Vector3 center, out float radius, out float halfHeight)
         {
             Vector3 centroid = Centroid(points);
-            float minZ = float.MaxValue, maxZ = float.MinValue, maxRsq = 0f;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            double maxRsq = 0;
             foreach (Vector3 p in points)
             {
                 if (p.Z < minZ) minZ = p.Z; if (p.Z > maxZ) maxZ = p.Z;
-                float dx = p.X - centroid.X, dy = p.Y - centroid.Y;
-                float r = dx * dx + dy * dy;
-                if (r > maxRsq) maxRsq = r;
+                double dx = (double)p.X - centroid.X, dy = (double)p.Y - centroid.Y;
+                maxRsq = Math.Max(maxRsq, dx * dx + dy * dy);
             }
 
             center = new Vector3(centroid.X, centroid.Y, (minZ + maxZ) * 0.5f);
-            radius = MathF.Max(MathF.Sqrt(maxRsq), 0.01f);
-            halfHeight = MathF.Max((maxZ - minZ) * 0.5f, 0.01f);
+            radius = EnclosingExtent(Math.Sqrt(maxRsq));
+            halfHeight = EnclosingExtent(Math.Max((double)maxZ - center.Z, (double)center.Z - minZ));
+        }
+
+        private static float EnclosingExtent(double length)
+        {
+            float extent = MathF.Max((float)length, 0.01f);
+            return extent < length ? MathF.BitIncrement(extent) : extent;
         }
 
         private static Vector3 Centroid(IReadOnlyList<Vector3> points)
         {
-            Vector3 sum = Vector3.Zero;
-            foreach (Vector3 p in points) sum += p;
-            return points.Count > 0 ? sum / points.Count : Vector3.Zero;
+            Vector3d sum = Vector3d.Zero;
+            foreach (Vector3 p in points) sum += (Vector3d)p;
+            return points.Count > 0 ? (Vector3)(sum / points.Count) : Vector3.Zero;
         }
 
         // Yaw of the dominant XY direction via the 2×2 covariance eigenvector.
-        private static float PrincipalYaw(IReadOnlyList<Vector3> points)
+        private static float PrincipalYaw(IReadOnlyList<Vector3> points, Vector3 c)
         {
             if (points.Count < 3) return 0f;
 
-            Vector3 c = Centroid(points);
             double cxx = 0, cxy = 0, cyy = 0;
             foreach (Vector3 p in points)
             {
@@ -96,7 +91,7 @@ namespace CloudScope.Selection
             if (Math.Abs(cxy) < 1e-9 && Math.Abs(cxx - cyy) < 1e-9)
                 return 0f;
 
-            return 0.5f * MathF.Atan2(2f * (float)cxy, (float)(cxx - cyy));
+            return (float)(0.5 * Math.Atan2(2 * cxy, cxx - cyy));
         }
     }
 }

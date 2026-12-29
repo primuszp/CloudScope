@@ -388,7 +388,8 @@ namespace CloudScope.Selection
                 float ey = MathF.Abs(_r01) * _hx + MathF.Abs(_r11) * _hy + MathF.Abs(_r21) * _hz;
                 float ez = MathF.Abs(_r02) * _hx + MathF.Abs(_r12) * _hy + MathF.Abs(_r22) * _hz;
                 var center = new Vector3(_cx, _cy, _cz);
-                var extent = new Vector3(ex, ey, ez);
+                // Allow for rounding in the forward and inverse float rotations. Contains is definitive.
+                var extent = new Vector3(ex, ey, ez) * 1.000001f;
                 min = center - extent;
                 max = center + extent;
             }

@@ -92,9 +92,9 @@ public sealed partial class ViewerController
             for (int i = 0; i < data.LoadedCount; i++)
             {
                 if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
-                int index = i;
-                var p = data.SourcePoints[index];
-                if (query.Contains(p.X, p.Y, p.Z)) yield return new(-1, index, new(p.X, p.Y, p.Z), p.X + origin.X, p.Y + origin.Y, p.Z + origin.Z);
+                var p = data.SourcePoints[i];
+                if (query.Contains(p.X, p.Y, p.Z))
+                    yield return new(-1, i, new(p.X, p.Y, p.Z), p.X + origin.X, p.Y + origin.Y, data.Attributes.Z[i]);
             }
         }
         else

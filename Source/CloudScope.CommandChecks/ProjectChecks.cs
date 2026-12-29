@@ -133,6 +133,7 @@ internal static class ProjectChecks
             Cancellation(directory, check);
             GpuFailure(directory, check);
             Relocation(directory, check);
+            LegacyColorScale(directory, check);
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
@@ -239,6 +240,30 @@ internal static class ProjectChecks
         try { viewer.OpenPointTileStore(Path.Combine(directory, "store a")); } catch (IOException) { }
         check("Store upload failure preserves the open document and its drawing history",
             ProjectFile.Serialize(viewer.CaptureProject()) == before && viewer.UndoHistory.CanUndo, "");
+    }
+
+    private static void LegacyColorScale(string directory, Action<string, bool, string> check)
+    {
+        string source = Path.Combine(directory, "dim.ply"), path = Path.Combine(directory, "dim.cloudscope");
+        const string point = "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n" +
+            "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n0 0 0 1 0 0\n";
+        File.WriteAllText(source, point);
+        using var viewer = NewViewer();
+        viewer.OpenPlyPointCloud(source); Pump(viewer, () => viewer.LoadProgress < 0);
+        var state = viewer.CaptureProject();
+        var legacy = CloudScope.Loading.PlyPointCloudLoader.Load(source);
+        legacy.Points[0].R = 1; // Older loaders treated a maximum byte of 1 as full brightness.
+        var saved = state.Source! with { ColorScale = 1, PayloadSha256 = legacy.ToDataset().SourcePayloadSha256 };
+        ProjectFile.Save(path, state with { Source = saved }, null, null);
+        using var restored = NewViewer();
+        restored.OpenProject(path); Pump(restored, () => restored.LoadProgress < 0);
+        check("Legacy project RGB is verified at the saved scale and reopened at the corrected scale",
+            restored.CaptureProject().Source == state.Source && !restored.HasUnsavedProject, "");
+        File.WriteAllText(source, point.Replace("0 0 0 1 0 0", "0 0 0 0 1 0"));
+        string? error = null;
+        restored.BackgroundMessage += text => error = text;
+        restored.OpenProject(path); Pump(restored, () => restored.LoadProgress < 0);
+        check("Legacy RGB correction still rejects a changed channel", error?.Contains("payload") == true, error ?? "");
     }
 
     private static void Relocation(string directory, Action<string, bool, string> check)

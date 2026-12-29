@@ -95,7 +95,7 @@ internal sealed class PointSpatialIndex
 
     internal int NearestIndex(Vector3 query, float radius)
     {
-        float bestDistance = radius * radius;
+        double bestDistance = (double)radius * radius;
         int best = -1;
         Search(0, _order.Length, 0);
         return best;
@@ -106,14 +106,15 @@ internal sealed class PointSpatialIndex
             int middle = start + (end - start) / 2;
             int candidate = _order[middle];
             Vector3 location = _points[candidate];
-            float distance = (location - query).LengthSquared;
+            double dx = (double)location.X - query.X, dy = (double)location.Y - query.Y, dz = (double)location.Z - query.Z;
+            double distance = dx * dx + dy * dy + dz * dz;
             if (distance < bestDistance)
             {
                 bestDistance = distance;
                 best = candidate;
             }
 
-            float split = query[axis] - location[axis];
+            double split = query[axis] - (double)location[axis];
             int nextAxis = (axis + 1) % 3;
             if (split <= 0)
             {

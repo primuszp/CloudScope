@@ -5,6 +5,8 @@ using CloudScope.Commands;
 using CloudScope.Measurements;
 using CloudScope.Projects;
 using CloudScope.Sections;
+using CloudScope.Selection;
+using CloudScope.Spatial;
 using CloudScope.Ui;
 using OpenTK.Mathematics;
 
@@ -12,6 +14,7 @@ internal static class EngineeringChecks
 {
     public static void Run(Action<string, bool, string> check)
     {
+        CheckGeometry(check);
         var slab = new SectionPointQuery(new(1, "Offset", new(10, 5, 0), new(14, 5, 0), 2));
         PointData[] points = [new() { X = 10, Y = 4, Z = -5 }, new() { X = 12, Y = 5, Z = 7 }, new() { X = 15, Y = 5 }];
         var unclipped = new SectionSelectionQuery(slab, SectionClip.None);
@@ -45,6 +48,12 @@ internal static class EngineeringChecks
         Directory.CreateDirectory(directory);
         try
         {
+            string projected = Path.Combine(directory, "diagonal.csv");
+            EngineeringExport.Section(projected, EngineeringExportFormat.Csv, diagonal,
+                [new(0, 0, diagonal.End, -1, 4, 0)]);
+            check("Section end exports at its baseline length with zero lateral offset",
+                File.ReadAllLines(projected)[1].Contains(",5,0,0,-1,4,0"), "");
+
             using var viewer = new ViewerController(1280, 720, new HeadlessBackend()); viewer.Load();
             viewer.LoadPointCloud([new() { X = 0, Z = 1 }, new() { X = 1, Z = 2 }, new() { X = 2, Z = 4 }, new() { X = 1, Y = 2, Z = 9 }], 10);
             var commands = new ViewerCommandDispatcher(viewer);
@@ -105,8 +114,72 @@ internal static class EngineeringChecks
             }
             var upgraded = ProjectFile.Read(legacy).State;
             check("Legacy v1 project migrates its single section without losing source data", upgraded.Version == 3 && upgraded.Sections.Length == 1 && upgraded.Measurements.Length == 0 && upgraded.Source == saved.Source, "");
+
+            string xyz = Path.Combine(directory, "heights.xyz");
+            File.WriteAllText(xyz, "0 0 0.1\n2 0 1000\n");
+            viewer.LoadPointCloud(CloudScope.Loading.XyzPointCloudLoader.Load(xyz).ToDataset());
+            viewer.CreateCrossSection(new(-1, 0, 0), new(1, 0, 0), 1);
+            viewer.ExportCrossSection(sectionCsv, EngineeringExportFormat.Csv);
+            Pump(viewer, () => viewer.ProcessingProgress < 0);
+            var first = File.ReadAllLines(sectionCsv)[1];
+            check("Section elevation and world Z preserve the source double", first.EndsWith(",0.1,0,0,0,0.1"), first);
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private static void CheckGeometry(Action<string, bool, string> check)
+    {
+        var index = new PointSpatialIndex([new(1, 0, 0), new(1, .0001f, 0)]);
+        check("Radius search distinguishes squared distances that round to the same float",
+            index.NearestIndex(Vector3.Zero, 2) == 0, "");
+
+        Vector3[] corners = [new(-3, -5, 1), new(-5, -3, 1), new(3, 5, 3), new(5, 3, 3)];
+        var points = corners.Select(p => new PointData { X = p.X, Y = p.Y, Z = p.Z }).ToArray();
+        ShapeFitter.FitBox(corners, out var center, out var half, out var rotation);
+        var box = new BoxSelectionTool { Center = center, HalfExtents = half, Rotation = rotation };
+        check("Rotated box encloses its four defining corners", box.CreateQuery().Resolve(points).Count == 4, "");
+        Vector3[] rotated = [new(-7, -17, 0), new(13, 13, 0), new(-13, -13, 0), new(7, 17, 0)];
+        ShapeFitter.FitBox(rotated, out center, out box.HalfExtents, out rotation);
+        box.Center = center; box.Rotation = rotation;
+        check("Rotated world bounds retain all fitted corners",
+            box.CreateQuery().Resolve(rotated.Select(p => new PointData { X = p.X, Y = p.Y }).ToArray()).Count == 4, "");
+        var origin = new Vector3(1_000_000, 2_000_000, 0);
+        var survey = Enumerable.Range(0, 10_000).Select(i => origin + corners[i % 4]).ToArray();
+        ShapeFitter.FitBox(survey, out center, out half, out _);
+        ShapeFitter.FitSphere(survey, out var sphereCenter, out var radius);
+        check("Survey translation preserves the principal axes and fitted centroid",
+            center == origin + 2 * Vector3.UnitZ && center == sphereCenter
+            && Math.Abs(half.X - Math.Sqrt(32)) < 1e-5 && Math.Abs(half.Y - Math.Sqrt(2)) < 1e-5
+            && Math.Abs(radius - Math.Sqrt(35)) < 1e-5, "");
+        ShapeFitter.FitSphere([new(1, 1, 0), new(-1, -1, 0)], out center, out radius);
+        var sphere = new SphereSelectionTool { Center = center, Radius = radius };
+        check("Fitted sphere retains its boundary when the square root rounds down",
+            sphere.CreateQuery().Contains(1, 1, 0), "");
+        var translated = new TranslatedSelectionQuery(
+            new SphereSelectionTool { Center = origin, Radius = 1 }.CreateQuery(), origin);
+        check("Layer bounds preserve points rounded onto the document boundary",
+            translated.Contains(1.01f, 0, 0) && translated.Resolve([new() { X = 1.01f }]).Count == 1, "");
+        ShapeFitter.FitCylinder(corners, out center, out radius, out float height);
+        var cylinder = new CylinderSelectionTool { Center = center, Radius = radius, HalfHeight = height };
+        check("Fitted cylinder retains its boundary points", cylinder.CreateQuery().Resolve(points).Count == 4, "");
+        float top = MathF.BitIncrement(1.5f);
+        ShapeFitter.FitCylinder([new(0, 0, -1.5f), new(0, 0, top)], out center, out radius, out height);
+        var caps = new CylinderSelectionTool { Center = center, Radius = radius, HalfHeight = height };
+        check("Rounding at the cylinder midpoint preserves both caps",
+            caps.CreateQuery().Resolve([new() { Z = -1.5f }, new() { Z = top }]).Count == 2, "");
+        var narrow = new CylinderSelectionTool { Radius = .1f, HalfHeight = 1000 }.CreateQuery();
+        check("Slender cylinder rejects points outside the rim at the far cap",
+            !narrow.Contains(.09f, .09f, 1000) && narrow.Contains(.09f, 0, 1000), "");
+
+        var diagonal = new SectionDefinition(1, "Diagonal", Vector3.Zero, new(1, 4, 0), 1);
+        check("Oblique section includes both baseline endpoints",
+            new SectionPointQuery(diagonal).Resolve([new(), new() { X = 1, Y = 4 }]).Count == 2, "");
+        var thin = new SectionDefinition(3, "Thin", new(53.023136f, 66.89566f, 0), new(28.562714f, 66.88629f, 0), .001f);
+        check("Thin section bounds retain both endpoints after projection",
+            thin.ToClip().IntersectsAabb(thin.Start, thin.Start) && thin.ToClip().IntersectsAabb(thin.End, thin.End), "");
+        var slab = new SectionDefinition(2, "Slab", Vector3.Zero, new(4, 4, 0), .1f).ToClip();
+        check("A cell separated from a diagonal slab along world X is culled",
+            !slab.IntersectsAabb(new(4.5f, 0, 0), new(5, 5, 1)), "");
     }
 
     private static void Pump(ViewerController viewer, Func<bool> done)

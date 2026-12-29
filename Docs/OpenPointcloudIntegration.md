@@ -56,7 +56,9 @@ Exchange checks cover all five point exports, PTX transforms/truncation, an inde
 
 ### Reconstruction adaptations
 
-The C# implementation expresses the reference numerical algorithm independently, without including the LGPL TypeScript source. It retains the angular fan topology and does not impose a two-faces-per-edge restriction. The exact spatial index and scale-normalized PCA are deliberate robustness corrections to the reference neighbourhood search and absolute eigenvector thresholds. Like the reference, the fan method can produce overlapping or nonmanifold faces; it is not a Delaunay triangulation or watertight mesher. We retain CloudScope's Z-up fallback, reject exactly zero-area triangles, and add cancellation checks inside long-running phases. The neighbor command accepts any integer >= 3. The old 200,000-point guard has been removed from both the algorithm and viewer command.
+The C# implementation expresses the reference numerical algorithm independently, without including the LGPL TypeScript source. It uses exact spatial queries and scale-normalized PCA. For collinear neighbours, the query point supplies the missing plane direction when it lies off the line. A fully collinear neighbourhood falls back to CloudScope's Z-up direction.
+
+The angular fans reject zero-area triangles. When all four faces of an exact parallelogram are present, reconstruction keeps just one diagonal to avoid double coverage on regular grids. Irregular samples can still produce overlapping or nonmanifold faces. Use TIN for a single-valued terrain surface. The neighbour count must be at least three. Reconstruction supports cancellation and has no fixed 200,000-point cutoff.
 
 ## Stonex surveys
 

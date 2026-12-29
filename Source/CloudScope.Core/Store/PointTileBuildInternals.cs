@@ -94,7 +94,7 @@ internal sealed class LasPointStream
         HasColor = header.HasRgb;
         _batch = new LasPoint[(int)Math.Min(reader.PreferredBatchPoints(1 << 18), Math.Max(1, reader.PointCount))];
         _raw = reader.IsCompressed ? Array.Empty<byte>() : new byte[checked(_batch.Length * header.PointDataRecordLength)];
-        _colorScale = 1f / 65535f;
+        _colorScale = HasColor ? PointCloudLoader.ByteRgb : PointCloudLoader.WideRgb;
         _zSpan = bounds.MaxZ - bounds.MinZ;
 
         (float Min, float Max)[] cube = bounds.RootCube();
@@ -128,8 +128,9 @@ internal sealed class LasPointStream
     {
         int wanted = Math.Min(destination.Length, _batch.Length);
         int read = _reader.ReadBatch(startIndex, _batch, wanted, _raw);
-        if (HasColor && startIndex == 0)
-            _colorScale = PointCloudLoader.DetectColorScale(_batch.AsSpan(0, read));
+        // The survey pass sees every channel before distribution writes any vertices.
+        if (_colorScale == PointCloudLoader.ByteRgb && PointCloudLoader.HasWideRgb(_batch.AsSpan(0, read)))
+            _colorScale = PointCloudLoader.WideRgb;
         for (int i = 0; i < read; i++)
         {
             destination[i] = Convert(_batch[i]);

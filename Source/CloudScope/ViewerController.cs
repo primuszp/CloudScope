@@ -905,7 +905,10 @@ namespace CloudScope
         }
         public string ExportSurfaceObj(string path)
         {
-            if (_document.Surface == null) return "Run RECONSTRUCT first.";
+            if (_surfaceOperation.IsRunning)
+                throw new InvalidOperationException("Wait for the current surface to finish before exporting.");
+            if (_document.Surface == null)
+                throw new InvalidOperationException("Run TIN or RECONSTRUCT before exporting a surface.");
             _document.ValidateExport(path);
             AtomicFile.Write(path, stream =>
             {

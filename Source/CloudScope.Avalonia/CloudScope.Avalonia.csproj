@@ -33,4 +33,11 @@
     <InternalsVisibleTo Include="CloudScope.UiChecks" />
   </ItemGroup>
 
+  <!-- The referenced viewer also has a standalone entry point. Only the Avalonia host starts here. -->
+  <Target Name="ExcludeStandaloneViewerConfig" AfterTargets="PrepareForBundle">
+    <ItemGroup>
+      <FilesToBundle Remove="@(FilesToBundle)" Condition="'%(FilesToBundle.RelativePath)' == 'CloudScope.runtimeconfig.json'" />
+    </ItemGroup>
+  </Target>
+
 </Project>

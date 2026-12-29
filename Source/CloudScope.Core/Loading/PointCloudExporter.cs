@@ -33,7 +33,7 @@ public static class PointCloudExporter
             if ((view & 4095) == 0) cancellation.ThrowIfCancellationRequested();
             int source = dataset.ViewToSource?[view] ?? view;
             PointData point = dataset.SourcePoints[source];
-            double x = point.X + dataset.OriginX, y = point.Y + dataset.OriginY, z = point.Z + dataset.OriginZ;
+            double x = point.X + dataset.OriginX, y = point.Y + dataset.OriginY, z = dataset.Attributes.Z[source];
             ushort intensity = dataset.Attributes.Intensity[source];
             byte cls = classification?.Invoke(source) ?? dataset.Attributes.Class[source];
             byte r = Channel(point.R), g = Channel(point.G), b = Channel(point.B);

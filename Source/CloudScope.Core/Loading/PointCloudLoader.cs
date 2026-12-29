@@ -5,7 +5,8 @@ namespace CloudScope.Loading
 {
     public static class PointCloudLoader
     {
-        private const int ColorSampleSize = 1000;
+        internal const float ByteRgb = 1f / byte.MaxValue;
+        internal const float WideRgb = 1f / ushort.MaxValue;
         private const int BatchSize = 1 << 17;
 
         public static LoadedPointCloud Load(LasReader reader, long maxPoints, IProgress<int>? progress = null, CancellationToken cancellation = default)
@@ -28,7 +29,7 @@ namespace CloudScope.Loading
             double cx = frame.X, cy = frame.Y, cz = frame.Z;
             double spanZ = hdr.MaxZ - hdr.MinZ;
 
-            float colorScale = 1.0f / 65535.0f;
+            float colorScale = hasColor ? ByteRgb : WideRgb;
             var batch = new LasPoint[(int)Math.Min(reader.PreferredBatchPoints(BatchSize), Math.Max(total, 1))];
             var rawBatch = reader.IsCompressed ? Array.Empty<byte>() : new byte[checked(batch.Length * hdr.PointDataRecordLength)];
 
@@ -41,8 +42,19 @@ namespace CloudScope.Loading
                 int read = reader.ReadBatch(loaded, batch, Math.Min(batch.Length, total - loaded), rawBatch);
                 if (read == 0) break;
 
-                if (hasColor && loaded == 0)
-                    colorScale = DetectColorScale(batch.AsSpan(0, read));
+                if (colorScale == ByteRgb && HasWideRgb(batch.AsSpan(0, read)))
+                {
+                    // A later batch can reveal the bit depth. Recover the exact earlier bytes.
+                    colorScale = WideRgb;
+                    for (int i = 0; i < loaded; i++)
+                    {
+                        if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                        ref var p = ref points[i];
+                        p.R = MathF.Round(p.R * 255) * WideRgb;
+                        p.G = MathF.Round(p.G * 255) * WideRgb;
+                        p.B = MathF.Round(p.B * 255) * WideRgb;
+                    }
+                }
 
                 for (int i = 0; i < read; i++)
                 {
@@ -64,21 +76,11 @@ namespace CloudScope.Loading
             return new LoadedPointCloud(points, loaded, frame.Radius, hasColor, colorScale, cx, cy, cz, attributes);
         }
 
-        internal static float DetectColorScale(ReadOnlySpan<LasPoint> sample)
+        internal static bool HasWideRgb(ReadOnlySpan<LasPoint> batch)
         {
-            int count = Math.Min(sample.Length, ColorSampleSize);
-            ushort max = 0;
-            for (int i = 0; i < count; i++)
-            {
-                ref readonly var pt = ref sample[i];
-                if (pt.R > max) max = pt.R;
-                if (pt.G > max) max = pt.G;
-                if (pt.B > max) max = pt.B;
-            }
-
-            return max > 0 && max <= 255
-                ? 1.0f / 255.0f
-                : 1.0f / 65535.0f;
+            foreach (ref readonly var p in batch)
+                if (p.R > 255 || p.G > 255 || p.B > 255) return true;
+            return false;
         }
 
         internal static void WritePoint(

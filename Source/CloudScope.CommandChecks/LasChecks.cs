@@ -67,6 +67,30 @@ internal static class LasChecks
                     stream.Read(0, stored) == 1 && resident.Points[0].R == 1 &&
                     stored[0].Vertex.R == 255 && stored[0].Attribute.R == 255, "");
             }
+            // A dim first batch cannot determine whether the LAS stores 8- or 16-bit RGB.
+            foreach (ushort last in new ushort[] { 255, 32768 })
+            {
+                const int count = (1 << 17) + 1;
+                var rgb = Fixture(2, 2, 26);
+                Array.Resize(ref rgb, 227 + count * 26);
+                BinaryPrimitives.WriteUInt32LittleEndian(rgb.AsSpan(107), count);
+                if (last > 255) rgb[227 + 20] = 255;
+                BinaryPrimitives.WriteUInt16LittleEndian(rgb.AsSpan(rgb.Length - 2), last);
+                File.WriteAllBytes(file, rgb);
+                using var reader = new LasReader(file);
+                var resident = PointCloudLoader.Load(reader, 0);
+                float firstRed = last > 255 ? 255f / 65535 : 0;
+                float lastBlue = last > 255 ? 32768f / 65535 : 1;
+                check($"LAS late RGB {last} uses one scale for the entire loaded cloud",
+                    Math.Abs(resident.Points[0].R - firstRed) < 1e-7 && Math.Abs(resident.Points[^1].B - lastBlue) < 1e-7,
+                    $"first R {resident.Points[0].R}, last B {resident.Points[^1].B}");
+                var stream = new LasPointStream(reader, CloudBounds.FromHeader(reader.Header));
+                var point = new StorePoint[1];
+                stream.ForEachBatch(PointTileBuildStage.Surveying, null, default, _ => { });
+                check($"LAS late RGB {last} keeps the surveyed scale on the distribution pass",
+                    stream.Read(0, point) == 1 && point[0].Vertex.R == (last > 255 ? 1 : 0)
+                    && stream.Read(count - 1, point) == 1 && point[0].Attribute.B == (last > 255 ? 128 : 255), "");
+            }
             foreach ((string name, Action<byte[]> mutate) in new (string, Action<byte[]>)[]
             {
                 ("signature", bytes => bytes[0] = 0),

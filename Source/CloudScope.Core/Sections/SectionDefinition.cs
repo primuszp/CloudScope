@@ -39,7 +39,15 @@ public readonly record struct SectionDefinition(
 
     public float Length => new Vector2(End.X - Start.X, End.Y - Start.Y).Length;
 
-    public SectionClip ToClip() => new(Center, Along, Normal, Length * 0.5f, Width * 0.5f, true);
+    public SectionClip ToClip()
+    {
+        Vector3 center = Center, along = Along, normal = Normal;
+        // The rounded midpoint and axes must still admit the two picked endpoints.
+        Vector3 start = Start - center, end = End - center;
+        float Extent(Vector3 axis, float half) => MathF.Max(half,
+            MathF.Max(MathF.Abs(Vector3.Dot(start, axis)), MathF.Abs(Vector3.Dot(end, axis))));
+        return new(center, along, normal, Extent(along, Length * 0.5f), Extent(normal, Width * 0.5f), true);
+    }
 }
 
 /// <summary>
@@ -66,10 +74,10 @@ public readonly record struct SectionClip(
     internal void GetBounds(out Vector3 min, out Vector3 max)
     {
         Vector3 along = Along * HalfLength, normal = Normal * HalfWidth;
-        // Preserve the outermost rounded corner for both the slab and clipped selection.
-        Vector3 a = Vector3.ComponentMax(along, -along), n = Vector3.ComponentMax(normal, -normal);
-        min = Vector3.ComponentMin(Center - (a + n), Center - a - n);
-        max = Vector3.ComponentMax(Center + (a + n), Center + a + n);
+        // Pad the broad phase for rounding in the forward and inverse float projections.
+        Vector3 extent = (Vector3.ComponentMax(along, -along) + Vector3.ComponentMax(normal, -normal)) * 1.000001f;
+        min = Center - extent;
+        max = Center + extent;
         min.Z = -float.MaxValue;
         max.Z = float.MaxValue;
     }
@@ -78,6 +86,9 @@ public readonly record struct SectionClip(
     public bool IntersectsAabb(Vector3 min, Vector3 max)
     {
         if (!Enabled) return true;
+        GetBounds(out var slabMin, out var slabMax);
+        if (min.X > slabMax.X || max.X < slabMin.X || min.Y > slabMax.Y || max.Y < slabMin.Y)
+            return false;
         Vector3 boxCenter = (min + max) * 0.5f;
         Vector3 half = (max - min) * 0.5f;
         Vector3 delta = boxCenter - Center;

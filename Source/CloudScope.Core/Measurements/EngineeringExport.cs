@@ -62,12 +62,15 @@ public static class EngineeringExport
             using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true);
             Dxf? dxf = format == EngineeringExportFormat.Dxf ? new(writer) : null;
             if (dxf == null) writer.WriteLine("section,layer,point_index,station,elevation,offset,x,y,z");
+            double dx = (double)section.End.X - section.Start.X, dy = (double)section.End.Y - section.Start.Y;
+            double length = Math.Sqrt(dx * dx + dy * dy);
             foreach (var p in points)
             {
                 cancellation.ThrowIfCancellationRequested();
-                Vector3 delta = p.Position - section.Start;
-                double station = (double)delta.X * section.Along.X + (double)delta.Y * section.Along.Y;
-                double offset = (double)delta.X * section.Normal.X + (double)delta.Y * section.Normal.Y;
+                double x = (double)p.Position.X - section.Start.X, y = (double)p.Position.Y - section.Start.Y;
+                double station = (x * dx + y * dy) / length;
+                double offset = (y * dx - x * dy) / length;
+                if (section.Flipped) offset = -offset;
                 if (dxf == null)
                     writer.WriteLine($"{Csv(section.Name)},{p.Layer},{p.Index},{N(station)},{N(p.Z)},{N(offset)},{N(p.X)},{N(p.Y)},{N(p.Z)}");
                 else { dxf.Group(0, "POINT"); dxf.Group(8, "SECTION_POINTS"); dxf.Position(station, p.Z, 0); }

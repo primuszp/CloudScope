@@ -97,7 +97,7 @@ Ez a kör feloldott grafikus munkamenetben már ténylegesen ellenőrizte az Ava
 
 Ugyanaz az alkalmazás feloldott munkamenetben elindult. A fő kijelző azonosítója önmagában nem bizonyítja a grafikus munkamenet használhatóságát. Az új `--diagnostics` a natív CoreGraphics/CoreVideo feltételeket méri; a konkrét Avalonia RenderTimer-hiba érthető hibaüzenettel és 2-es kilépési kóddal zárul. Egyéb indítási kivételeket nem nyel el. Nem került egyedi időzítő a keretrendszer helyére.
 
-A `scripts/package-macos.sh` az aktuális architektúrára készít helyben aláírt `.app` csomagot, külön végrehajtható és erőforráskönyvtárral. A meglévő generált csomagot egészében cseréli, így eltávolított függőség nem marad benne. A csomaghoz telepített .NET 10 szükséges; ez fejlesztői csomag, nem notarizált kiadás. Az alkalmazás natív neve CloudScope.
+A `scripts/package-macos.sh` az aktuális architektúrára készít helyben aláírt `.app` csomagot, külön végrehajtható és erőforráskönyvtárral. A meglévő generált csomagot egészében cseréli, így eltávolított függőség nem marad benne. A fejlesztői csomag tartalmazza a .NET 11 futtatókörnyezetet, a natív LASzip-dekóder a futtatható fájl mellé kerül. A csomag nem rendelkezik Apple-notarizációval. Az alkalmazás natív neve CloudScope.
 
 ### A kézi próbák során javított hibák
 

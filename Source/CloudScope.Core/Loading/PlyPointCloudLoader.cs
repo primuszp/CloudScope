@@ -60,7 +60,8 @@ public static class PlyPointCloudLoader
             throw new EndOfStreamException("PLY vertex data is truncated.");
         var coordinates = new (double X, double Y)[count];
         var points = new PointData[count];
-        double colorMax = 0;
+        // A filtered byte cloud may contain only 0 and 1, which are still byte values.
+        double colorMax = properties.Any(p => p.Name is "red" or "green" or "blue" && p.Type is "uchar" or "uint8") ? 255 : 0;
         var fields = new Range[properties.Count + 1];
         var classes = new byte[count];
         var intensities = new ushort[count];

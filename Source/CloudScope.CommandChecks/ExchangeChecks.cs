@@ -38,6 +38,19 @@ internal static class ExchangeChecks
                     check($"{format} export contains world coordinates", File.ReadAllText(output).Contains("100003.25"), "");
             }
 
+            File.WriteAllText(xyz, "0 0 1000 255 0 0\n1 1 0.1 0 1 0\n");
+            var dim = XyzPointCloudLoader.Load(xyz).ToDataset();
+            dim.ApplyFilter(new ZFilter(0, 1));
+            foreach (var format in new[] { PointCloudExportFormat.PlyAscii, PointCloudExportFormat.PlyBinary })
+            {
+                string path = Path.Combine(dir, $"{format}.ply");
+                using (var stream = File.Create(path)) PointCloudExporter.Write(stream, dim, format);
+                var reloaded = PlyPointCloudLoader.Load(path);
+                check($"{format} preserves a single dark green byte after filtering",
+                    reloaded.Points.Single().G == 1f / 255, reloaded.Points[0].G.ToString());
+                check($"{format} exports the exact height used by the filter",
+                    reloaded.Attributes.Z.Single() == 0.1, reloaded.Attributes.Z[0].ToString("R"));
+            }
             string ply = Path.Combine(dir, "bad.ply");
             File.WriteAllText(ply, "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n" +
                 "property float red\nproperty float green\nproperty float blue\nend_header\n1 2 3 NaN 0 1\n");

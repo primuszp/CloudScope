@@ -6,6 +6,16 @@ using CloudScope.Loading;
 
 internal static class NativeWorkflowFixture
 {
+    public static IEnumerable<(double X, double Y, double Z)> Stems()
+    {
+        foreach (int center in new[] { -3, 3 })
+        for (int z = 0; z <= 40; z++) for (int a = 0; a < 24; a++)
+        {
+            double angle = a * Math.Tau / 24;
+            yield return (center + .6 * Math.Cos(angle), .6 * Math.Sin(angle), z * .2);
+        }
+    }
+
     /// <summary>A portable, reproducible survey with known terrain and two vertical objects, in LAS and LAZ.</summary>
     public static void Write(string directory)
     {
@@ -13,11 +23,8 @@ internal static class NativeWorkflowFixture
         var points = new List<(double X, double Y, double Z, byte Class, ushort R, ushort G, ushort B)>();
         for (int y = -40; y <= 40; y++) for (int x = -40; x <= 40; x++)
             points.Add((x * .25, y * .25, .02 * x + .01 * y, 2, 16000, 38000, 16000));
-        for (int tree = 0; tree < 2; tree++) for (int z = 0; z <= 40; z++) for (int a = 0; a < 24; a++)
-        {
-            double angle = a * Math.Tau / 24;
-            points.Add(((tree == 0 ? -3 : 3) + .6 * Math.Cos(angle), .6 * Math.Sin(angle), z * .2, 5, tree == 0 ? (ushort)60000 : (ushort)12000, 20000, tree == 0 ? (ushort)12000 : (ushort)60000));
-        }
+        foreach (var (x, y, z) in Stems())
+            points.Add((x, y, z, 5, (ushort)(x < 0 ? 60000 : 12000), 20000, (ushort)(x < 0 ? 12000 : 60000)));
         const int header = 227, stride = 34; var bytes = new byte[header + points.Count * stride];
         LasChecks.Fixture(3, 2, stride).AsSpan(0, header).CopyTo(bytes);
         Encoding.ASCII.GetBytes("CloudScope native fixture").CopyTo(bytes, 26);

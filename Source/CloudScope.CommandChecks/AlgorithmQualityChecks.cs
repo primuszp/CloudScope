@@ -72,6 +72,10 @@ internal static class AlgorithmQualityChecks
             check($"CSF {(rolling ? "rolling" : "sloping")} reference precision and recall exceed 98%", result.Succeeded && quality.Precision >= .98 && quality.Recall >= .98, quality.ToString());
             var reversed = GroundSegmentation.Segment(points.AsEnumerable().Reverse().ToArray(), new() { ClothResolution = .5f, ClassThreshold = .2f });
             check($"CSF {(rolling ? "rolling" : "sloping")} reference is invariant under point-order reversal", result.PointIndices.ToHashSet().SetEquals(reversed.PointIndices.Select(i => points.Count - 1 - i)), "");
+            var slow = GroundSegmentation.Segment(points, new() { ClothResolution = .5f, ClassThreshold = .2f, TimeStep = .25 });
+            check($"CSF reaches {(rolling ? "rolling" : "sloping")} terrain even when the first step is below the convergence tolerance",
+                slow.ContactNodeCount > 0 && slow.PointIndices.SequenceEqual(Enumerable.Range(0, points.Count).Where(i => truth[i])),
+                ClassificationMetrics.Evaluate(truth, slow.PointIndices).ToString());
         }
 
         var forest = new List<PointData>(); var target = new List<bool>();
@@ -83,6 +87,63 @@ internal static class AlgorithmQualityChecks
         var treeResult = TreeSegmentation.Segment(forest, new(.12f, 0, 1));
         var treeQuality = ClassificationMetrics.Evaluate(target, treeResult.PointIndices);
         check("TREESEG two known trunks have >99% precision/recall", treeResult.Succeeded && treeQuality.Precision >= .99 && treeQuality.Recall >= .99, treeQuality.ToString());
+
+        var wide = new List<PointData>();
+        for (int z = 0; z <= 20; z++) for (int angle = 0; angle < 24; angle++)
+        {
+            float a = angle * MathF.Tau / 24;
+            wide.Add(new() { X = .4f * MathF.Cos(a), Y = .4f * MathF.Sin(a), Z = z * .1f });
+        }
+        var stem = TreeSegmentation.Segment(wide, new(.4f, 0, 1));
+        check("TREESEG does not split a continuous 80 cm stem into competing trunks",
+            stem.CompetitorCount == 0 && stem.PointIndices.Count == wide.Count, $"{stem.PointIndices.Count}/{wide.Count}");
+        foreach (float spacing in new[] { 1f, 1.1f })
+        foreach (float pick in new[] { -.4f, .4f })
+        {
+            var nearby = wide.Select(p => new PointData { X = p.X + spacing, Y = p.Y, Z = p.Z });
+            var separate = TreeSegmentation.Segment([.. wide, .. nearby], new(pick, 0, 1));
+            check($"TREESEG separates two 80 cm stems at spacing {spacing} m from pick {pick}",
+                separate.CompetitorCount > 0 && separate.PointIndices.SequenceEqual(Enumerable.Range(0, wide.Count)), "");
+        }
+
+        var survey = NativeWorkflowFixture.Stems().Select(p => new PointData
+        {
+            X = (float)Math.Round(p.X, 3), Y = (float)Math.Round(p.Y, 3), Z = (float)(p.Z - 3.4)
+        }).ToArray();
+        foreach (int side in new[] { -1, 1 })
+        {
+            var picked = TreeSegmentation.Segment(survey, new(side * 2.4f, 0, -2.4f));
+            check($"TREESEG keeps every ring of the 1.2 m survey stem on side {side}",
+                picked.PointIndices.SequenceEqual(Enumerable.Range(side < 0 ? 0 : 984, 984)), $"{picked.PointIndices.Count}/984");
+        }
+
+        PointData[] spaced = [new() { Z = .09f }, new() { Z = .33f }, new() { Z = .62f }, new() { Z = -.2f }];
+        var connected = TreeSegmentation.Segment(spaced, Vector3.Zero);
+        check("TREESEG measures the connection radius on samples across voxel boundaries",
+            connected.PointIndices.SequenceEqual([0, 1]), string.Join(",", connected.PointIndices));
+
+        PointData[] tied = [new() { X = -.5f }, new() { X = .5f }];
+        var left = TreeSegmentation.Segment(tied, Vector3.Zero);
+        var right = TreeSegmentation.Segment(tied.Reverse().ToArray(), Vector3.Zero);
+        check("TREESEG snaps an equidistant pick to the same point in either source order",
+            left.Succeeded && right.Succeeded && left.SeedPoint == right.SeedPoint, $"{left.SeedPoint} vs {right.SeedPoint}");
+
+        // Two 4 m stems and an unbroken branch across the top. The midpoint lies between voxels.
+        var crowns = new List<PointData>();
+        for (int z = 0; z <= 32; z++)
+        {
+            crowns.Add(new() { Z = z * .125f });
+            crowns.Add(new() { X = 2.125f, Z = z * .125f });
+        }
+        for (int x = 1; x <= 16; x++) crowns.Add(new() { X = x * .125f, Z = 4 });
+        foreach (bool reversed in new[] { false, true })
+        {
+            if (reversed) crowns.Reverse();
+            var split = TreeSegmentation.Segment(crowns, new(0, 0, 1.25f), new() { VoxelSize = .125f });
+            var quality = ClassificationMetrics.Evaluate(crowns.Select(p => p.X < 1.0625f).ToArray(), split.PointIndices);
+            check($"TREESEG divides touching symmetric crowns at their midpoint (reversed={reversed})",
+                quality == new ClassificationMetrics(41, 0, 0, 41), quality.ToString());
+        }
 
         using var viewer = new ViewerController(1280, 720, new HeadlessBackend()); viewer.Load(); viewer.LoadPointCloud(plane, 20);
         var commands = new ViewerCommandDispatcher(viewer);

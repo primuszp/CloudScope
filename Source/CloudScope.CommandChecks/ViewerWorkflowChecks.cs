@@ -49,11 +49,20 @@ internal static class ViewerWorkflowChecks
             dispatcher.Execute($"OPENXYZ \"{path}\" 25 No");
             PumpUntil(() => viewer.LoadProgress < 0);
             check("New resident cloud clears prior source labels and command history", viewer.LabelledPointCount == 0 && !viewer.UndoHistory.CanUndo, "");
-            dispatcher.Execute("RECONSTRUCT 8 1.5");
-            PumpUntil(() => viewer.Status.SurfaceTriangles > 0);
             string obj = Path.Combine(directory, "surface.obj");
             result = dispatcher.Execute($"EXPORTOBJ \"{obj}\"");
+            check("EXPORTOBJ reports a missing surface as a command failure",
+                result.Status == CommandStatus.Failed && result.Message.Contains("TIN") && !File.Exists(obj), result.Message);
+            dispatcher.Execute("RECONSTRUCT 8 1.5");
+            PumpUntil(() => viewer.Status.SurfaceTriangles > 0);
+            result = dispatcher.Execute($"EXPORTOBJ \"{obj}\"");
             check("RECONSTRUCT and EXPORTOBJ complete through real commands", result.Status == CommandStatus.Ended && File.Exists(obj) && File.ReadAllText(obj).Contains("\nf "), result.Message);
+            dispatcher.Execute("TIN All 0 2");
+            string pending = Path.Combine(directory, "pending.obj");
+            result = dispatcher.Execute($"EXPORTOBJ \"{pending}\"");
+            check("EXPORTOBJ never substitutes the old mesh while a new TIN is pending",
+                result.Status == CommandStatus.Failed && !File.Exists(pending), result.Message);
+            PumpUntil(() => viewer.Status.SurfaceProgress < 0);
             string ply = Path.Combine(directory, "filtered.ply");
             dispatcher.Execute("THIN 40");
             result = dispatcher.Execute($"EXPORT PlyBinary \"{ply}\"");

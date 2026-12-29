@@ -117,6 +117,7 @@ public static class GroundSegmentation
         Array.Fill(movable, true);
 
         double acceleration = -Gravity * options.TimeStep * options.TimeStep;
+        double previousDifference = 0;
         for (int iteration = 0; iteration < options.Iterations; iteration++)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -124,8 +125,10 @@ public static class GroundSegmentation
             double maxDifference = Advance(position, previous, movable, acceleration, options.TimeStep, cancellation);
             RelaxConstraints(position, movable, width, height, options.Rigidness, cancellation);
             CollideWithTerrain(position, movable, terrain, cancellation);
-            if (maxDifference > 0 && maxDifference < Convergence)
+            // Small time steps can start below the tolerance while the cloth is still accelerating.
+            if (maxDifference == 0 || (maxDifference < Convergence && maxDifference < previousDifference))
                 break;
+            previousDifference = maxDifference;
         }
 
         if (options.SlopeSmoothing)
