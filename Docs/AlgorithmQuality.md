@@ -1,6 +1,45 @@
 # Algoritmusok számszerű ellenőrzése
 
-## 2026. december 29. – macOS, Apple Silicon, .NET 11, Metal
+## CSF meredek terepen és alacsony növényzetnél, 2026. december 29.
+
+A vizsgált, méterben mért adatokon alacsony növényzethez a `GROUNDSEG 1 3 0.65 0.1 500 ON` jó kiindulópont. A 10 cm-es besorolási küszöb a pont és az interpolált felület függőleges távolságára vonatkozik. A változatlan 50 cm-es alapértékbe a 15 cm magas növényzet is belefér. A küszöb a szimulált felületet nem módosítja.
+
+### Jeli
+
+A referencia a két forrásfájl besorolása. A teljes állományon a CloudScope feldolgozókódját közvetlenül futtattuk a közös befoglaló doboz középpontjához viszonyított koordinátákon, a talajfájl 39 924 441 és az egyéb fájl 61 598 322 pontján. A kiinduló verzió a `05b07a5` commit. A hibaszámokat a visszaadott pontindexekből külön is kiszámítottuk.
+
+| Rács és küszöb | F1 előtte → utána | Kihagyott talajpont | Téves talajtalálat összesen | Ebből a 10–30 cm-es sávban |
+| --- | ---: | ---: | ---: | ---: |
+| 1 m és 10 cm | 97,110% → 97,440% | 1 399 619 → 837 012 | 893 154 → 1 216 750 | 52 363 → 21 445 |
+| 0,5 m és 10 cm | 98,123% → 97,429% | 572 925 → 623 220 | 932 955 → 1 450 935 | 51 900 → 16 669 |
+| 1 m és 50 cm | 95,896% → 95,791% | 1 580 → 4 | 3 415 109 → 3 508 785 | 360 729 → 361 503 |
+
+A magassági sávot a 10 × 10 cm-es cellákban legalább hét referencia-talajpont átlagához mértük. A helyi XY-rács kezdőpontja (−85, −135) m volt. A sávba 361 732 egyéb pont esett. Ez a növényzet közelítő vizsgálata, a pontok növényzeti eredetét külön terepi felmérés nem igazolja. A 10 cm-es küszöbnél ebben a sávban csökkent a hiba, más magasságokon több lett a téves talajtalálat. A félméteres rács összesített F1-értéke is romlott a teljes adatsoron.
+
+| A natív alkalmazásban megnyitott minta | Pontok | F1 előtte → utána, 1 m-es rács, 10 cm-es küszöb |
+| --- | ---: | ---: |
+| Jeli teljes területe, mindkét fájl minden 51. rekordja az elsőtől | 1 990 644 | 96,862% → 97,364% |
+| Jeli középső 100 × 100 m-es kivágata | 658 687 | 97,571% → 98,306% |
+| Jeli északi 60 × 60 m-es kivágata | 250 221 | 94,972% → 95,777% |
+| Jeli déli 60 × 60 m-es kivágata | 146 752 | 99,401% → 99,696% |
+| Jeli középső minta mesterséges 70%-os lejtéssel | 658 687 | 51,678% → 98,007% |
+| Pilis-kivágat ismert, mesterséges talajsíkkal | 355 122 | 82,250% → 99,984% |
+
+A három Jeli-kivágat forrásindex-lépése fájlonként 39 és 61. A két szélső kivágat középpontja 87 m-rel északra, illetve délre van a [középső minta](#jeli-referencia-összevetés-2026-11-06) középpontjától. A középső mintát a `--ground-reference` kapcsolóval 0,5, 1 és 2 m-es ráccsal, 50 és 10 cm-es küszöbbel lehet összehasonlítani. A parancssori mérés és a natív LAS-betöltés eltérő helyi origója miatt 1 m és 10 cm mellett öt pont besorolása eltért. A parancssori mérés összesen hárommal több talajpontot talált. A táblázat a natív eredményeket mutatja. A meredek kontrollhoz a középső kivágat összes Z értékéhez 0,7 × (X − 486 897,0175) métert adtunk, a referenciacímkék megmaradtak.
+
+### Pilis és visszavonás
+
+A változatlan `pilis_100_off-ground_points.las` mind a 2 559 535 pontjának LAS-osztálya 0. Külön talajreferencia hiányában az F1 nem mérhető. Az 1 m-es rácson 10 cm-es küszöbnél 878 135 helyett 883 517, 50 cm-es küszöbnél 1 233 031 helyett 1 231 922 pont kapott Ground címkét.
+
+A külön kontrollhoz a (640 227, 258 488) m középpontú 100 × 100 m-es kivágat 194 321 pontjának eredeti Z értékét talaj feletti magasságként kezeltük. Alájuk 25 cm-es közű, kelet felé 70%-kal emelkedő síkrácsot helyeztünk. Az 1 m-es rácson, 10 cm-es küszöbbel a javítás után mind a 160 801 talajpontot megtalálta a CSF. Az 51 téves találat mindegyike 10 cm-nél alacsonyabban volt. A 10–30 cm-es sáv 46 035 pontjából egy sem kapott Ground címkét. Ez a próba a hozzáadott síkra érvényes.
+
+A naplózó macOS-alkalmazásban a parancskezelőn keresztül, Metal megjelenítéssel futott az `OPEN`, a `GROUNDSEG`, a `SAVELABELS`, az `UNDO` és a `REDO`. Mind a 25 futásnál az első mentés és az újraalkalmazás utáni mentés pontazonosítói is egyeztek a közvetlen számítással. Korábban a nagy Pilis-művelet azonnal kiesett a 128 MiB-os előzménykeretből. A címkemódosítás most egy tömbben tárolja az előző és az új értékeket. Az 1 231 922 címke visszavonása után nulla címke maradt, az újraalkalmazás mindet helyreállította. Az előzménykeret továbbra is véges.
+
+### Mit változtat a lejtősimítás?
+
+Bekapcsolva a rácspont vízszintes távolsága és a visszaverődés magassága együtt dönt. Sűrű mérésnél a rácspont közvetlen közelében lévő, hasonló értékű minták átlaga csökkenti a zaj miatti lefelé torzítást. Folytonos lejtőn a rácsponttól eltolt mérés magasságát a helyi meredekség korrigálja. A simítás a nagyobb szintváltozást csak folytatódó lejtőn követi, a szabad csomópontok számára vonatkozó korábbi 50-es alsó határ megszűnt. A ±70%-os sík, a 15 cm-es fedőréteg, a rövid lejtő és a különálló 15, 25 és 45 cm-es lépcsők külön tesztet kaptak. Kikapcsolt simításnál 14 összehasonlításban bájtra egyezett a korábbi és az új pontindexlista.
+
+## Korábbi algoritmusvizsgálat a CSF módosítása előtt, 2026. december 29. – macOS, Apple Silicon, .NET 11, Metal
 
 A natív próbában egy elkülönített, naplózó alkalmazáspéldány a CloudScope parancskezelőjén keresztül hajtotta végre a 70 lépést. A javítások után három külön indításból, üres kimeneti mappákban azonos számszerű eredmény született. A beolvasás után ellenőriztük az aktív fájl nevét is. A háttérfeladat elindítása önmagában még nem igazolja az eredményt. Az exportokat külön Python-olvasókkal (laspy, lazrs, plyfile), NumPy-számítással és ismert pontazonosítókkal vetettük össze.
 
@@ -57,7 +96,7 @@ Az ellenőrzőprogram független determinánssal vizsgálja az üres körök fel
 
 A közös `ClassificationMetrics` valódi/hamis pozitív és negatív darabszámot, precisiont, recallt, F1-et és accuracyt számol. A nem értelmezhető arány null marad, nem válik 100%-os eredménnyé. A CSF lejtős és hullámos, ismert referenciafelületén a precision/recall minimuma 98%; a két ismert törzsből álló TREESEG-próbán 99%. Ezek szintetikus regressziós küszöbök, nem általános terepi pontossági ígéretek.
 
-A CSF új regressziója ugyanazt a pontkészletet fordított sorrendben is feldolgozza. Azonos XY-távolságnál korábban a fájl első pontja döntött a ruha ütközési magasságáról, ezért az eredmény sorrendfüggő volt. A javítás ilyenkor a normál Z szerinti alacsonyabb visszaverődést választja. A legközelebbi XY-pont elve az [eredeti CSF rasterizációját](https://github.com/jianboqi/CSF/blob/master/src/Rasterization.cpp) követi; az egyenlő távolságú eset most kifejezetten determinisztikus.
+A CSF sorrendfüggetlenségét fordított pontsorrenddel is ellenőrizzük. Kikapcsolt lejtősimításnál a legközelebbi XY-pontot választjuk az [eredeti CSF raszterezése](https://github.com/jianboqi/CSF/blob/master/src/Rasterization.cpp) szerint. Azonos távolságnál az alacsonyabb visszaverődés dönt. Bekapcsolt simításnál a fent ismertetett helyi magasságbecslést használjuk.
 
 ## Jeli referencia-összevetés, 2026-11-06
 

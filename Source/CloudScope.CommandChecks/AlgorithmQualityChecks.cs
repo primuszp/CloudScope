@@ -78,6 +78,68 @@ internal static class AlgorithmQualityChecks
                 ClassificationMetrics.Evaluate(truth, slow.PointIndices).ToString());
         }
 
+        foreach (float grade in new[] { .7f, -.7f })
+        {
+            var hillside = (from y in Enumerable.Range(0, 41) from x in Enumerable.Range(0, 41)
+                select new PointData { X = x * .25f, Y = y * .25f, Z = x * .25f * grade }).ToArray();
+            var cover = hillside.Where((_, i) => i % 3 == 0)
+                .Select(p => new PointData { X = p.X, Y = p.Y, Z = p.Z + .15f });
+            foreach (float resolution in new[] { .5f, 1f })
+            {
+                var result = GroundSegmentation.Segment([.. hillside, .. cover],
+                    new() { ClothResolution = resolution, ClassThreshold = .1f });
+                check($"CSF follows a continuous {grade:P0} grade at {resolution} m and excludes 15 cm cover",
+                    result.PointIndices.SequenceEqual(Enumerable.Range(0, hillside.Length)), $"{result.PointIndices.Count} selected");
+            }
+        }
+
+        var clearing = (from y in Enumerable.Range(0, 21) from x in Enumerable.Range(0, 21)
+            select new PointData { X = x * .5f, Y = y * .5f }).ToArray();
+        var displaced = clearing.Select(p =>
+        {
+            float x = p.X > 0 ? p.X + .16f : 0;
+            return new PointData { X = x, Y = p.Y, Z = .7f * x };
+        }).ToArray();
+        var narrow = GroundSegmentation.Segment(displaced, new() { ClothResolution = .5f, ClassThreshold = .1f });
+        var wideBand = GroundSegmentation.Segment(displaced, new() { ClothResolution = .5f, ClassThreshold = .5f });
+        check("CSF accounts for the horizontal offset of measurements on a 70% slope",
+            narrow.PointIndices.Count == displaced.Length, $"{narrow.PointIndices.Count}/{displaced.Length}");
+        check("CSF classification distance changes only the final point test",
+            narrow.ContactNodeCount == wideBand.ContactNodeCount && !narrow.PointIndices.Except(wideBand.PointIndices).Any(),
+            $"{narrow.ContactNodeCount} vs {wideBand.ContactNodeCount} contacts");
+
+        var bushes = clearing.Where(p => p.X > 0).Select(p => new PointData { X = p.X - .04f, Y = p.Y, Z = .15f }).ToArray();
+        var floor = clearing.Select(p => new PointData { X = p.X > 0 ? p.X - .08f : 0, Y = p.Y }).ToArray();
+        var low = GroundSegmentation.Segment([.. floor, .. bushes], new() { ClothResolution = .5f, ClassThreshold = .1f });
+        check("CSF rejects near-node low vegetation when a ground return is 4 cm farther away",
+            low.PointIndices.SequenceEqual(Enumerable.Range(0, floor.Length)), $"{low.PointIndices.Count} selected");
+
+        var dense = (from p in clearing from z in new[] { -.04f, 0, 0, .07f, .15f }
+            select new PointData { X = p.X, Y = p.Y, Z = z }).ToArray();
+        var denseGround = GroundSegmentation.Segment(dense, new() { ClothResolution = .5f, ClassThreshold = .1f });
+        check("CSF avoids bias towards the lowest noisy return without absorbing the 15 cm layer",
+            denseGround.PointIndices.SequenceEqual(Enumerable.Range(0, dense.Length).Where(i => dense[i].Z < .15f)),
+            $"{denseGround.PointIndices.Count} selected");
+
+        var shortSlope = (from y in Enumerable.Range(0, 7) from x in Enumerable.Range(0, 7)
+            select new PointData { X = x * .5f, Y = y * .5f, Z = x * .35f }).ToArray();
+        var patch = GroundSegmentation.Segment(shortSlope, new() { ClothResolution = 1, ClassThreshold = .1f });
+        check("CSF follows a continuous slope even when fewer than 50 cloth nodes remain free",
+            patch.PointIndices.Count == shortSlope.Length, $"{patch.PointIndices.Count}/{shortSlope.Length}");
+
+        foreach (float height in new[] { .15f, .25f, .45f })
+        {
+            var ledge = (from y in Enumerable.Range(0, 41) from x in Enumerable.Range(0, 41)
+                select new PointData { X = x * .25f, Y = y * .25f, Z = x is >= 16 and <= 24 ? height : 0 }).ToArray();
+            foreach (float resolution in new[] { .5f, 1f })
+            {
+                var result = GroundSegmentation.Segment(ledge, new() { ClothResolution = resolution, ClassThreshold = .1f });
+                check($"CSF does not extend slope smoothing up an isolated {height} m step at {resolution} m",
+                    result.PointIndices.SequenceEqual(Enumerable.Range(0, ledge.Length).Where(i => ledge[i].Z == 0)),
+                    $"{result.PointIndices.Count} selected");
+            }
+        }
+
         var forest = new List<PointData>(); var target = new List<bool>();
         for (int tree = 0; tree < 2; tree++) for (int z = 0; z <= 60; z++) for (int angle = 0; angle < 12; angle++)
         {

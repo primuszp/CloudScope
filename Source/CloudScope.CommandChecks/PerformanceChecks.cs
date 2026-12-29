@@ -80,6 +80,15 @@ internal static class PerformanceChecks
         labels.ActionRecorded += undo.Record;
         labels.ApplyLabel([0, 1, 2], "Tree");
         check("Viewer label changes use only the common bounded history", !labels.Undo(), "");
+        var segmentationHistory = new UndoManager(memoryBudgetBytes: 96 * 1024);
+        var segment = new LabelManager(trackLocalHistory: false);
+        segment.LoadFromAnnotations(new() { [4] = new("Tree", 7) });
+        segment.ActionRecorded += segmentationHistory.Record;
+        segment.ApplyLabel(Enumerable.Range(0, 1024).ToArray(), "Ground");
+        check("A uniform CSF label batch fits a single change per point and restores prior instances",
+            segmentationHistory.Undo() == 1 && segment.Count == 1 && segment.GetAnnotation(4) == new PointAnnotation("Tree", 7)
+            && !segment.HasUnsavedChanges && segmentationHistory.Redo() == 1 && segment.Count == 1024
+            && segment.AllAnnotations.Values.All(a => a == new PointAnnotation("Ground", null)) && segment.HasUnsavedChanges, "");
         var original = Enumerable.Range(0, 1000).ToDictionary(i => i, i => new PointAnnotation("Tree", i));
         labels.LoadFromAnnotations(original);
         undo.Clear();

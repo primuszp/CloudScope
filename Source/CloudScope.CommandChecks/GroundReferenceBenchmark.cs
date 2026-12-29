@@ -40,13 +40,14 @@ internal static class GroundReferenceBenchmark
         double readSeconds = watch.Elapsed.TotalSeconds;
         Console.WriteLine($"Reference crop: {groundCount} ground, {otherCount} other points, read {readSeconds:0.0}s.");
         var cases = new List<object>();
+        foreach (float threshold in new[] { .5f, .1f })
         foreach (float resolution in new[] { .5f, 1f, 2f })
         {
-            var options = new GroundSegmentationOptions { ClothResolution = resolution };
+            var options = new GroundSegmentationOptions { ClothResolution = resolution, ClassThreshold = threshold };
             watch.Restart(); var result = GroundSegmentation.Segment(points, options);
             var metrics = ClassificationMetrics.Evaluate(reference, result.PointIndices);
             cases.Add(new { Options = options, Seconds = watch.Elapsed.TotalSeconds, Metrics = metrics, result.FailureReason });
-            Console.WriteLine($"CSF {resolution}: precision={metrics.Precision:0.0000}, recall={metrics.Recall:0.0000}, F1={metrics.F1:0.0000}.");
+            Console.WriteLine($"CSF grid={resolution}, threshold={threshold}: precision={metrics.Precision:0.0000}, recall={metrics.Recall:0.0000}, F1={metrics.F1:0.0000}.");
         }
         watch.Restart();
         var terrain = TerrainTriangulation.Build(points, new(.5, 2), (cx, cy, cz), include: i => reference[i]);

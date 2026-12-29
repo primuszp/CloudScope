@@ -38,7 +38,7 @@ public static class GroundSegmentation
     private const double Gravity = 0.2;
     private const double Damping = 0.01;
     private const double Convergence = 0.005;
-    private const double SlopeSmoothThreshold = 0.3;
+    private const double MaximumUnconfirmedRise = 0.1;
     private static readonly double[] SingleMove = [0, .3, .51, .657, .7599, .83193, .88235, .91765, .94235, .95965, .97175, .98023, .98616, .99031, .99322];
     private static readonly double[] DoubleMove = [0, .3, .42, .468, .4872, .4949, .498, .4992, .4997, .4999, .4999, .5, .5, .5, .5];
 
@@ -80,37 +80,74 @@ public static class GroundSegmentation
         float originY = minY - ClothBuffer * resolution;
         double startHeight = -minZ + 0.05;
         var terrain = new double[nodeCount];
-        var nearestDistance = new double[nodeCount];
+        // Reuse both scratch buffers for cloth positions once the terrain is fixed.
+        var lowestScore = new double[nodeCount];
+        var heightSum = new double[nodeCount];
+        var samples = new int[nodeCount];
         Array.Fill(terrain, double.NaN);
-        Array.Fill(nearestDistance, double.PositiveInfinity);
+        Array.Fill(lowestScore, double.PositiveInfinity);
 
-        // CSF rasterizes the inverted point cloud. Keep the original X/Y ground plane and
-        // store -Z as the collision height; this is equivalent to CSF::setPointCloud.
+        (int Node, double DistanceSquared) Locate(PointData point)
+        {
+            int x = Math.Clamp((int)(((point.X - originX) / resolution) + 0.5f), 0, width - 1);
+            int y = Math.Clamp((int)(((point.Y - originY) / resolution) + 0.5f), 0, height - 1);
+            double dx = point.X - (originX + x * resolution);
+            double dy = point.Y - (originY + y * resolution);
+            return (Index(x, y, width), dx * dx + dy * dy);
+        }
+
+        // Keep the original X/Y plane and store -Z as the inverted cloth collision height.
         for (int pointIndex = 0; pointIndex < points.Count; pointIndex++)
         {
             if ((pointIndex & 1023) == 0) cancellation.ThrowIfCancellationRequested();
             PointData point = points[pointIndex];
-            int x = Math.Clamp((int)(((point.X - originX) / resolution) + 0.5f), 0, width - 1);
-            int y = Math.Clamp((int)(((point.Y - originY) / resolution) + 0.5f), 0, height - 1);
-            int node = Index(x, y, width);
-            double dx = point.X - (originX + x * resolution);
-            double dy = point.Y - (originY + y * resolution);
-            double distance = dx * dx + dy * dy;
-            // Equal XY distances must not make classification depend on source order.
-            // The lower normal-Z return is the upper collision surface in inverted Z.
-            if (distance > nearestDistance[node]
-                || distance == nearestDistance[node] && !double.IsNaN(terrain[node]) && -point.Z <= terrain[node])
-                continue;
+            var (node, distanceSquared) = Locate(point);
+            // Prefer a lower return when its height advantage exceeds its extra XY distance.
+            double score = options.SlopeSmoothing ? point.Z + Math.Sqrt(distanceSquared) : distanceSquared;
+            if (score > lowestScore[node]) continue;
+            if (score == lowestScore[node])
+            {
+                var old = points[samples[node]];
+                if ((point.Z, point.X, point.Y).CompareTo((old.Z, old.X, old.Y)) >= 0) continue;
+            }
 
-            nearestDistance[node] = distance;
+            lowestScore[node] = score;
+            samples[node] = pointIndex;
             terrain[node] = -point.Z;
+        }
+
+        // Above a 20% grade or 10 cm rise, require support from neighbouring samples.
+        double tolerance = Math.Min(MaximumUnconfirmedRise, .2 * resolution);
+        if (options.SlopeSmoothing)
+        {
+            // In dense scans a single minimum is biased downwards by measurement noise.
+            // Average only near-centre returns close to the winning score, in source order.
+            var counts = new int[nodeCount];
+            for (int i = 0; i < points.Count; i++)
+            {
+                if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+                var p = points[i];
+                var (node, distanceSquared) = Locate(p);
+                if (distanceSquared > tolerance * tolerance || p.Z + Math.Sqrt(distanceSquared) >= lowestScore[node] + tolerance)
+                    continue;
+                heightSum[node] += p.Z;
+                counts[node]++;
+            }
+            for (int i = 0; i < nodeCount; i++)
+            {
+                if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+                if (counts[i] < 3) continue;
+                terrain[i] = -heightSum[i] / counts[i];
+                samples[i] = -1; // No single sample offset to project.
+            }
+            RefineTerrain(points, samples, terrain, lowestScore, width, height, originX, originY, resolution, tolerance, cancellation);
         }
 
         if (!FillEmptyTerrainNodes(terrain, width, height, cancellation))
             return Failed("CSF could not rasterize the point cloud.");
 
-        var position = new double[nodeCount];
-        var previous = new double[nodeCount];
+        var position = lowestScore;
+        var previous = heightSum;
         var movable = new bool[nodeCount];
         Array.Fill(position, startHeight);
         Array.Fill(previous, startHeight);
@@ -132,7 +169,7 @@ public static class GroundSegmentation
         }
 
         if (options.SlopeSmoothing)
-            SmoothSlopes(position, movable, terrain, width, height, cancellation);
+            SmoothSlopes(position, movable, terrain, width, height, resolution, tolerance, cancellation);
 
         progress?.Report(90);
         int contacts = movable.Count(node => !node);
@@ -251,73 +288,98 @@ public static class GroundSegmentation
         }
     }
 
-    private static void SmoothSlopes(double[] position, bool[] movable, double[] terrain, int width, int height, CancellationToken cancellation)
+    private static void RefineTerrain(IReadOnlyList<PointData> points, int[] samples, double[] terrain,
+        double[] adjusted, int width, int height, float originX, float originY, float resolution,
+        double tolerance, CancellationToken cancellation)
     {
-        var visited = new bool[position.Length];
-        for (int start = 0; start < position.Length; start++)
+        // Project off-centre measurements onto the node only along a consistent grade.
+        terrain.CopyTo(adjusted, 0);
+        for (int y = 1; y < height - 1; y++)
+        for (int x = 1; x < width - 1; x++)
         {
-            if ((start & 1023) == 0) cancellation.ThrowIfCancellationRequested();
-            if (!movable[start] || visited[start])
-                continue;
+            int i = Index(x, y, width);
+            if ((x & 1023) == 1) cancellation.ThrowIfCancellationRequested();
+            if (double.IsNaN(terrain[i]) || samples[i] < 0) continue;
+            var p = points[samples[i]];
+            adjusted[i] += Grade(i, 1) * (p.X - (originX + x * resolution))
+                         + Grade(i, width) * (p.Y - (originY + y * resolution));
+        }
 
-            List<int> component = ConnectedMovableNodes(start, movable, visited, width, height, cancellation);
-            if (component.Count <= 50)
-                continue;
-
-            var queue = new Queue<int>();
-            foreach (int node in component)
+        // Opposite pairs predict the centre of a plane. Reject predictions across breaks.
+        Span<double> estimates = stackalloc double[5];
+        ReadOnlySpan<int> steps = [1, width, width + 1, width - 1];
+        for (int y = 1; y < height - 1; y++)
+        for (int x = 1; x < width - 1; x++)
+        {
+            int i = Index(x, y, width);
+            if ((x & 1023) == 1) cancellation.ThrowIfCancellationRequested();
+            double center = adjusted[i];
+            int count = 0;
+            if (!double.IsNaN(center)) estimates[count++] = center;
+            foreach (int step in steps)
             {
-                cancellation.ThrowIfCancellationRequested();
-                if (!TouchesCompatibleContact(node, movable, terrain, width, height))
-                    continue;
-
-                position[node] = terrain[node];
-                movable[node] = false;
-                queue.Enqueue(node);
+                double a = adjusted[i - step], b = adjusted[i + step];
+                double mid = (a + b) * .5, halfRise = Math.Abs(a - b) * .5;
+                if (halfRise <= resolution && (double.IsNaN(center) || Math.Abs(mid - center) < Math.Max(halfRise, tolerance * .5)))
+                    estimates[count++] = mid;
             }
+            if (count < 3) { terrain[i] = center; continue; }
+            estimates[..count].Sort();
+            terrain[i] = (estimates[count / 2] + estimates[(count - 1) / 2]) * .5;
+        }
 
-            while (queue.TryDequeue(out int node))
-            {
-                cancellation.ThrowIfCancellationRequested();
-                foreach (int neighbour in Neighbours4(node, width, height))
-                {
-                    if (!movable[neighbour] || Math.Abs(terrain[node] - terrain[neighbour]) >= SlopeSmoothThreshold)
-                        continue;
-
-                    position[neighbour] = terrain[neighbour];
-                    movable[neighbour] = false;
-                    queue.Enqueue(neighbour);
-                }
-            }
+        double Grade(int node, int step)
+        {
+            double a = terrain[node - step] - terrain[node], b = terrain[node] - terrain[node + step];
+            return a * b > 0 && Math.Abs(a + b) <= 2 * resolution ? (a + b) / (2 * resolution) : 0;
         }
     }
 
-    private static List<int> ConnectedMovableNodes(int start, bool[] movable, bool[] visited, int width, int height, CancellationToken cancellation)
+    private static void SmoothSlopes(double[] position, bool[] movable, double[] terrain, int width, int height,
+        float resolution, double tolerance, CancellationToken cancellation)
     {
-        var component = new List<int>();
+        // A continuous slope can leave small gaps in the cloth at any grid resolution.
+        // Flood from contacts across supported rises only. Mark on enqueue to visit each node once.
         var queue = new Queue<int>();
-        queue.Enqueue(start);
-        visited[start] = true;
+        for (int i = 0; i < movable.Length; i++)
+        {
+            if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+            if (!movable[i]) queue.Enqueue(i);
+        }
+
         while (queue.TryDequeue(out int node))
         {
             cancellation.ThrowIfCancellationRequested();
-            component.Add(node);
             foreach (int neighbour in Neighbours4(node, width, height))
             {
-                if (movable[neighbour] && !visited[neighbour])
-                {
-                    visited[neighbour] = true;
-                    queue.Enqueue(neighbour);
-                }
+                if (!movable[neighbour] || !Continuous(node, neighbour))
+                    continue;
+
+                position[neighbour] = terrain[neighbour];
+                movable[neighbour] = false;
+                queue.Enqueue(neighbour);
             }
         }
 
-        return component;
-    }
+        bool Continuous(int from, int to)
+        {
+            double rise = terrain[to] - terrain[from];
+            if (Math.Abs(rise) < tolerance) return true;
+            if (Math.Abs(rise) > resolution) return false;
 
-    private static bool TouchesCompatibleContact(int node, bool[] movable, double[] terrain, int width, int height) =>
-        Neighbours4(node, width, height).Any(neighbour =>
-            !movable[neighbour] && Math.Abs(terrain[node] - terrain[neighbour]) < SlopeSmoothThreshold);
+            // A steep grade must continue on at least one side. A single ledge is not a slope.
+            int step = to - from;
+            return Matches(to, step, rise) || Matches(from, -step, -rise);
+        }
+
+        bool Matches(int node, int step, double rise)
+        {
+            int next = node + step;
+            if ((uint)next >= (uint)terrain.Length || (Math.Abs(step) == 1 && node / width != next / width))
+                return false;
+            return Math.Abs(terrain[next] - terrain[node] - rise) < tolerance;
+        }
+    }
 
     private static IEnumerable<int> Neighbours4(int node, int width, int height)
     {

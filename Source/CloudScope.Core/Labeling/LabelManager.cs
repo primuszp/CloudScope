@@ -196,9 +196,21 @@ namespace CloudScope.Labeling
             // Command history must remain usable after the local history has been trimmed.
             if (ActionRecorded is { } record)
             {
-                var after = Snapshot(before.Keys);
-                record(new DelegateUndoAction("Label change", () => Restore(before, beforeRevision),
-                    () => Restore(after, afterRevision), 256 + (long)before.Count * 128));
+                // Large segmentations need one compact entry per changed point, without two hash tables.
+                var changes = new (int Index, PointAnnotation? Before, PointAnnotation? After)[before.Count];
+                int i = 0;
+                foreach (var (index, old) in before)
+                    changes[i++] = (index, old, GetAnnotation(index));
+                record(new DelegateUndoAction("Label change", () => Apply(false), () => Apply(true),
+                    256 + (long)changes.Length * 64));
+
+                void Apply(bool forward)
+                {
+                    foreach (var change in changes)
+                        SetAnnotation(change.Index, forward ? change.After : change.Before);
+                    _revision = forward ? afterRevision : beforeRevision;
+                    LabelsChanged?.Invoke();
+                }
             }
             LabelsChanged?.Invoke();
         }
